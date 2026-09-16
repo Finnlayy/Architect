@@ -1,0 +1,15 @@
+HOTFIX: Bot-Karten zeigen "Aktueller Kurs = 0"
+================================================
+
+DATEI:
+  src/data/workerBots.ts   ->  1:1 ersetzen (keine anderen Aenderungen noetig)
+
+WAS DER FIX MACHT (in updateWorkerBotsWithMarket):
+  1. Kurs-Prioritaet: lastPrice (Trade-Ticks) -> Orderbook-Mid
+     (bestBid+bestAsk)/2. Der Book-Stream laeuft auch wenn der
+     Trade-Feed still ist -> Karten frieren nicht mehr bei 0 ein.
+  2. XBT/BTC-Alias-Fallback: Wenn der Market-Record unter BTC/USD
+     fehlt, wird XBT/USD (und umgekehrt) als Alternative aufgeloest.
+
+TEST: Bot-Karten muessen binnen 1-2 s einen Kurs zeigen, sobald der
+Book-Stream laeuft. Danach ggf. Dev-Server neu starten (npm run dev).

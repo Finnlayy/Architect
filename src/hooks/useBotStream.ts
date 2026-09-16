@@ -13,11 +13,22 @@ export function resolveBotWsUrl(targetUrl: string = 'ws://localhost:8000/api/v1/
     return targetUrl;
   }
 
-  const isHttps = window.location.protocol === 'https:';
+  const host = window.location.host || 'localhost:3010';
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const sameOrigin = `${proto}//${host}/api/v1/swarm/stream`;
 
-  // If in HTTPS sandbox and target is insecure localhost, upgrade to current host wss endpoint
-  if (isHttps && (targetUrl.startsWith('ws://localhost') || targetUrl.startsWith('ws://127.0.0.1'))) {
-    return `wss://${window.location.host}/api/v1/swarm/stream`;
+  // Legacy FastAPI default (port 8000) → always remap to the Omega server origin
+  if (
+    targetUrl.includes('localhost:8000') ||
+    targetUrl.includes('127.0.0.1:8000') ||
+    targetUrl.startsWith('ws://localhost/') ||
+    !targetUrl
+  ) {
+    return sameOrigin;
+  }
+
+  if (window.location.protocol === 'https:' && targetUrl.startsWith('ws://')) {
+    return sameOrigin;
   }
 
   return targetUrl;
@@ -47,24 +58,42 @@ export const useBotStream = (
   const isWsConnectedRef = useRef<boolean>(false);
   const fallbackIntervalRef = useRef<number | null>(null);
 
-  // Sync if initialBots list changes from parent
+  // Sync mark fields from parent (App mark-to-market) — don't only merge new IDs
   useEffect(() => {
-    if (initialBots && initialBots.length > 0) {
-      setBots((current) => {
-        const currentIds = new Set(current.map((b) => b.id));
-        const hasNew = initialBots.some((b) => !currentIds.has(b.id));
-        if (hasNew) {
-          const merged = [...current];
-          initialBots.forEach((b) => {
-            if (!currentIds.has(b.id)) {
-              merged.push(b);
-            }
-          });
-          return merged;
+    if (!initialBots || initialBots.length === 0) return;
+    setBots((current) => {
+      const byId = new Map(initialBots.map((b) => [b.id, b]));
+      let changed = false;
+      const next = current.map((bot) => {
+        const parent = byId.get(bot.id);
+        if (!parent) return bot;
+        if (
+          parent.currentPrice > 0 &&
+          (parent.currentPrice !== bot.currentPrice ||
+            parent.unrealizedPnL?.value !== bot.unrealizedPnL?.value ||
+            parent.pair !== bot.pair ||
+            parent.exchange !== bot.exchange)
+        ) {
+          changed = true;
+          return {
+            ...bot,
+            ...parent,
+            // keep local status toggles if parent is stale on status
+            status: bot.status,
+            statusText: bot.statusText,
+          };
         }
-        return current;
+        return bot;
       });
-    }
+      // Append brand-new bots from parent
+      for (const b of initialBots) {
+        if (!current.some((c) => c.id === b.id)) {
+          next.push(b);
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
   }, [initialBots]);
 
   // Bidirektionaler Befehl an die Engine (z.B. Status umschalten)
@@ -155,11 +184,11 @@ export const useBotStream = (
           currentBots.map((bot) => {
             if (bot.status !== 'active' && bot.status !== 'ACTIVE') return bot;
 
-            // Simuliere leichten Micro-Tick im Sub-Prozent-Bereich
             const deltaPct = (Math.random() - 0.49) * 0.003;
-            const newPrice = Number((bot.currentPrice * (1 + deltaPct)).toFixed(
-              bot.currentPrice >= 100 ? 2 : 4
-            ));
+            // Never multiply a $0 shell — that freezes Aktueller Preis forever.
+            const basePrice = bot.currentPrice > 0 ? bot.currentPrice : bot.entryPrice;
+            if (!(basePrice > 0)) return bot;
+            const newPrice = Number((basePrice * (1 + deltaPct)).toFixed(basePrice >= 100 ? 2 : 4));
             const pnlDelta = (Math.random() - 0.48) * 0.15;
             const currentPnlVal = bot.unrealizedPnL?.value ?? 0;
             const newPnlVal = Number((currentPnlVal + pnlDelta).toFixed(2));

@@ -20,7 +20,7 @@ export const INITIAL_WORKER_BOTS: WorkerBotData[] = [
       value: 0,
       percentage: 0,
     },
-    entryPrice: 80.0,
+    entryPrice: 0,
     currentPrice: 0,
     metrics: {
       investment: 50.58,
@@ -28,12 +28,12 @@ export const INITIAL_WORKER_BOTS: WorkerBotData[] = [
       investmentEur: 45.00,
       realizedProfit: 8.42,
       profitCycleType: 'Realisiert (Zyklus)',
-      dcaRangeMin: 70,
-      dcaRangeMax: 95,
+      dcaRangeMin: 0,
+      dcaRangeMax: 0,
       dcaSteps: 160,
       dcaOrdersTriggered: 247,
       fundingFees: -1.14,
-      liquidationPrice: 72.0,
+      liquidationPrice: 0,
       liquidationDistancePct: 0,
     },
     runtime: {
@@ -74,7 +74,7 @@ export const INITIAL_WORKER_BOTS: WorkerBotData[] = [
       value: 0,
       percentage: 0,
     },
-    entryPrice: 63200.0,
+    entryPrice: 0,
     currentPrice: 0,
     metrics: {
       investment: 1000.0,
@@ -82,12 +82,12 @@ export const INITIAL_WORKER_BOTS: WorkerBotData[] = [
       investmentEur: 915.0,
       realizedProfit: 74.50,
       profitCycleType: 'Realisiert (Zyklus)',
-      dcaRangeMin: 62000,
-      dcaRangeMax: 66000,
+      dcaRangeMin: 0,
+      dcaRangeMax: 0,
       dcaSteps: 120,
       dcaOrdersTriggered: 89,
       fundingFees: -6.32,
-      liquidationPrice: 61500.0,
+      liquidationPrice: 0,
       liquidationDistancePct: 0,
     },
     runtime: {
@@ -129,7 +129,7 @@ export const INITIAL_WORKER_BOTS: WorkerBotData[] = [
       value: 0,
       percentage: 0,
     },
-    entryPrice: 3420.0,
+    entryPrice: 0,
     currentPrice: 0,
     metrics: {
       investment: 300.0,
@@ -137,12 +137,12 @@ export const INITIAL_WORKER_BOTS: WorkerBotData[] = [
       investmentEur: 274.5,
       realizedProfit: 28.90,
       profitCycleType: 'Realisiert (Zyklus)',
-      dcaRangeMin: 3300,
-      dcaRangeMax: 3600,
+      dcaRangeMin: 0,
+      dcaRangeMax: 0,
       dcaSteps: 80,
       dcaOrdersTriggered: 112,
       fundingFees: -2.40,
-      liquidationPrice: 3350.0,
+      liquidationPrice: 0,
       liquidationDistancePct: 0,
     },
     runtime: {
@@ -184,7 +184,7 @@ export const INITIAL_WORKER_BOTS: WorkerBotData[] = [
       value: 0,
       percentage: 0,
     },
-    entryPrice: 142.0,
+    entryPrice: 0,
     currentPrice: 0,
     metrics: {
       investment: 200.0,
@@ -192,12 +192,12 @@ export const INITIAL_WORKER_BOTS: WorkerBotData[] = [
       investmentEur: 183.0,
       realizedProfit: 19.80,
       profitCycleType: 'Realisiert (Zyklus)',
-      dcaRangeMin: 135,
-      dcaRangeMax: 155,
+      dcaRangeMin: 0,
+      dcaRangeMax: 0,
       dcaSteps: 100,
       dcaOrdersTriggered: 64,
       fundingFees: -1.85,
-      liquidationPrice: 138.0,
+      liquidationPrice: 0,
       liquidationDistancePct: 0,
     },
     runtime: {
@@ -239,7 +239,7 @@ export const INITIAL_WORKER_BOTS: WorkerBotData[] = [
       value: 0,
       percentage: 0,
     },
-    entryPrice: 3510.0,
+    entryPrice: 0,
     currentPrice: 0,
     metrics: {
       investment: 150.0,
@@ -247,12 +247,12 @@ export const INITIAL_WORKER_BOTS: WorkerBotData[] = [
       investmentEur: 137.25,
       realizedProfit: 14.20,
       profitCycleType: 'Realisiert (Zyklus)',
-      dcaRangeMin: 3400,
-      dcaRangeMax: 3600,
+      dcaRangeMin: 0,
+      dcaRangeMax: 0,
       dcaSteps: 60,
       dcaOrdersTriggered: 42,
       fundingFees: 1.85,
-      liquidationPrice: 3685.0,
+      liquidationPrice: 0,
       liquidationDistancePct: 0,
     },
     runtime: {
@@ -285,7 +285,38 @@ export const INITIAL_WORKER_BOTS: WorkerBotData[] = [
 /**
  * Revaluates worker bots against live Kraken orderbook ticks only.
  * Skips update when mark is missing/zero (offline) — never invents a mid.
+ * Empty shells in `markets` (lastPrice=0, no bids/asks) are treated as missing.
  */
+function bookMarkPrice(book?: OrderbookData | null): number | null {
+  if (!book) return null;
+  if (book.lastPrice > 0) return book.lastPrice;
+  const bid = book.bids?.[0]?.price;
+  const ask = book.asks?.[0]?.price;
+  if (bid && ask && bid > 0 && ask > 0) return (bid + ask) / 2;
+  return null;
+}
+
+function resolveBotBook(
+  pair: string,
+  markets: Record<string, OrderbookData>
+): { symbol: string; price: number } | null {
+  const base = (pair.split('/')[0] || pair).replace(/\.P$/i, '');
+  const candidates = [
+    resolveLiveBookSymbol(pair),
+    pair,
+    pair.replace('BTC', 'XBT'),
+    pair.replace('XBT', 'BTC'),
+    `PF_${base === 'BTC' ? 'XBT' : base}USD`,
+    `PI_${base === 'BTC' ? 'XBT' : base}USD`,
+  ].filter(Boolean) as string[];
+
+  for (const sym of candidates) {
+    const price = bookMarkPrice(markets[sym]);
+    if (price && price > 0) return { symbol: sym, price };
+  }
+  return null;
+}
+
 export function updateWorkerBotsWithMarket(
   bots: WorkerBotData[],
   markets: Record<string, OrderbookData>
@@ -295,19 +326,40 @@ export function updateWorkerBotsWithMarket(
 
   return bots.map((bot) => {
     const pair = bot.pair || bot.symbol || 'BTC/USD';
-    const bookSymbol = resolveLiveBookSymbol(pair);
-    if (!bookSymbol) return bot;
+    const resolved = resolveBotBook(pair, markets);
+    if (!resolved) return bot;
 
-    const book = markets[bookSymbol];
-    if (!book || !(book.lastPrice > 0)) return bot;
+    const { symbol: effectiveSymbol, price: currentPrice } = resolved;
 
-    const currentPrice = book.lastPrice;
-    const priceDiff = currentPrice - bot.entryPrice;
+    // Re-anchor fake seed entries (e.g. ETH @ 3510 when spot is ~2400) to live Kraken mark.
+    const entryOffMarket =
+      !(bot.entryPrice > 0) ||
+      Math.abs(bot.entryPrice - currentPrice) / currentPrice > 0.12;
+    const entryPrice = entryOffMarket ? currentPrice : bot.entryPrice;
+    const band = currentPrice * 0.04;
+    const dcaRangeMin = entryOffMarket
+      ? Math.round((currentPrice - band) * 100) / 100
+      : bot.metrics?.dcaRangeMin || 0;
+    const dcaRangeMax = entryOffMarket
+      ? Math.round((currentPrice + band) * 100) / 100
+      : bot.metrics?.dcaRangeMax || 0;
+    const lev = Math.max(1, bot.leverage || 1);
+    const liquidationPrice = entryOffMarket
+      ? Math.round(
+          (bot.direction === 'LONG'
+            ? currentPrice * (1 - 0.85 / lev)
+            : currentPrice * (1 + 0.85 / lev)) *
+            100
+        ) / 100
+      : bot.metrics?.liquidationPrice || 0;
+
+    const priceDiff = currentPrice - entryPrice;
     const directionMultiplier = bot.direction === 'LONG' ? 1 : -1;
 
     const investment = bot.metrics?.investment ?? bot.investmentUsd ?? 100;
     const positionNominal = investment * bot.leverage;
-    const pnlRatio = (priceDiff / bot.entryPrice) * directionMultiplier;
+    const pnlRatio =
+      entryPrice > 0 ? (priceDiff / entryPrice) * directionMultiplier : 0;
     const unrealizedValue = Math.round(positionNominal * pnlRatio * 100) / 100;
     const unrealizedPct = Math.round(pnlRatio * bot.leverage * 10000) / 100;
 
@@ -315,27 +367,24 @@ export function updateWorkerBotsWithMarket(
     const totalProfit = Math.round((realizedProfit + unrealizedValue) * 100) / 100;
     const roi = Math.round((totalProfit / investment) * 10000) / 100;
 
-    const liqPrice = bot.metrics?.liquidationPrice ?? currentPrice * 0.95;
+    const liqPrice = liquidationPrice > 0 ? liquidationPrice : currentPrice * 0.95;
     const liqDist = Math.round(((liqPrice - currentPrice) / currentPrice) * 10000) / 100;
-
-    const updatedMetrics = {
-      ...bot.metrics,
-      liquidationDistancePct: liqDist,
-    };
-
-    const updatedUnrealized = {
-      value: unrealizedValue,
-      percentage: unrealizedPct,
-    };
 
     return {
       ...bot,
-      exchange: venueForPair(bookSymbol),
-      pair: bookSymbol,
-      symbol: bookSymbol,
+      exchange: venueForPair(effectiveSymbol),
+      pair: effectiveSymbol,
+      symbol: effectiveSymbol,
+      entryPrice,
       currentPrice,
-      unrealizedPnL: updatedUnrealized,
-      metrics: updatedMetrics,
+      unrealizedPnL: { value: unrealizedValue, percentage: unrealizedPct },
+      metrics: {
+        ...bot.metrics,
+        dcaRangeMin,
+        dcaRangeMax,
+        liquidationPrice: liqPrice,
+        liquidationDistancePct: liqDist,
+      },
       totalProfit,
       roi,
       lastUpdate: timeStr,

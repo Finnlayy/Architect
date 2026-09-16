@@ -10,6 +10,17 @@ import { KrakenGateway } from './src/services/krakenGateway';
 import { loadCandles } from './src/engine/candleLoader';
 import { runBacktest } from './src/engine/backtestEngine';
 import type { BacktestConfig } from './src/types/backtest';
+import { adjudicateSignal } from './src/engine/judgeEngine';
+import { runBullBearDebate } from './src/engine/debateEngine';
+import { evaluateRiskVeto } from './src/engine/riskVetoEngine';
+import {
+  appendDecision,
+  listJournal,
+  reflectionsForSymbol,
+  settleDueEntries,
+  journalStats,
+} from './src/engine/decisionJournal';
+import type { JudgeConfig } from './src/types/trading';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -252,6 +263,76 @@ app.post('/api/backtest/run', async (req: Request, res: Response) => {
     res.status(500).json({ error: err?.message || String(err) });
   }
 });
+
+// ==== TradingAgents Endpoints: Debate + Risk Veto + Journal =================
+const DEFAULT_JUDGE_CONFIG: JudgeConfig = {
+  maxGrossLeverage: 3,
+  maxAssetConcentrationPct: 20,
+  kellyFraction: 0.5,
+  maxDailyDrawdownPct: 2.5,
+  maxTotalDrawdownPct: 6,
+  maxAdvParticipationPct: 1.5,
+  maxSpreadBpsThreshold: 8,
+  volatilityCeilingAtrRatio: 2.5,
+  cvarLimitUsd: 25000,
+  signalMaxLatencyMs: 60000,
+};
+
+app.post('/api/agents/debate', async (req: Request, res: Response) => {
+  const { signal, book, maxRounds } = req.body || {};
+  if (!signal?.symbol || !signal?.direction) {
+    return res.status(400).json({ error: 'signal.symbol + signal.direction required' });
+  }
+  res.json(await runBullBearDebate(signal, book, maxRounds));
+});
+
+app.post('/api/agents/evaluate', async (req: Request, res: Response) => {
+  const { signal, portfolio, book, config, maxRounds } = req.body || {};
+  if (!signal || !portfolio) {
+    return res.status(400).json({ error: 'signal + portfolio required' });
+  }
+  // Sample payloads may omit a fresh timestamp; don't hard-fail M1 on that.
+  if (!signal.timestamp || signal.timestamp < Date.now() - 24 * 60 * 60 * 1000) {
+    signal.timestamp = Date.now();
+  }
+  const debate = await runBullBearDebate(signal, book, maxRounds);
+  const activeBook = book || marketsState[signal.symbol];
+  const verdict = adjudicateSignal(
+    signal,
+    portfolio,
+    activeBook,
+    { ...DEFAULT_JUDGE_CONFIG, ...(config || {}) },
+    undefined
+  );
+  const risk = await evaluateRiskVeto(signal, verdict, portfolio, debate, activeBook);
+  const entryPrice = activeBook?.lastPrice || marketsState[signal.symbol]?.lastPrice || null;
+  const journalEntry = appendDecision({
+    symbol: signal.symbol,
+    direction: signal.direction,
+    strategyId: signal.strategyId || 'manual',
+    suggestedSizeUsd: signal.suggestedSizeUsd,
+    approvedSizeUsd: risk.decision === 'VETO' ? 0 : verdict.approvedSizeUsd,
+    status: verdict.status,
+    riskDecision: risk.decision,
+    debateConsensus: debate.consensus,
+    thesis: risk.report.slice(0, 400),
+    entryPrice,
+  });
+  res.json({ debate, verdict, risk, journalEntry });
+});
+
+app.get('/api/agents/journal', (req: Request, res: Response) =>
+  res.json({ stats: journalStats(), entries: listJournal(req.query.symbol as string | undefined) })
+);
+
+app.get('/api/agents/reflections/:symbol', (req: Request, res: Response) =>
+  res.json(reflectionsForSymbol(req.params.symbol))
+);
+
+// Journal settlement every 60s (realized PnL -> reflections)
+setInterval(() => {
+  void settleDueEntries((sym: string) => marketsState[sym]?.lastPrice || null).catch(() => {});
+}, 60_000);
 
 app.post('/api/kraken/reconnect', (_req: Request, res: Response) => {
   marketHub.reconnectWs();

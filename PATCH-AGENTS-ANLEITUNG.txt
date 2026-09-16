@@ -1,0 +1,44 @@
+=============================================================
+ OMEGA-NIO AGENTS-PATCH: Bull/Bear-Debatte + Risk-Veto
+ (TradingAgents Features 2 + 3)
+ Baut auf dem Komplett-Patch auf.
+=============================================================
+
+INHALT
+------
+NEU/src/engine/debateEngine.ts     Feature 2: Debatte-Desk (LLM + Offline-Fallback)
+NEU/src/engine/riskVetoEngine.ts   Feature 3: Risk-Desk mit Vetorecht + Report
+BEISPIELE/server-agents-endpoints.txt  Endpunkte zum Einfuegen in server.ts
+
+VORAUSSETZUNG
+-------------
+Komplett-Patch installiert (decisionJournal.ts + llmGateway.ts + Types
+in trading.ts muessen vorhanden sein — Debatte/Risk injizieren die
+Journal-Reflexionen und lesen debate-Types).
+
+INSTALLATION
+------------
+1. NEU/src/engine/ in dein Projekt kopieren.
+
+2. server.ts — IMPORTS ergaenzen (nach den backtest-Imports):
+
+import { adjudicateSignal } from './src/engine/judgeEngine';
+import { runBullBearDebate } from './src/engine/debateEngine';
+import { evaluateRiskVeto } from './src/engine/riskVetoEngine';
+import { appendDecision, listJournal, reflectionsForSymbol, settleDueEntries, journalStats } from './src/engine/decisionJournal';
+import type { JudgeConfig } from './src/types/trading';
+
+3. server.ts — ENDPUNKTE einfuegen (Inhalt: BEISPIELE/server-agents-endpoints.txt)
+
+4. Testen:
+   curl -X POST localhost:3010/api/agents/debate -H 'Content-Type: application/json' \
+     -d '{"signal":{"id":"T1","timestamp":0,"strategyId":"s","strategyName":"s","symbol":"BTC/USD","direction":"LONG","confidence":0.7,"expectedAlphaBps":25,"timeHorizonSec":3600,"suggestedSizeUsd":10000,"rawMetrics":{"zScore":1.8,"volRatio":1.2,"imbalanceRatio":0.06}}}'
+
+   curl -X POST localhost:3010/api/agents/evaluate -H 'Content-Type: application/json' \
+     -d @test-evaluate.json   (Body: signal + portfolio, siehe BEISPIELE)
+
+HINWEIS: portfolio braucht alle PortfolioState-Felder
+(siehe src/types/trading.ts) — einfachstes Setup: Objekt mit
+initialNavUsd/cashUsd/navUsd=10000, Rest 0/[], positions: [].
+Ohne AI-Gateway-Erreichbarkeit laufen beide Endpunkte im
+regelbasierten Fallback (usedLlm: false im Response).

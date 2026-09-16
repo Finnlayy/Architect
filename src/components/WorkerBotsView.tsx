@@ -50,7 +50,12 @@ export const WorkerBotsView: React.FC<WorkerBotsViewProps> = ({
 
   // Verbinde zum Backend (Live-Daten via WS, Historie via REST & DB)
   const initialData = propBots && propBots.length > 0 ? propBots : initialSwarm;
-  const liveBots = useBotStream('ws://localhost:8000/api/v1/swarm/stream', initialData);
+  const liveBots = useBotStream(
+    typeof window !== 'undefined'
+      ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/v1/swarm/stream`
+      : 'ws://localhost:3010/api/v1/swarm/stream',
+    initialData
+  );
   const { history, loading: historyLoading, addHistoryItem } = useBotHistory();
 
   const handleToggleStatus = (botId: string) => {

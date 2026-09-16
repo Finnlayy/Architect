@@ -6,3 +6,5 @@ coverage/
 *.log
 .env*
 !.env.example
+logs/
+data/decision-journal.json

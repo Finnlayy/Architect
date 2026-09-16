@@ -133,6 +133,29 @@ export default function App() {
     };
   }, []);
 
+  // Bot cards: mark-to-market from server orderbook so empty client shells
+  // cannot freeze Aktueller Preis at $0.
+  useEffect(() => {
+    let cancelled = false;
+    const refreshBotMarks = async () => {
+      try {
+        const res = await fetch('/api/kraken/orderbook');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled || !data?.markets) return;
+        setWorkerBots((prev) => updateWorkerBotsWithMarket(prev, data.markets));
+      } catch {
+        /* keep last marks */
+      }
+    };
+    void refreshBotMarks();
+    const t = setInterval(refreshBotMarks, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+  }, []);
+
   const recordOutbound = useCallback((order: ExecutionOrder, verdict: JudgeVerdict) => {
     // Venue ownership from SymbolRouter — write goes through server gateway (PAPER|LIVE)
     const venue = SymbolRouter.resolveExecutionVenue(order.symbol);
