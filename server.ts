@@ -7,6 +7,9 @@ import { resolveLiveBookSymbol } from './src/data/krakenUniverse';
 import { SymbolRouter } from './src/data/symbolRouter';
 import { createMarketHub } from './src/data/marketHub';
 import { KrakenGateway } from './src/services/krakenGateway';
+import { loadCandles } from './src/engine/candleLoader';
+import { runBacktest } from './src/engine/backtestEngine';
+import type { BacktestConfig } from './src/types/backtest';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -220,6 +223,34 @@ app.get('/api/kraken/stream', (req: Request, res: Response) => {
     clearInterval(heartbeat);
     sseClients.delete(res);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Backtesting: POST /api/backtest/run  (body: BacktestConfig)
+// ---------------------------------------------------------------------------
+app.post('/api/backtest/run', async (req: Request, res: Response) => {
+  const cfg = req.body as BacktestConfig | undefined;
+  if (!cfg?.symbol || !cfg?.strategy) {
+    return res.status(400).json({ error: 'symbol + strategy required' });
+  }
+  try {
+    const load = await loadCandles(cfg.symbol, cfg.candleIntervalMin || 60, cfg.startTime, cfg.endTime);
+    const result = runBacktest(load.candles, {
+      initialNavUsd: 10000,
+      feeBps: 5,
+      slippageBps: 3,
+      allowShort: true,
+      maxConcurrentPositions: 1,
+      warmupCandles: 50,
+      includeJudge: false,
+      ...cfg,
+      candleIntervalMin: cfg.candleIntervalMin || 60,
+    });
+    result.dataSource = load.dataSource; // loader is the source of truth
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || String(err) });
+  }
 });
 
 app.post('/api/kraken/reconnect', (_req: Request, res: Response) => {

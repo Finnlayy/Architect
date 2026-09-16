@@ -1,0 +1,172 @@
+=============================================================
+ OMEGA-NIO PATCH: Backtesting-Engine + Kraken-Crashfix
+ Erstellt: 2026-09-15
+=============================================================
+
+INHALT
+------
+NEU/        Diese Dateien sind NEU. Einfach in dein Projekt
+            kopieren (Ordnerstruktur beibehalten):
+
+            NEU/src/types/backtest.ts
+            NEU/src/engine/candleLoader.ts
+            NEU/src/engine/backtestEngine.ts
+            NEU/src/engine/llmGateway.ts
+            NEU/src/engine/decisionJournal.ts
+            NEU/scripts/backtest-selftest.ts
+
+GEANDERT/   Diese 3 Dateien wurden bearbeitet. Wenn deine lokalen
+            Versionen unverändert zum ursprünglichen ZIP sind,
+            kannst du sie 1:1 mit denen hier überschreiben.
+            Falls du eigene Änderungen hast: untenstehende
+            Edit-Schritte manuell anwenden.
+
+=============================================================
+EDIT 1: src/data/marketHub.ts  (Kraken-Crashfix)
+=============================================================
+Suche in der Funktion `start: async (cb) => {` den Block:
+
+      await loadCatalog();
+      wsBookSymbols = SymbolRouter.priorityWsSymbols()
+
+Ersetze `await loadCatalog();` durch:
+
+      try {
+        await loadCatalog();
+      } catch (err: any) {
+        // Kraken REST unreachable (offline, firewall, geo-block): start anyway
+        // and keep retrying the catalog in the background instead of crashing.
+        console.warn(
+          '[MarketHub] Catalog load failed, starting degraded & retrying every 30s:',
+          err?.message || err
+        );
+        const retryCatalog = async () => {
+          try {
+            await loadCatalog();
+            clearInterval(catalogRetryTimer);
+            console.log('[MarketHub] Catalog loaded on retry.');
+          } catch (e: any) {
+            console.warn('[MarketHub] Catalog retry failed:', e?.message || e);
+          }
+        };
+        const catalogRetryTimer = setInterval(() => void retryCatalog(), 30000);
+      }
+
+=============================================================
+EDIT 2: server.ts  (2 Stellen)
+================================================-------------
+
+2a) IMPORTS oben ergänzen (nach dem KrakenGateway-Import):
+
+import { loadCandles } from './src/engine/candleLoader';
+import { runBacktest } from './src/engine/backtestEngine';
+import type { BacktestConfig } from './src/types/backtest';
+
+2b) ENDPUNKT einfügen — vor der Zeile
+    `app.post('/api/kraken/reconnect', ...)`:
+
+// ---------------------------------------------------------------------------
+// Backtesting: POST /api/backtest/run  (body: BacktestConfig)
+// ---------------------------------------------------------------------------
+app.post('/api/backtest/run', async (req: Request, res: Response) => {
+  const cfg = req.body as BacktestConfig | undefined;
+  if (!cfg?.symbol || !cfg?.strategy) {
+    return res.status(400).json({ error: 'symbol + strategy required' });
+  }
+  try {
+    const load = await loadCandles(cfg.symbol, cfg.candleIntervalMin || 60, cfg.startTime, cfg.endTime);
+    const result = runBacktest(load.candles, {
+      initialNavUsd: 10000,
+      feeBps: 5,
+      slippageBps: 3,
+      allowShort: true,
+      maxConcurrentPositions: 1,
+      warmupCandles: 50,
+      includeJudge: false,
+      ...cfg,
+      candleIntervalMin: cfg.candleIntervalMin || 60,
+    });
+    result.dataSource = load.dataSource; // loader is the source of truth
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || String(err) });
+  }
+});
+
+=============================================================
+EDIT 3: src/types/trading.ts  (neue Typen)
+=============================================================
+Suche (am Ende der Datei, vor dem Block `export type ConnectionEventType =`):
+
+// ---------------------------------------------------------------------------
+// TradingAgents-inspired extensions: ...
+
+einfügen — kompletten Block aus GEANDERT/trading.ts kopieren
+(Zeilen ab `// ------` bis vor `export type ConnectionEventType =`).
+Am einfachsten: wenn deine trading.ts unverändert ist, Datei komplett
+mit GEANDERT/trading.ts ersetzen.
+
+=============================================================
+TESTEN
+=============================================================
+  node_modules/.bin/tsx scripts/backtest-selftest.ts
+  npm run dev
+
+  curl -X POST localhost:3000/api/backtest/run \
+    -H 'Content-Type: application/json' \
+    -d '{"symbol":"BTC/USD","strategy":"trend","includeJudge":true,"candleIntervalMin":60}'
+
+HINWEIS: Ohne Internet/Kraken-Erreichbarkeit läuft der Backtest
+automatisch auf synthetischen GBM-Daten (dataSource: "synthetic-gbm").
+Mit Kraken-Erreichbarkeit: echte OHLC-Candles (dataSource: "kraken-rest").
+=============================================================
+ OMEGA-NIO SCHEDULER-PATCH (Windows Task Scheduler)
+ Adaptiert vom Neo Trade Agent Setup — gleiche Slots, Node/TS-Backend
+=============================================================
+
+INHALT
+------
+scripts/  ALLES nach <projekt>/scripts/ kopieren.
+
+  NEU (Omega-NIO Backend):
+    omega-scan.ts            Scan-Engine (morning/preopen/market)
+    omega-optimize.ts        Overnight Grid-Optimizer (02:30-Slot, GA kommt spaeter)
+    omega-journal-settle.ts  Journal-Settlement + Labeling (18:00-Slot)
+
+  ADAPTIERT (Wrapper + Setup, analog zu Neo/Fable5):
+    schedule_morning_scan.bat    07:00 Berlin
+    schedule_preopen_scan.bat    15:00 Berlin
+    schedule_market_scan.bat     16:00 Berlin
+    schedule_label_trades.bat    18:00 Berlin
+    schedule_optimizer.bat       02:30 Berlin
+    setup_scheduled_tasks.ps1    registriert OmegaNIO_* Tasks
+    kraken-deadman-refresh.ps1   Deadman-Switch-Refresh (braucht kraken CLI)
+
+VORAUSSETZUNGEN
+---------------
+1. Backtest-Patch muss installiert sein (src/engine/backtestEngine etc.)
+2. npm install ausgefuehrt (tsx vorhanden)
+3. Optional: JOURNAL_SETTLE_HOURS in .env.local (default 24h)
+
+EINRICHTEN
+----------
+  powershell -ExecutionPolicy Bypass -File .\scripts\setup_scheduled_tasks.ps1
+  powershell -ExecutionPolicy Bypass -File .\scripts\setup_scheduled_tasks.ps1 -IncludeOptimizer
+
+Entfernen:
+  powershell -ExecutionPolicy Bypass -File .\scripts\setup_scheduled_tasks.ps1 -UnregisterOnly
+
+MANUELL TESTEN (vor Task-Einrichtung)
+-------------------------------------
+  node_modules\.bin\tsx scripts\omega-scan.ts morning
+  node_modules\.bin\tsx scripts\omega-optimize.ts
+  node_modules\.bin\tsx scripts\omega-journal-settle.ts
+
+HINWEISE
+--------
+- Scans + Optimizer laufen auch offline (synthetische GBM-Daten);
+  mit Internet: echte Kraken-OHLC. Quelle steht im Log (dataSource).
+- Der Optimizer schreibt data/optimizer-checkpoint.json und setzt
+  beim naechsten Lauf darauf auf (Resume).
+- Deadman-Skript ist unabhaengig vom Node-Projekt und setzt das
+  kraken CLI voraus (wie in deinem Neo-Setup).

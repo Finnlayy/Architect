@@ -9,12 +9,17 @@
     "start": "node dist/server.cjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "backtest:selftest": "tsx scripts/backtest-selftest.ts",
+    "omega:scan": "tsx scripts/omega-scan.ts",
+    "omega:optimize": "tsx scripts/omega-optimize.ts",
+    "omega:journal-settle": "tsx scripts/omega-journal-settle.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.1.14",
     "@vitejs/plugin-react": "^5.0.4",
+    "ai": "^6.0.283",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "firebase": "^12.18.0",

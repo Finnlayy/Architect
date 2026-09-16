@@ -322,20 +322,31 @@ export function createMarketHub(): MarketHub {
   }
 
   function subscribeBatches(ws: WebSocket, symbols: string[]) {
+    if (ws.readyState !== WebSocket.OPEN) {
+      console.warn(
+        `[MarketHub] Skipping subscribeBatches — socket readyState=${ws.readyState} (need OPEN)`
+      );
+      return;
+    }
     for (let i = 0; i < symbols.length; i += WS_BATCH) {
       const batch = symbols.slice(i, i + WS_BATCH);
-      ws.send(
-        JSON.stringify({
-          method: 'subscribe',
-          params: { channel: 'book', symbol: batch, depth: 10 },
-        })
-      );
-      ws.send(
-        JSON.stringify({
-          method: 'subscribe',
-          params: { channel: 'trade', symbol: batch },
-        })
-      );
+      try {
+        ws.send(
+          JSON.stringify({
+            method: 'subscribe',
+            params: { channel: 'book', symbol: batch, depth: 10 },
+          })
+        );
+        ws.send(
+          JSON.stringify({
+            method: 'subscribe',
+            params: { channel: 'trade', symbol: batch },
+          })
+        );
+      } catch (err: any) {
+        console.warn('[MarketHub] subscribeBatches send failed:', err?.message || err);
+        return;
+      }
     }
     console.log(
       `[MarketHub] WS subscribed book+trade for ${symbols.length} spot symbols in batches of ${WS_BATCH}`
@@ -498,7 +509,26 @@ export function createMarketHub(): MarketHub {
     }),
     start: async (cb) => {
       onUpdate = cb;
-      await loadCatalog();
+      try {
+        await loadCatalog();
+      } catch (err: any) {
+        // Kraken REST unreachable (offline, firewall, geo-block): start anyway
+        // and keep retrying the catalog in the background instead of crashing.
+        console.warn(
+          '[MarketHub] Catalog load failed, starting degraded & retrying every 30s:',
+          err?.message || err
+        );
+        const retryCatalog = async () => {
+          try {
+            await loadCatalog();
+            clearInterval(catalogRetryTimer);
+            console.log('[MarketHub] Catalog loaded on retry.');
+          } catch (e: any) {
+            console.warn('[MarketHub] Catalog retry failed:', e?.message || e);
+          }
+        };
+        const catalogRetryTimer = setInterval(() => void retryCatalog(), 30000);
+      }
       wsBookSymbols = SymbolRouter.priorityWsSymbols()
         .map((s) => (s === 'XBT/USD' ? 'BTC/USD' : s))
         .filter((s, i, arr) => arr.indexOf(s) === i)

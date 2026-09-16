@@ -322,6 +322,76 @@ export interface WorkerBotCommand {
   timestamp: number;
 }
 
+// ---------------------------------------------------------------------------
+// TradingAgents-inspired extensions: Bull/Bear debate, LLM risk veto,
+// decision journal with realized-PnL reflections.
+// ---------------------------------------------------------------------------
+
+export interface DebateRound {
+  round: number;
+  bull: string;
+  bear: string;
+}
+
+export interface JournalReflection {
+  entryId: string;
+  symbol: string;
+  outcome: 'WIN' | 'LOSS' | 'FLAT';
+  realizedPnlPct: number;
+  reflection: string;
+}
+
+export interface DebateResult {
+  signalId?: string;
+  symbol: string;
+  direction: Direction;
+  rounds: DebateRound[];
+  maxRounds: number;
+  bullScore: number; // 0..10
+  bearScore: number; // 0..10
+  consensus: 'BULLISH' | 'BEARISH' | 'MIXED';
+  summary: string;
+  usedLlm: boolean;
+  reflectionsInjected: JournalReflection[];
+  timestamp: number;
+}
+
+export interface RiskVetoReport {
+  signalId?: string;
+  symbol: string;
+  decision: 'APPROVE' | 'MODIFY' | 'VETO';
+  confidence: number; // 0..1
+  riskFlags: string[];
+  report: string;
+  gateContext: { gateId: string; passed: boolean; reason?: string }[];
+  usedLlm: boolean;
+  timestamp: number;
+}
+
+export interface DecisionJournalEntry {
+  id: string;
+  timestamp: number;
+  symbol: string;
+  direction: Direction;
+  strategyId: string;
+  suggestedSizeUsd: number;
+  approvedSizeUsd: number;
+  status: GateStatus; // M-gate verdict status
+  riskDecision: 'APPROVE' | 'MODIFY' | 'VETO';
+  debateConsensus: DebateResult['consensus'];
+  thesis: string; // judge/risk rationale snapshot
+  entryPrice: number | null;
+  // settlement & reflection (TradingAgents-style memory)
+  settled: boolean;
+  settledAt?: number;
+  exitPrice?: number;
+  realizedPnlUsd?: number;
+  realizedPnlPct?: number;
+  outcome?: 'WIN' | 'LOSS' | 'FLAT';
+  reflection?: string;
+  reflectionGeneratedAt?: number;
+}
+
 export type ConnectionEventType =
   | 'CONNECTED'
   | 'DISCONNECTED'
