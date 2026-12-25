@@ -59,6 +59,28 @@ export interface OrderbookHeatmapBand {
   intensity: number; // 0.12 .. 1.0
 }
 
+export interface OneHourSellZone {
+  id: string;
+  high: number;
+  low: number;
+  midPrice: number;
+  startIndex: number;
+  label: string;
+}
+
+export interface OneHourZoneLevels {
+  windowLabel: '1H' | '12B';
+  startIndex: number;
+  rangeHigh: number;
+  rangeLow: number;
+  equilibrium: number;
+  premiumLow: number;
+  premiumHigh: number;
+  discountLow: number;
+  discountHigh: number;
+  sellZones: OneHourSellZone[];
+}
+
 /**
  * Computes horizontal Volume Footprint (Volume Profile with Buy/Sell split),
  * Point of Control (POC), and Low Volume Nodes (LVN) across visible candles.
@@ -447,17 +469,39 @@ export function buildOrderbookHeatmapBands(
     return [];
   }
 
-  const combined: Array<{ entry: OrderbookEntry; side: 'BID' | 'ASK' }> = [];
+  const MAX_PER_SIDE = 48;
+  const bids: Array<{ entry: OrderbookEntry; side: 'BID' }> = [];
   for (const b of liveOrderbook.bids) {
     if (b.price >= priceMin && b.price <= priceMax && b.size > 0) {
-      combined.push({ entry: b, side: 'BID' });
+      bids.push({ entry: b, side: 'BID' });
     }
   }
+  const asks: Array<{ entry: OrderbookEntry; side: 'ASK' }> = [];
   for (const a of liveOrderbook.asks) {
     if (a.price >= priceMin && a.price <= priceMax && a.size > 0) {
-      combined.push({ entry: a, side: 'ASK' });
+      asks.push({ entry: a, side: 'ASK' });
     }
   }
+
+  // Keep closest-to-spread levels plus strongest liquidity walls on each side
+  const pickBalanced = <T extends { entry: OrderbookEntry }>(list: T[], sortDescPrice: boolean): T[] => {
+    if (list.length <= MAX_PER_SIDE) return list;
+    const bySpread = [...list].sort((x, y) =>
+      sortDescPrice ? y.entry.price - x.entry.price : x.entry.price - y.entry.price
+    );
+    const chosen = new Set<T>(bySpread.slice(0, Math.floor(MAX_PER_SIDE * 0.6)));
+    const bySize = [...list].sort((x, y) => y.entry.size - x.entry.size);
+    for (const item of bySize) {
+      if (chosen.size >= MAX_PER_SIDE) break;
+      chosen.add(item);
+    }
+    return Array.from(chosen);
+  };
+
+  const combined: Array<{ entry: OrderbookEntry; side: 'BID' | 'ASK' }> = [
+    ...pickBalanced(bids, true),
+    ...pickBalanced(asks, false),
+  ];
 
   if (combined.length === 0) return [];
 
@@ -485,4 +529,111 @@ export function formatCompactVolume(vol: number): string {
   if (vol >= 1_000) return `${(vol / 1_000).toFixed(1)}K`;
   if (vol >= 10) return vol.toFixed(0);
   return vol.toFixed(2);
+}
+
+/**
+ * Computes the last 1h dealing range Premium/Discount zones (top/bottom 25%)
+ * and active Bearish Sell Orderblocks / supply rejection bands.
+ * Falls back to trailing 12 bars when timeframe resolution exceeds 1h.
+ */
+export function compute1hPremiumAndSellZones(
+  candles: OHLCVCandle[],
+  activeOrderBlocks: OrderBlockZone[] = []
+): OneHourZoneLevels | null {
+  if (!candles || candles.length < 2) return null;
+
+  const latestTime = candles[candles.length - 1].time;
+  const oneHourCutoff = latestTime - 3_600_000;
+  let startIndex = candles.findIndex((c) => c.time >= oneHourCutoff);
+  let windowLabel: '1H' | '12B' = '1H';
+
+  if (startIndex < 0 || candles.length - startIndex < 2) {
+    startIndex = Math.max(0, candles.length - 12);
+    windowLabel = '12B';
+  }
+
+  const slice = candles.slice(startIndex);
+  if (slice.length < 2) return null;
+
+  let rangeHigh = -Infinity;
+  let rangeLow = Infinity;
+  for (const c of slice) {
+    if (c.high > rangeHigh) rangeHigh = c.high;
+    if (c.low < rangeLow) rangeLow = c.low;
+  }
+
+  if (!Number.isFinite(rangeHigh) || !Number.isFinite(rangeLow) || rangeHigh <= rangeLow) {
+    return null;
+  }
+
+  const span = rangeHigh - rangeLow;
+  const equilibrium = (rangeHigh + rangeLow) / 2;
+  const premiumHigh = rangeHigh;
+  const premiumLow = rangeHigh - span * 0.25;
+  const discountLow = rangeLow;
+  const discountHigh = rangeLow + span * 0.25;
+
+  const recentBearObs = activeOrderBlocks
+    .filter((ob) => ob.direction === 'BEARISH')
+    .filter((ob) => ob.startIndex >= Math.max(0, startIndex - 6) || ob.high >= equilibrium)
+    .slice(-2)
+    .map((ob, idx) => ({
+      id: `1h-ob-${ob.id}-${idx}`,
+      high: ob.high,
+      low: ob.low,
+      midPrice: ob.midPrice,
+      startIndex: Math.max(0, ob.startIndex),
+      label: `${windowLabel} SELL OB`,
+    }));
+
+  const sellZones: OneHourSellZone[] = [...recentBearObs];
+
+  // If no explicit unmitigated Bear OB was present in the 1h slice, derive the highest 1h rejection supply zone
+  if (sellZones.length === 0) {
+    let bestCandIdx = -1;
+    let bestScore = -Infinity;
+    for (let i = 0; i < slice.length; i++) {
+      const c = slice[i];
+      if (c.high < equilibrium) continue;
+      const wickAbove = c.high - Math.max(c.open, c.close);
+      const bearishBody = c.close < c.open ? c.open - c.close : 0;
+      const score = (c.high - rangeLow) + wickAbove * 1.4 + bearishBody * 1.6;
+      if (score > bestScore) {
+        bestScore = score;
+        bestCandIdx = i;
+      }
+    }
+
+    if (bestCandIdx >= 0) {
+      const c = slice[bestCandIdx];
+      const zoneHigh = c.high;
+      const bodyTop = Math.max(c.open, c.close);
+      const bodyBottom = Math.min(c.open, c.close);
+      const rawLow = c.close < c.open ? bodyBottom : Math.min(bodyTop, zoneHigh - span * 0.08);
+      const zoneLow = Math.max(premiumLow * 0.996, Math.min(zoneHigh - span * 0.03, rawLow));
+      if (zoneHigh > zoneLow) {
+        sellZones.push({
+          id: `1h-sell-${c.time}`,
+          high: zoneHigh,
+          low: zoneLow,
+          midPrice: (zoneHigh + zoneLow) / 2,
+          startIndex: startIndex + bestCandIdx,
+          label: `${windowLabel} SELL ZONE`,
+        });
+      }
+    }
+  }
+
+  return {
+    windowLabel,
+    startIndex,
+    rangeHigh,
+    rangeLow,
+    equilibrium,
+    premiumLow,
+    premiumHigh,
+    discountLow,
+    discountHigh,
+    sellZones,
+  };
 }

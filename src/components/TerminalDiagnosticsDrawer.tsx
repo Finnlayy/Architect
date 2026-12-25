@@ -1,17 +1,20 @@
 import React from 'react';
 import {
   DataProviderId,
+  DataSourceQuality,
   ProviderAttemptTrace,
   ScreenerScheduleStatus,
   BacktestResult,
 } from '../types/terminal';
 import { SystemMemoryTelemetry } from '../services/terminalClient';
-import { X, Server, CheckCircle2, Terminal, Cpu, RefreshCw, Activity } from 'lucide-react';
+import { X, Server, CheckCircle2, AlertTriangle, Terminal, Cpu, RefreshCw, Activity } from 'lucide-react';
 
 interface TerminalDiagnosticsDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   activeProvider: DataProviderId;
+  dataSource?: DataSourceQuality;
+  isSynthetic?: boolean;
   cascadeTrace: ProviderAttemptTrace[];
   screenerStatus: ScreenerScheduleStatus | null;
   backtestResult: BacktestResult | null;
@@ -67,8 +70,8 @@ const CASCADE_ORDER: Array<{
     id: 'GAINIUM',
     rank: 6,
     name: 'Gainium DCA & Grid Feed',
-    scope: 'Bot-optimierte Liquiditäts-Paare (LINK/USD, DOGE/USD)',
-    endpoint: 'api.gainium.io/v1/market',
+    scope: 'Kein dokumentierter Public OHLCV-Endpoint (wird mit FALLBACK_NEXT übersprungen)',
+    endpoint: 'skipped (no public OHLCV endpoint)',
   },
   {
     id: 'BINANCE',
@@ -104,6 +107,8 @@ export const TerminalDiagnosticsDrawer: React.FC<TerminalDiagnosticsDrawerProps>
   isOpen,
   onClose,
   activeProvider,
+  dataSource,
+  isSynthetic = false,
   cascadeTrace,
   screenerStatus,
   wsConnected,
@@ -112,6 +117,9 @@ export const TerminalDiagnosticsDrawer: React.FC<TerminalDiagnosticsDrawerProps>
   onTriggerGcSweep,
 }) => {
   if (!isOpen) return null;
+
+  const effectiveQuality: DataSourceQuality =
+    isSynthetic || dataSource === 'SYNTHETIC' ? 'SYNTHETIC' : dataSource || 'LIVE';
 
   const browserHeapMb =
     typeof window !== 'undefined' && (window.performance as any)?.memory?.usedJSHeapSize
@@ -126,7 +134,7 @@ export const TerminalDiagnosticsDrawer: React.FC<TerminalDiagnosticsDrawerProps>
           <div className="flex items-center gap-2">
             <Server className="w-4 h-4 text-[#00E5FF]" />
             <span className="text-xs font-bold tracking-wider uppercase">
-              SYSTEM-DIAGNOSE, 24/7 RAM-WATCHDOG & 8-STUFEN DATEN-KASKADE
+              SYSTEM-DIAGNOSE, 24/7 RAM-WATCHDOG &amp; 9-STUFEN DATEN-KASKADE
             </span>
           </div>
           <button
@@ -214,11 +222,26 @@ export const TerminalDiagnosticsDrawer: React.FC<TerminalDiagnosticsDrawerProps>
             )}
           </div>
 
-          {/* 8-Stage Provider Cascade Architecture */}
+          {/* 9-Stage Provider Cascade Architecture */}
           <div className="bg-[#07090E] border border-[#1B2230] p-3">
-            <div className="text-[11px] font-semibold text-[#00E5FF] uppercase mb-2 flex items-center justify-between">
-              <span>1. Deterministische 8-Provider Daten-Kaskade (Inkl. MEXC)</span>
-              <span className="text-[#089981]">AKTIV: {activeProvider}</span>
+            <div className="text-[11px] font-semibold text-[#00E5FF] uppercase mb-2 flex items-center justify-between gap-2">
+              <span>1. Deterministische 9-Provider Daten-Kaskade</span>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-1.5 py-0.5 border text-[10px] font-bold ${
+                    effectiveQuality === 'LIVE'
+                      ? 'border-[#089981]/60 bg-[#089981]/15 text-[#089981]'
+                      : effectiveQuality === 'FALLBACK'
+                      ? 'border-[#F59E0B]/60 bg-[#F59E0B]/15 text-[#F59E0B]'
+                      : 'border-[#F23645] bg-[#F23645]/20 text-[#F23645]'
+                  }`}
+                >
+                  {effectiveQuality}
+                </span>
+                <span className={effectiveQuality === 'SYNTHETIC' ? 'text-[#F23645]' : 'text-[#089981]'}>
+                  AKTIV: {activeProvider}
+                </span>
+              </div>
             </div>
             <div className="space-y-1.5">
               {CASCADE_ORDER.map((p) => {
@@ -246,11 +269,13 @@ export const TerminalDiagnosticsDrawer: React.FC<TerminalDiagnosticsDrawerProps>
                       <span
                         className={`text-[10px] px-1.5 py-0.5 border ${
                           isCurrent
-                            ? 'border-[#089981]/50 bg-[#089981]/15 text-[#089981]'
+                            ? effectiveQuality === 'SYNTHETIC'
+                              ? 'border-[#F23645] bg-[#F23645]/15 text-[#F23645]'
+                              : 'border-[#089981]/50 bg-[#089981]/15 text-[#089981]'
                             : 'border-[#263042] text-[#8B95A5]'
                         }`}
                       >
-                        {isCurrent ? 'PRIMÄR AKTIV' : 'BEREIT (SCREENER)'}
+                        {isCurrent ? (effectiveQuality === 'SYNTHETIC' ? 'SYNTHETIC FALLBACK' : 'AKTIV') : 'BEREIT'}
                       </span>
                     </div>
                   </div>
@@ -262,22 +287,32 @@ export const TerminalDiagnosticsDrawer: React.FC<TerminalDiagnosticsDrawerProps>
           {/* Last Cascade Trace */}
           <div className="bg-[#07090E] border border-[#1B2230] p-3">
             <div className="text-[11px] font-semibold text-[#E6EDF3] uppercase mb-1.5">
-              2. Letzter Kaskaden-Abruf-Trace (Kraken → CCXT → CoinMarketCap → Gainium → Binance → Alpaca → Alpha Vantage)
+              2. Letzter Kaskaden-Abruf-Trace (Echte Latenzmessung)
             </div>
             <div className="space-y-1 text-[11px] text-[#8B95A5]">
               {cascadeTrace.length > 0 ? (
                 cascadeTrace.map((trace, i) => (
                   <div key={i} className="flex items-center justify-between gap-2 border-b border-[#1B2230]/50 py-1">
-                    <div className="flex items-center gap-2">
-                      <CheckCircle2
-                        className={`w-3 h-3 shrink-0 ${
-                          trace.status === 'SUCCESS' ? 'text-[#089981]' : 'text-[#F59E0B]'
-                        }`}
-                      />
-                      <span className="font-bold text-[#00E5FF]">{trace.provider}</span>
-                      <span className="text-[#E6EDF3]">{trace.message}</span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      {trace.status === 'SUCCESS' ? (
+                        <CheckCircle2 className="w-3 h-3 shrink-0 text-[#089981]" />
+                      ) : trace.status === 'SYNTHETIC' || trace.status === 'FAILED' ? (
+                        <AlertTriangle className="w-3 h-3 shrink-0 text-[#F23645]" />
+                      ) : (
+                        <AlertTriangle className="w-3 h-3 shrink-0 text-[#F59E0B]" />
+                      )}
+                      <span className="font-bold text-[#00E5FF] shrink-0">{trace.provider}</span>
+                      <span className="text-[#E6EDF3] truncate">{trace.message}</span>
                     </div>
-                    <span className="text-[10px] text-[#8B95A5] shrink-0">
+                    <span
+                      className={`text-[10px] shrink-0 font-bold ${
+                        trace.status === 'SUCCESS'
+                          ? 'text-[#089981]'
+                          : trace.status === 'SYNTHETIC' || trace.status === 'FAILED'
+                          ? 'text-[#F23645]'
+                          : 'text-[#F59E0B]'
+                      }`}
+                    >
                       {trace.latencyMs}ms · {trace.status}
                     </span>
                   </div>

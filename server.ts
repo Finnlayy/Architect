@@ -1,4 +1,6 @@
 import express, { Request, Response } from 'express';
+import cookieParser from 'cookie-parser';
+import crypto from 'node:crypto';
 import path from 'path';
 import fs from 'fs';
 import https from 'https';
@@ -57,6 +59,15 @@ import {
   DEFAULT_PAPER_INITIAL_CAPITAL,
 } from './src/server/terminalEngine.ts';
 import {
+  exportTensorDatasetCsv,
+  exportTensorDatasetJson,
+  getTensorLoopState,
+  recordTensorOutcome,
+  retrainTensorLoopModel,
+  scoreTensorSignal,
+  updateTensorLoopConfig,
+} from './src/server/tensorClosedLoopEngine.ts';
+import {
   PAPER_BOOK_DEFAULT_CAPITAL,
   StrategyPaperBook,
   sanitizeStrategyId,
@@ -70,14 +81,24 @@ import {
   listAllStrategyPaperBooks,
   pruneRedisPaperLakeCache,
   getRedisLakeMeta,
+  sanitizeCorruptedPaperBooks,
 } from './src/server/redisPaperLake.ts';
 import {
   generateLiveAnchorCommentary,
+  getVoiceAgentMemoryState,
+  getVoiceAgentCoachState,
+  submitVoiceCoachFeedback,
+  setVoiceAgentDirective,
+  transcribeVoicePromptAudio,
+  pushExternalLogEntries,
+  getExternalLogState,
+  clearExternalLogEntries,
   pruneCommentaryCache,
   getCommentaryCacheSize,
 } from './src/server/liveCommentator.ts';
 import {
   scanPionexUniverse,
+  startPionexBackgroundLoop,
   fetchFinanceNewsFeed,
   prunePionexAndNewsCaches,
   getPionexMemoryStats,
@@ -105,25 +126,98 @@ import {
   pruneStudioBroadcastMemory,
 } from './src/server/studioBroadcastEngine.ts';
 import {
-  canExecuteSymbolCooldown,
-  evaluateAgentConvergence,
-  getAgentConvergenceState,
-  getAgentExecutionConfig,
-  pruneAgentConvergenceMemory,
-  recordAgentExecution,
-  updateAgentExecutionConfig,
-} from './src/server/agentConvergenceEngine.ts';
+  canExecuteDualLoopSymbol,
+  deleteLessonRule,
+  getDualLoopConfig,
+  getMultiAgentDualLoopState,
+  pruneMultiAgentMemory,
+  recordDualLoopExecution,
+  recordLessonHit,
+  toggleLessonArmed,
+  updateDebateExecutionRecord,
+  updateDualLoopConfig,
+} from './src/server/multiAgentStore.ts';
 import {
-  AgentConvergenceTrigger,
-  AgentPaperExecutionRecord,
+  getSnapshotForSymbol,
+  pruneCcxtLeadLagCaches,
+  tickLeadLagWatcher,
+} from './src/server/ccxtLeadLagWatcher.ts';
+import {
+  buildTradeSetupForDirection,
+  runLoop1NewsDebate,
+  runLoop2HindsightAudit,
+} from './src/server/multiAgentDebateEngine.ts';
+import {
+  DecisionJudgeError,
+  evaluateDecisionJudge,
+} from './src/server/decisionJudgeEngine.ts';
+import {
+  getPrediction30mSnapshot,
+  resetPrediction30mWeights,
+  runDeepTensorAnalysis,
+  updatePrediction30mAutoConfig,
+} from './src/server/prediction30mEngine.ts';
+import {
+  getPropFirmPersistentState,
+  saveVerifiedPropFirmSetup,
+  deleteVerifiedPropFirmSetup,
+  startLivePaperChallenge,
+  controlLivePaperChallenge,
+  openManualLivePaperOrder,
+  closeLivePaperPositionById,
+  tickLivePaperChallenge,
+} from './src/server/propFirmLiveEngine.ts';
+import {
+  CTRADER_SESSION_COOKIE_NAME,
+  CTRADER_STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createOAuthState,
+  deleteCtraderSessionToken,
+  getCtraderSessionToken,
+  getRedirectUri,
+  isAllowedRequestOrigin,
+  renderOAuthCallbackHtml,
+  saveCtraderSessionToken,
+} from './src/server/oauthHelpers.ts';
+import {
+  areCtraderCredentialsConfigured,
+  disconnectCtraderSession,
+  fetchCtraderAccountsByToken,
+} from './src/server/ctraderOpenApiEngine.ts';
+import {
+  bindCtraderPropChallenge,
+  closeSingleCtraderPosition,
+  emergencyFlattenCtraderChallenge,
+  executeManualCtraderOrder,
+  getActiveCtraderOAuthToken,
+  getCtraderPropStatus,
+  resetCtraderConnectionState,
+  selectCtraderAccount,
+  setActiveCtraderOAuthToken,
+  setCtraderEnvironmentAndAccounts,
+  setCtraderEnvironmentOnly,
+  setCtraderExecutionMode,
+  syncCtraderChallengeNow,
+  tickCtraderPriorityRunner,
+} from './src/server/ctraderPropEngine.ts';
+import { GoogleGenAI, Type } from '@google/genai';
+import {
+  DualLoopPaperExecutionRecord,
+  DualLoopTradeSetup,
+  DualLoopTrigger,
+  OHLCVCandle,
+  OptimizerBenchmarkReport,
   StrategyDefinition,
   TimeframeId,
+  WalkForwardAiAuditResponse,
 } from './src/types/terminal.ts';
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '4mb' }));
+app.use(cookieParser());
 
 // In-Memory Kraken Orderbook Data Structure
 interface OrderbookLevel {
@@ -930,7 +1024,8 @@ function performMemoryHygieneSweep(forceGc = false, aggressive = false) {
   trimTerminalEngineMemory(aggressive);
   pruneGoogleTtsCache(aggressive);
   pruneStudioBroadcastMemory(aggressive);
-  pruneAgentConvergenceMemory(aggressive);
+  pruneMultiAgentMemory(aggressive);
+  pruneCcxtLeadLagCaches(aggressive);
 
   // 3. Trigger V8 GC only when explicitly requested (with >=30s cooldown to avoid GC stalls)
   const now = Date.now();
@@ -1450,7 +1545,7 @@ app.post('/api/cmc/refresh', async (req: Request, res: Response) => {
   }
 });
 
-// 3c. Live Voice-Out Broadcast Commentary Generator (Gemini 4 Hydrogen + DE Anchor Fallback)
+// 3c. Live Voice-Out Broadcast Commentary Generator (Single Context-Aware Radio Dispatch Agent)
 app.post('/api/commentary/generate', async (req: Request, res: Response) => {
   try {
     const result = await generateLiveAnchorCommentary(req.body);
@@ -1460,6 +1555,151 @@ app.post('/api/commentary/generate', async (req: Request, res: Response) => {
     const status = message.includes('ausgeschlossen') || message.includes('Ungültige') ? 400 : 500;
     res.status(status).json({ error: message });
   }
+});
+
+app.get('/api/commentary/agent-state', (_req: Request, res: Response) => {
+  res.json({
+    agentMemory: getVoiceAgentMemoryState(),
+    coachState: getVoiceAgentCoachState(),
+  });
+});
+
+app.get('/api/commentary/coach-state', (_req: Request, res: Response) => {
+  res.json({ coachState: getVoiceAgentCoachState() });
+});
+
+app.post('/api/commentary/feedback', (req: Request, res: Response) => {
+  try {
+    const result = submitVoiceCoachFeedback(req.body);
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({
+      error: err?.message || 'Sprecher-Feedback konnte nicht gespeichert werden.',
+    });
+  }
+});
+
+app.post('/api/commentary/directive', (req: Request, res: Response) => {
+  try {
+    const rawDirective =
+      req.body && typeof req.body.directive === 'string' ? req.body.directive : null;
+    const agentMemory = setVoiceAgentDirective(rawDirective);
+    res.json({ agentMemory });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Direktive konnte nicht aktualisiert werden.' });
+  }
+});
+
+app.post('/api/commentary/transcribe', async (req: Request, res: Response) => {
+  try {
+    const audioBase64 =
+      req.body && typeof req.body.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+    const mimeType =
+      req.body && typeof req.body.mimeType === 'string' && req.body.mimeType.trim()
+        ? req.body.mimeType.trim()
+        : 'audio/webm';
+    if (!audioBase64) {
+      res.status(400).json({ error: 'Leeres Audio-Sample für Sprach-Prompt.' });
+      return;
+    }
+    const transcript = await transcribeVoicePromptAudio(audioBase64, mimeType);
+    res.json({ transcript });
+  } catch (err: any) {
+    res.status(500).json({
+      error: err?.message || 'Sprach-Prompt konnte nicht transkribiert werden.',
+    });
+  }
+});
+
+app.get('/api/commentary/external-log', (req: Request, res: Response) => {
+  const unreadOnly = req.query.unreadOnly !== '0' && req.query.unreadOnly !== 'false';
+  const consume = req.query.consume === '1' || req.query.consume === 'true';
+  res.json(getExternalLogState({ unreadOnly, consume }));
+});
+
+app.post(
+  '/api/commentary/external-log',
+  express.text({ type: 'text/plain', limit: '256kb' }),
+  (req: Request, res: Response) => {
+    try {
+      const result = pushExternalLogEntries(req.body);
+      res.json({
+        ok: true,
+        ...result,
+      });
+    } catch (err: any) {
+      res.status(400).json({
+        error: err?.message || 'Externer Input-Log konnte nicht verarbeitet werden.',
+      });
+    }
+  }
+);
+
+app.delete('/api/commentary/external-log', (_req: Request, res: Response) => {
+  clearExternalLogEntries();
+  res.json({ ok: true, unreadCount: 0, totalCount: 0 });
+});
+
+// 3d. 2-Layer Closed Loop (1D Feature Tensor + XGBoost-compatible Gradient Boosting)
+app.get('/api/tensor-loop/state', (_req: Request, res: Response) => {
+  res.json(getTensorLoopState());
+});
+
+app.post('/api/tensor-loop/config', (req: Request, res: Response) => {
+  try {
+    const state = updateTensorLoopConfig(req.body || {});
+    res.json(state);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Tensor-Loop-Konfiguration ungültig.' });
+  }
+});
+
+app.post('/api/tensor-loop/score', (req: Request, res: Response) => {
+  try {
+    if (!req.body || typeof req.body !== 'object' || !Array.isArray(req.body.features)) {
+      res.status(400).json({ error: 'Ungültiger 1D-Tensor-Payload.' });
+      return;
+    }
+    const result = scoreTensorSignal(req.body);
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Tensor-Scoring fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/tensor-loop/outcome', (req: Request, res: Response) => {
+  try {
+    if (!req.body || typeof req.body.sampleId !== 'string') {
+      res.status(400).json({ error: 'sampleId fehlt für Outcome-Update.' });
+      return;
+    }
+    const result = recordTensorOutcome(req.body);
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Outcome-Update fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/tensor-loop/retrain', (_req: Request, res: Response) => {
+  try {
+    const state = retrainTensorLoopModel();
+    res.json(state);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Retraining fehlgeschlagen.' });
+  }
+});
+
+app.get('/api/tensor-loop/export', (req: Request, res: Response) => {
+  const format = req.query.format === 'json' ? 'json' : 'csv';
+  if (format === 'json') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="omega_tensor_loop.json"');
+    res.send(exportTensorDatasetJson());
+    return;
+  }
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="omega_tensor_loop.csv"');
+  res.send(exportTensorDatasetCsv());
 });
 
 // 3d. Pionex USDT Universe Scanner & Yahoo/MSN Finance Live News
@@ -1700,12 +1940,48 @@ app.post('/api/studio/chat/reply', async (req: Request, res: Response) => {
   try {
     const messageId = typeof req.body?.messageId === 'string' ? req.body.messageId : '';
     const activeSymbol = typeof req.body?.activeSymbol === 'string' ? req.body.activeSymbol : 'BTC/USD';
+    const rawFocus = typeof req.body?.focusMode === 'string' ? req.body.focusMode.toUpperCase() : 'AUTO';
+    const focusMode =
+      rawFocus === 'CHART' || rawFocus === 'AGENTS' || rawFocus === 'NEWS' ? rawFocus : 'AUTO';
+    const rawChart =
+      req.body?.chartContext && typeof req.body.chartContext === 'object'
+        ? (req.body.chartContext as Record<string, unknown>)
+        : null;
+    const numOrUndef = (val: unknown): number | undefined =>
+      typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+
+    const chartContext = rawChart
+      ? {
+          symbol: typeof rawChart.symbol === 'string' ? rawChart.symbol : activeSymbol,
+          timeframe: typeof rawChart.timeframe === 'string' ? rawChart.timeframe : '5m',
+          price: typeof rawChart.price === 'number' && Number.isFinite(rawChart.price) ? rawChart.price : 0,
+          changePct:
+            typeof rawChart.changePct === 'number' && Number.isFinite(rawChart.changePct)
+              ? rawChart.changePct
+              : 0,
+          pocPrice: numOrUndef(rawChart.pocPrice),
+          swingHigh: numOrUndef(rawChart.swingHigh),
+          swingLow: numOrUndef(rawChart.swingLow),
+          premiumLow: numOrUndef(rawChart.premiumLow),
+          premiumHigh: numOrUndef(rawChart.premiumHigh),
+          discountLow: numOrUndef(rawChart.discountLow),
+          discountHigh: numOrUndef(rawChart.discountHigh),
+          sellObLow: numOrUndef(rawChart.sellObLow),
+          sellObHigh: numOrUndef(rawChart.sellObHigh),
+        }
+      : null;
+
     if (!messageId) {
       res.status(400).json({ error: 'messageId ist erforderlich.' });
       return;
     }
     const snapshot = await buildStudioMarketSnapshot(activeSymbol);
-    const updated = await generateLiveChatQaReply(messageId, snapshot);
+    const updated = await generateLiveChatQaReply(messageId, {
+      ...snapshot,
+      focusMode,
+      chartContext,
+      agentDecision: getMultiAgentDualLoopState().latestDebate,
+    });
     res.json({
       message: updated,
       state: getStudioChatState(),
@@ -1716,39 +1992,428 @@ app.post('/api/studio/chat/reply', async (req: Request, res: Response) => {
   }
 });
 
-// 3g. Hybrid 5-Agent Market Convergence & Risk-Capped Paper Book Auto-Execution
-app.get('/api/agents/convergence', (_req: Request, res: Response) => {
-  res.json(getAgentConvergenceState());
+// 3g. Dual-Loop Multi-Agent System: News Debates & CCXT vs. Pionex Lead-Lag Learning
+interface PaperSanityCheckResult {
+  ok: boolean;
+  code?: 'INVALID_PRICE' | 'PRICE_SANITY_GUARD' | 'SIZE_SANITY_GUARD' | 'PHANTOM_JUMP_GUARD';
+  reason?: string;
+  referencePrice: number;
+}
+
+function validatePaperExecutionPlausibility(params: {
+  symbol: string;
+  execPrice: number;
+  cost: number;
+  expectedBudgetUsd?: number;
+  book: StrategyPaperBook;
+  isClosingExisting?: boolean;
+  existingEntryPrice?: number;
+}): PaperSanityCheckResult {
+  const cleanPair = params.symbol.toUpperCase().trim();
+  const refPrice = getKrakenMarketPrice(cleanPair);
+
+  if (!Number.isFinite(params.execPrice) || params.execPrice <= 0) {
+    return {
+      ok: false,
+      code: 'INVALID_PRICE',
+      reason: `Plausibilitäts-Guard: Ungültiger Ausführungspreis ($${params.execPrice}) für ${cleanPair}.`,
+      referencePrice: refPrice,
+    };
+  }
+
+  if (Number.isFinite(refPrice) && refPrice > 0) {
+    const deviationPct = Math.abs(params.execPrice - refPrice) / refPrice;
+    if (deviationPct > 0.35) {
+      return {
+        ok: false,
+        code: 'PRICE_SANITY_GUARD',
+        reason: `Plausibilitäts-Guard: Preis $${params.execPrice} weicht um ${(deviationPct * 100).toFixed(1)}% vom Referenzkurs $${refPrice} für ${cleanPair} ab (Max ±35%).`,
+        referencePrice: refPrice,
+      };
+    }
+  }
+
+  if (!Number.isFinite(params.cost) || params.cost <= 0) {
+    return {
+      ok: false,
+      code: 'SIZE_SANITY_GUARD',
+      reason: `Plausibilitäts-Guard: Ungültiges Order-Volumen ($${params.cost}) für ${cleanPair}.`,
+      referencePrice: refPrice,
+    };
+  }
+
+  if (params.isClosingExisting && typeof params.existingEntryPrice === 'number') {
+    if (!Number.isFinite(params.existingEntryPrice) || params.existingEntryPrice <= 0) {
+      return {
+        ok: false,
+        code: 'PHANTOM_JUMP_GUARD',
+        reason: `Plausibilitäts-Guard: Bestehende Position für ${cleanPair} hat ungültigen Entry-Preis ($${params.existingEntryPrice}).`,
+        referencePrice: refPrice,
+      };
+    }
+    const jumpRatio = params.execPrice / params.existingEntryPrice;
+    if (jumpRatio > 20 || jumpRatio < 0.05) {
+      return {
+        ok: false,
+        code: 'PHANTOM_JUMP_GUARD',
+        reason: `Plausibilitäts-Guard: Anomaler Preissprung (${jumpRatio.toFixed(2)}x) von Entry $${params.existingEntryPrice} auf $${params.execPrice} für ${cleanPair} blockiert.`,
+        referencePrice: refPrice,
+      };
+    }
+  } else {
+    const maxBudgetAllowed =
+      typeof params.expectedBudgetUsd === 'number' && params.expectedBudgetUsd > 0
+        ? params.expectedBudgetUsd * 1.25
+        : Math.max(params.book.initial_balance, params.book.current_value) * 1.05;
+    if (
+      params.cost > maxBudgetAllowed ||
+      params.cost > Math.max(params.book.initial_balance, params.book.current_value) * 1.05
+    ) {
+      return {
+        ok: false,
+        code: 'SIZE_SANITY_GUARD',
+        reason: `Plausibilitäts-Guard: Positionsgröße $${params.cost.toFixed(2)} überschreitet Budget-/Ledger-Limit ($${maxBudgetAllowed.toFixed(2)}) für ${cleanPair}.`,
+        referencePrice: refPrice,
+      };
+    }
+  }
+
+  return { ok: true, referencePrice: refPrice };
+}
+
+function executeDualLoopPaperOrder(params: {
+  decisionId: string;
+  sourceLoop: 'LOOP_1_DEBATE' | 'LOOP_2_FAST_TRACK';
+  setup: DualLoopTradeSetup;
+  targetExchange: 'CCXT' | 'PIONEX';
+  confidenceLabel: string;
+  strategyId?: unknown;
+  initialCapital?: unknown;
+  ruleId?: string;
+}): DualLoopPaperExecutionRecord {
+  const cfg = getDualLoopConfig();
+  const nowMs = Date.now();
+  const timeFormatted = new Date(nowMs).toLocaleTimeString('de-DE', { hour12: false });
+  const { setup, targetExchange } = params;
+  const side: 'buy' | 'sell' = setup.direction === 'LONG' ? 'buy' : 'sell';
+
+  const takerFeePct =
+    targetExchange === 'PIONEX' ? cfg.pionexTakerFeePct : cfg.ccxtTakerFeePct;
+  const slippagePct = cfg.slippageEstPct;
+
+  const buildRecord = (
+    status: 'EXECUTED' | 'SKIPPED' | 'BLOCKED',
+    reason: string,
+    vol = 0,
+    costUsd = 0,
+    feeUsd = 0,
+    slippageUsd = 0,
+    idSuffix = 'SKIP'
+  ): DualLoopPaperExecutionRecord => ({
+    id: `DL-EX-${nowMs}-${idSuffix}`,
+    decisionId: params.decisionId,
+    sourceLoop: params.sourceLoop,
+    timestamp: nowMs,
+    timeFormatted,
+    symbol: setup.symbol,
+    targetExchange,
+    side,
+    direction: setup.direction,
+    price: setup.entryPrice,
+    vol,
+    costUsd,
+    feeUsd,
+    slippageUsd,
+    takerFeePctApplied: takerFeePct,
+    slippagePctApplied: slippagePct,
+    stopLoss: setup.stopLoss,
+    takeProfit: setup.takeProfit,
+    status,
+    reason,
+    ruleId: params.ruleId,
+  });
+
+  if (!paperExecutionBridge.enabled) {
+    return buildRecord('BLOCKED', 'Paper Execution Bridge deaktiviert.');
+  }
+
+  const cooldown = canExecuteDualLoopSymbol(setup.symbol);
+  if (!cooldown.allowed) {
+    return buildRecord(
+      'SKIPPED',
+      `Symbol-Cooldown aktiv (${cooldown.remainingSec}s verbleibend).`
+    );
+  }
+
+  const sid = resolveStrategyIdInput(params.strategyId);
+  const reqCapNum = Number(params.initialCapital);
+  const defaultCap =
+    Number.isFinite(reqCapNum) && reqCapNum >= 10
+      ? reqCapNum
+      : PAPER_BOOK_DEFAULT_CAPITAL;
+  const book = getOrCreateStrategyPaperBook(sid, defaultCap);
+  const cleanPair = setup.symbol.toUpperCase().trim();
+  const existingPos = book.positions.find((p) => p.pair === cleanPair);
+
+  const authoritativePrice = getKrakenMarketPrice(cleanPair);
+  const execPrice =
+    Number.isFinite(setup.entryPrice) && setup.entryPrice > 0
+      ? setup.entryPrice
+      : authoritativePrice;
+  const volDecimals =
+    execPrice >= 10000 ? 6 : execPrice >= 100 ? 4 : execPrice >= 1 ? 3 : execPrice >= 0.01 ? 2 : 0;
+
+  if (setup.direction === 'SHORT' && existingPos && existingPos.type === 'buy') {
+    const sellVol = existingPos.vol;
+    const proceeds = Number((sellVol * execPrice).toFixed(2));
+    const closeCheck = validatePaperExecutionPlausibility({
+      symbol: cleanPair,
+      execPrice,
+      cost: proceeds,
+      book,
+      isClosingExisting: true,
+      existingEntryPrice: existingPos.entry_price,
+    });
+    if (!closeCheck.ok) {
+      pushJournalEntry({
+        id: `JRN-GUARD-${nowMs}`,
+        timestamp: nowMs,
+        text: `[${params.sourceLoop} GUARD BLOCKED] CLOSE ${cleanPair}: ${closeCheck.reason}`,
+      });
+      return buildRecord('BLOCKED', closeCheck.reason || 'Plausibilitäts-Guard ausgelöst.');
+    }
+
+    const feeUsd = Number(((proceeds * takerFeePct) / 100).toFixed(2));
+    const slippageUsd = Number(((proceeds * slippagePct) / 100).toFixed(2));
+    const totalFriction = Number((feeUsd + slippageUsd).toFixed(2));
+    const realized = Number(((execPrice - existingPos.entry_price) * sellVol - totalFriction).toFixed(2));
+    const txid = `PAPER-DL-${nowMs}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+
+    book.cash = Number((book.cash + proceeds - totalFriction).toFixed(2));
+    book.realized_pnl = Number((book.realized_pnl + realized).toFixed(2));
+    book.positions = book.positions.filter((p) => p.pair !== cleanPair);
+    deleteStrategyPaperBracket(sid, cleanPair);
+    book.trades_count++;
+    book.history.unshift({
+      txid,
+      time: nowMs,
+      pair: cleanPair,
+      type: 'sell',
+      price: execPrice,
+      vol: sellVol,
+      cost: proceeds,
+      fee: totalFriction,
+      status: 'filled',
+    });
+    if (book.history.length > 100) book.history.length = 100;
+
+    const syncedBook = syncStrategyBookWithMarket(book);
+    mirrorBookToCliLedger(syncedBook);
+    const cliCommand = `kraken paper sell ${cleanPair} ${sellVol} --price ${execPrice}`;
+    pushJournalEntry({
+      id: `JRN-DL-${nowMs}`,
+      timestamp: nowMs,
+      text: `[${params.sourceLoop} ${targetExchange}] CLOSE LONG ${sellVol} ${cleanPair} @ $${execPrice} (Realized: $${realized.toFixed(2)}, Fee+Slip: $${totalFriction.toFixed(2)})`,
+      txid,
+      command: cliCommand,
+    });
+
+    return buildRecord(
+      'EXECUTED',
+      `LONG geschlossen auf ${targetExchange} (${params.confidenceLabel} · Fee $${feeUsd.toFixed(2)} + Slip $${slippageUsd.toFixed(2)} · Realized $${realized.toFixed(2)})`,
+      sellVol,
+      proceeds,
+      feeUsd,
+      slippageUsd,
+      'CLOSE'
+    );
+  }
+
+  if (!existingPos && book.positions.length >= MAX_CONCURRENT_TRADES_HARD_CAP) {
+    return buildRecord(
+      'BLOCKED',
+      `Maximal ${MAX_CONCURRENT_TRADES_HARD_CAP} gleichzeitige Trades erreicht.`
+    );
+  }
+
+  const riskBudgetUsd = Math.max(
+    10,
+    Math.min(
+      book.cash * 0.92,
+      (Math.max(book.initial_balance, book.current_value) * cfg.maxRiskPctPerTrade) / 100
+    )
+  );
+  const orderVol = Math.max(
+    0.000001,
+    Number((riskBudgetUsd / Math.max(0.0000001, execPrice)).toFixed(volDecimals))
+  );
+  const cost = Number((orderVol * execPrice).toFixed(2));
+  const openCheck = validatePaperExecutionPlausibility({
+    symbol: cleanPair,
+    execPrice,
+    cost,
+    expectedBudgetUsd: riskBudgetUsd,
+    book,
+  });
+  if (!openCheck.ok) {
+    pushJournalEntry({
+      id: `JRN-GUARD-${nowMs}`,
+      timestamp: nowMs,
+      text: `[${params.sourceLoop} GUARD BLOCKED] ${setup.direction} ${cleanPair}: ${openCheck.reason}`,
+    });
+    return buildRecord('BLOCKED', openCheck.reason || 'Plausibilitäts-Guard ausgelöst.');
+  }
+
+  const feeUsd = Number(((cost * takerFeePct) / 100).toFixed(2));
+  const slippageUsd = Number(((cost * slippagePct) / 100).toFixed(2));
+  const totalFriction = Number((feeUsd + slippageUsd).toFixed(2));
+
+  if (cost < 10 || cost + totalFriction > book.cash + 0.01) {
+    return buildRecord(
+      'BLOCKED',
+      `Paper-Cash zu gering ($${book.cash.toFixed(2)} verfügbar, $${(cost + totalFriction).toFixed(2)} inkl. Fee/Slip benötigt).`
+    );
+  }
+
+  const txid = `PAPER-DL-${nowMs}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
+  book.cash = Math.max(0, Number((book.cash - (cost + totalFriction)).toFixed(2)));
+
+  if (existingPos && existingPos.side === setup.direction) {
+    const totalVol = Number((existingPos.vol + orderVol).toFixed(volDecimals));
+    const totalCost = Number((existingPos.cost + cost).toFixed(2));
+    existingPos.entry_price = Number((totalCost / totalVol).toPrecision(6));
+    existingPos.vol = totalVol;
+    existingPos.volume = totalVol;
+    existingPos.cost = totalCost;
+    existingPos.current_price = execPrice;
+    existingPos.txid = txid;
+  } else {
+    book.positions.push({
+      pair: cleanPair,
+      type: side,
+      side: setup.direction,
+      vol: orderVol,
+      volume: orderVol,
+      cost,
+      entry_price: execPrice,
+      current_price: execPrice,
+      unrealized_pnl: 0,
+      unrealized_pnl_pct: 0,
+      opened_at: nowMs,
+      opened_at_formatted: timeFormatted,
+      txid,
+    });
+  }
+
+  book.trades_count++;
+  book.history.unshift({
+    txid,
+    time: nowMs,
+    pair: cleanPair,
+    type: side,
+    price: execPrice,
+    vol: orderVol,
+    cost,
+    fee: totalFriction,
+    status: 'filled',
+  });
+  if (book.history.length > 100) book.history.length = 100;
+
+  setStrategyPaperBracket(sid, cleanPair, {
+    entryPrice: execPrice,
+    stopLossPrice: setup.stopLoss,
+    takeProfitPrice: setup.takeProfit,
+    isBreakEven: false,
+    side: setup.direction,
+  });
+
+  const syncedBook = syncStrategyBookWithMarket(book);
+  mirrorBookToCliLedger(syncedBook);
+  paperExecutionBridge.totalOrdersBridged++;
+  paperExecutionBridge.totalVolumeBridgedUsd += cost;
+
+  const cliCommand = `kraken paper ${side} ${cleanPair} ${orderVol} --price ${execPrice}`;
+  pushJournalEntry({
+    id: `JRN-DL-${nowMs}`,
+    timestamp: nowMs,
+    text: `[${params.sourceLoop} ${targetExchange}] ${setup.direction} ${orderVol} ${cleanPair} @ $${execPrice} (${params.confidenceLabel} · Fee $${feeUsd.toFixed(2)} + Slip $${slippageUsd.toFixed(2)} · SL ${setup.stopLossStr} · TP ${setup.takeProfitStr})`,
+    txid,
+    command: cliCommand,
+  });
+
+  const wsPayload = JSON.stringify({
+    type: 'PAPER_BRIDGE_EXECUTED',
+    payload: {
+      strategyId: syncedBook.strategyId,
+      redisKey: syncedBook.redisKey,
+      txid,
+      signalId: params.decisionId,
+      cliCommand,
+      pair: cleanPair,
+      side,
+      volume: orderVol,
+      price: execPrice,
+      cost,
+      fee: totalFriction,
+      newNav: syncedBook.current_value,
+      cash: syncedBook.cash,
+      timestamp: nowMs,
+    },
+  });
+  for (const client of swarmWsClients) {
+    if (client.readyState === WebSocket.OPEN) client.send(wsPayload);
+  }
+
+  return buildRecord(
+    'EXECUTED',
+    `${setup.direction} auf ${targetExchange} (${params.confidenceLabel} · Fee ${takerFeePct}% + Slip ${slippagePct}% abgezogen)`,
+    orderVol,
+    cost,
+    feeUsd,
+    slippageUsd,
+    'FILL'
+  );
+}
+
+app.get('/api/agents/dual-loop', (_req: Request, res: Response) => {
+  res.json(getMultiAgentDualLoopState());
 });
 
-app.post('/api/agents/convergence/config', (req: Request, res: Response) => {
-  const updated = updateAgentExecutionConfig(req.body || {});
+app.post('/api/agents/dual-loop/config', (req: Request, res: Response) => {
+  const cfg = updateDualLoopConfig(req.body || {});
   res.json({
-    config: updated,
-    state: getAgentConvergenceState(),
+    config: cfg,
+    state: getMultiAgentDualLoopState(),
   });
 });
 
-app.post('/api/agents/convergence/evaluate', async (req: Request, res: Response) => {
+app.post('/api/agents/dual-loop/debate', async (req: Request, res: Response) => {
   try {
     const activeSymbol =
       typeof req.body?.activeSymbol === 'string' && req.body.activeSymbol.trim()
         ? req.body.activeSymbol.trim().toUpperCase()
         : 'BTC/USD';
-    const teleprompterScript =
-      typeof req.body?.teleprompterScript === 'string' ? req.body.teleprompterScript : '';
+    const headline =
+      typeof req.body?.headline === 'string' ? req.body.headline.trim() : '';
+    const newsSource =
+      typeof req.body?.newsSource === 'string' ? req.body.newsSource.trim() : '';
     const rawTrigger = String(req.body?.trigger || 'MANUAL').toUpperCase();
-    const trigger: AgentConvergenceTrigger =
+    const trigger: DualLoopTrigger =
+      rawTrigger === 'NEWS' ||
       rawTrigger === 'TELEPROMPTER' ||
       rawTrigger === 'RVOL_SPIKE' ||
-      rawTrigger === 'MACRO_EVENT'
+      rawTrigger === 'FAST_TRACK'
         ? rawTrigger
         : 'MANUAL';
 
+    const existingIdsBefore = new Set(
+      getMultiAgentDualLoopState().debateHistory.map((d) => d.id)
+    );
     const snapshot = await buildStudioMarketSnapshot(activeSymbol);
-    const decision = await evaluateAgentConvergence({
+    const decision = await runLoop1NewsDebate({
       activeSymbol,
-      teleprompterScript,
+      headline,
+      newsSource,
       trigger,
       screener: snapshot.screener,
       cmc: snapshot.cmc,
@@ -1757,270 +2422,293 @@ app.post('/api/agents/convergence/evaluate', async (req: Request, res: Response)
       livePriceGetter: getKrakenMarketPrice,
     });
 
-    const cfg = getAgentExecutionConfig();
-    if (decision.tradeSetup && !decision.riskCorsetVetoed && cfg.autoExecuteEnabled) {
-      const setup = decision.tradeSetup;
-      const nowMs = Date.now();
-      const timeFormatted = new Date(nowMs).toLocaleTimeString('de-DE', { hour12: false });
-
-      const buildRecord = (
-        status: 'EXECUTED' | 'SKIPPED' | 'BLOCKED',
-        reason: string,
-        side: 'buy' | 'sell' = setup.direction === 'LONG' ? 'buy' : 'sell',
-        vol = 0,
-        costUsd = 0,
-        idSuffix = 'SKIP'
-      ): AgentPaperExecutionRecord => ({
-        id: `AG-EX-${nowMs}-${idSuffix}`,
-        decisionId: decision.id,
-        timestamp: nowMs,
-        timeFormatted,
-        symbol: setup.symbol,
-        side,
-        direction: setup.direction,
-        price: setup.entryPrice,
-        vol,
-        costUsd,
-        stopLoss: setup.stopLoss,
-        takeProfit: setup.takeProfit,
-        status,
-        reason,
-      });
-
-      if (decision.convergencePct < cfg.minConvergencePct) {
-        const rec = buildRecord(
-          'SKIPPED',
-          `Konvergenz ${decision.convergencePct}% unter Schwellenwert ${cfg.minConvergencePct}%.`
-        );
-        decision.executionRecord = rec;
-        recordAgentExecution(rec);
-      } else if (!paperExecutionBridge.enabled) {
-        const rec = buildRecord('BLOCKED', 'Paper Execution Bridge deaktiviert.');
-        decision.executionRecord = rec;
-        recordAgentExecution(rec);
+    const isDeduplicated = existingIdsBefore.has(decision.id);
+    const cfg = getDualLoopConfig();
+    if (
+      !isDeduplicated &&
+      decision.tradeSetup &&
+      decision.judge.decision !== 'NO_TRADE' &&
+      cfg.autoExecuteJudge
+    ) {
+      if (decision.judge.confidence < cfg.minJudgeConfidence) {
+        const skippedRec: DualLoopPaperExecutionRecord = {
+          id: `DL-EX-${Date.now()}-CONF`,
+          decisionId: decision.id,
+          sourceLoop: 'LOOP_1_DEBATE',
+          timestamp: Date.now(),
+          timeFormatted: new Date().toLocaleTimeString('de-DE', { hour12: false }),
+          symbol: decision.tradeSetup.symbol,
+          targetExchange: decision.judge.target_exchange === 'CCXT' ? 'CCXT' : 'PIONEX',
+          side: decision.tradeSetup.direction === 'LONG' ? 'buy' : 'sell',
+          direction: decision.tradeSetup.direction,
+          price: decision.tradeSetup.entryPrice,
+          vol: 0,
+          costUsd: 0,
+          feeUsd: 0,
+          slippageUsd: 0,
+          takerFeePctApplied:
+            decision.judge.target_exchange === 'CCXT'
+              ? cfg.ccxtTakerFeePct
+              : cfg.pionexTakerFeePct,
+          slippagePctApplied: cfg.slippageEstPct,
+          stopLoss: decision.tradeSetup.stopLoss,
+          takeProfit: decision.tradeSetup.takeProfit,
+          status: 'SKIPPED',
+          reason: `Richter-Konfidenz ${Math.round(decision.judge.confidence * 100)}% unter Schwellenwert ${Math.round(cfg.minJudgeConfidence * 100)}%.`,
+        };
+        decision.executionRecord = skippedRec;
+        updateDebateExecutionRecord(decision.id, skippedRec);
       } else {
-        const cooldown = canExecuteSymbolCooldown(setup.symbol);
-        if (!cooldown.allowed) {
-          const rec = buildRecord(
-            'SKIPPED',
-            `Symbol-Cooldown aktiv (${cooldown.remainingSec}s verbleibend).`
-          );
-          decision.executionRecord = rec;
-          recordAgentExecution(rec);
-        } else {
-          const sid = resolveStrategyIdInput(req.body?.strategyId);
-          const reqCapNum = Number(req.body?.initialCapital);
-          const defaultCap =
-            Number.isFinite(reqCapNum) && reqCapNum >= 10
-              ? reqCapNum
-              : PAPER_BOOK_DEFAULT_CAPITAL;
-          const book = getOrCreateStrategyPaperBook(sid, defaultCap);
-          const cleanPair = setup.symbol.toUpperCase().trim();
-          const existingPos = book.positions.find((p) => p.pair === cleanPair);
-
-          if (setup.direction === 'LONG') {
-            if (!existingPos && book.positions.length >= MAX_CONCURRENT_TRADES_HARD_CAP) {
-              const rec = buildRecord(
-                'BLOCKED',
-                `Maximal ${MAX_CONCURRENT_TRADES_HARD_CAP} gleichzeitige Trades erreicht.`
-              );
-              decision.executionRecord = rec;
-              recordAgentExecution(rec);
-            } else {
-              const riskBudgetUsd = Math.max(
-                10,
-                Math.min(
-                  book.cash * 0.95,
-                  (Math.max(book.initial_balance, book.current_value) * cfg.maxRiskPctPerTrade) / 100
-                )
-              );
-              const execPrice = setup.entryPrice > 0 ? setup.entryPrice : getKrakenMarketPrice(cleanPair);
-              const volDecimals =
-                execPrice >= 10000 ? 6 : execPrice >= 100 ? 4 : execPrice >= 1 ? 3 : execPrice >= 0.01 ? 2 : 0;
-              const orderVol = Math.max(
-                0.000001,
-                Number((riskBudgetUsd / Math.max(0.0000001, execPrice)).toFixed(volDecimals))
-              );
-              const cost = Number((orderVol * execPrice).toFixed(2));
-              const fee = Number((cost * 0.0016).toFixed(2));
-
-              if (cost < 10 || cost + fee > book.cash + 0.01) {
-                const rec = buildRecord(
-                  'BLOCKED',
-                  `Paper-Cash zu gering ($${book.cash.toFixed(2)} verfügbar, $${(cost + fee).toFixed(2)} benötigt).`
-                );
-                decision.executionRecord = rec;
-                recordAgentExecution(rec);
-              } else {
-                const txid = `PAPER-AG-${nowMs}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-                book.cash = Math.max(0, Number((book.cash - (cost + fee)).toFixed(2)));
-                if (existingPos) {
-                  const totalVol = Number((existingPos.vol + orderVol).toFixed(volDecimals));
-                  const totalCost = Number((existingPos.cost + cost).toFixed(2));
-                  existingPos.entry_price = Number((totalCost / totalVol).toPrecision(6));
-                  existingPos.vol = totalVol;
-                  existingPos.volume = totalVol;
-                  existingPos.cost = totalCost;
-                  existingPos.current_price = execPrice;
-                  existingPos.txid = txid;
-                } else {
-                  book.positions.push({
-                    pair: cleanPair,
-                    type: 'buy',
-                    side: 'LONG',
-                    vol: orderVol,
-                    volume: orderVol,
-                    cost,
-                    entry_price: execPrice,
-                    current_price: execPrice,
-                    unrealized_pnl: 0,
-                    unrealized_pnl_pct: 0,
-                    opened_at: nowMs,
-                    opened_at_formatted: timeFormatted,
-                    txid,
-                  });
-                }
-
-                book.trades_count++;
-                book.history.unshift({
-                  txid,
-                  time: nowMs,
-                  pair: cleanPair,
-                  type: 'buy',
-                  price: execPrice,
-                  vol: orderVol,
-                  cost,
-                  fee,
-                  status: 'filled',
-                });
-                if (book.history.length > 100) book.history.length = 100;
-
-                setStrategyPaperBracket(sid, cleanPair, {
-                  entryPrice: execPrice,
-                  stopLossPrice: setup.stopLoss,
-                  takeProfitPrice: setup.takeProfit,
-                  isBreakEven: false,
-                  side: 'LONG',
-                });
-
-                const syncedBook = syncStrategyBookWithMarket(book);
-                mirrorBookToCliLedger(syncedBook);
-                paperExecutionBridge.totalOrdersBridged++;
-                paperExecutionBridge.totalVolumeBridgedUsd += cost;
-                const cliCommand = `kraken paper buy ${cleanPair} ${orderVol} --price ${execPrice}`;
-                pushJournalEntry({
-                  id: `JRN-AG-${nowMs}`,
-                  timestamp: nowMs,
-                  text: `[5-AGENTEN AUTO-EXEC: ${syncedBook.strategyId}] BUY ${orderVol} ${cleanPair} @ $${execPrice} (Konv. ${decision.convergencePct}% · SL ${setup.stopLossStr} · TP ${setup.takeProfitStr})`,
-                  txid,
-                  command: cliCommand,
-                });
-
-                const wsPayload = JSON.stringify({
-                  type: 'PAPER_BRIDGE_EXECUTED',
-                  payload: {
-                    strategyId: syncedBook.strategyId,
-                    redisKey: syncedBook.redisKey,
-                    txid,
-                    signalId: decision.id,
-                    cliCommand,
-                    pair: cleanPair,
-                    side: 'buy',
-                    volume: orderVol,
-                    price: execPrice,
-                    cost,
-                    fee,
-                    newNav: syncedBook.current_value,
-                    cash: syncedBook.cash,
-                    timestamp: nowMs,
-                  },
-                });
-                for (const client of swarmWsClients) {
-                  if (client.readyState === WebSocket.OPEN) client.send(wsPayload);
-                }
-
-                const rec = buildRecord(
-                  'EXECUTED',
-                  `LONG ausgeführt (${cfg.maxRiskPctPerTrade}% Cap · SL/TP Bracket gesetzt)`,
-                  'buy',
-                  orderVol,
-                  cost,
-                  'FILL'
-                );
-                decision.executionRecord = rec;
-                recordAgentExecution(rec);
-              }
-            }
-          } else if (existingPos) {
-            // SHORT convergence closes an open LONG position cleanly with realized PnL
-            const sellVol = existingPos.vol;
-            const execPrice = setup.entryPrice > 0 ? setup.entryPrice : getKrakenMarketPrice(cleanPair);
-            const proceeds = Number((sellVol * execPrice).toFixed(2));
-            const fee = Number((proceeds * 0.0016).toFixed(2));
-            const realized = Number(((execPrice - existingPos.entry_price) * sellVol - fee).toFixed(2));
-            const txid = `PAPER-AG-${nowMs}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-
-            book.cash = Number((book.cash + proceeds - fee).toFixed(2));
-            book.realized_pnl = Number((book.realized_pnl + realized).toFixed(2));
-            book.positions = book.positions.filter((p) => p.pair !== cleanPair);
-            deleteStrategyPaperBracket(sid, cleanPair);
-            book.trades_count++;
-            book.history.unshift({
-              txid,
-              time: nowMs,
-              pair: cleanPair,
-              type: 'sell',
-              price: execPrice,
-              vol: sellVol,
-              cost: proceeds,
-              fee,
-              status: 'filled',
-            });
-            if (book.history.length > 100) book.history.length = 100;
-
-            const syncedBook = syncStrategyBookWithMarket(book);
-            mirrorBookToCliLedger(syncedBook);
-            const cliCommand = `kraken paper sell ${cleanPair} ${sellVol} --price ${execPrice}`;
-            pushJournalEntry({
-              id: `JRN-AG-${nowMs}`,
-              timestamp: nowMs,
-              text: `[5-AGENTEN AUTO-CLOSE: ${syncedBook.strategyId}] SELL ${sellVol} ${cleanPair} @ $${execPrice} (Realized: $${realized.toFixed(2)})`,
-              txid,
-              command: cliCommand,
-            });
-
-            const rec = buildRecord(
-              'EXECUTED',
-              `Offene LONG-Position bei SHORT-Konvergenz geschlossen (PnL $${realized.toFixed(2)})`,
-              'sell',
-              sellVol,
-              proceeds,
-              'CLOSE'
-            );
-            decision.executionRecord = rec;
-            recordAgentExecution(rec);
-          } else {
-            const rec = buildRecord(
-              'SKIPPED',
-              'SHORT-Konvergenz erkannt — Spot Paper Book führt nur LONG-Einstiege & LONG-Schließungen.',
-              'sell'
-            );
-            decision.executionRecord = rec;
-            recordAgentExecution(rec);
-          }
-        }
+        const targetExchange: 'CCXT' | 'PIONEX' =
+          decision.judge.target_exchange === 'CCXT' ? 'CCXT' : 'PIONEX';
+        const rec = executeDualLoopPaperOrder({
+          decisionId: decision.id,
+          sourceLoop: 'LOOP_1_DEBATE',
+          setup: decision.tradeSetup,
+          targetExchange,
+          confidenceLabel: `Judge ${Math.round(decision.judge.confidence * 100)}%`,
+          strategyId: req.body?.strategyId,
+          initialCapital: req.body?.initialCapital,
+          ruleId: decision.judge.applied_lesson_id || undefined,
+        });
+        decision.executionRecord = rec;
+        updateDebateExecutionRecord(decision.id, rec);
       }
     }
 
     res.json({
       decision,
-      state: getAgentConvergenceState(),
+      state: getMultiAgentDualLoopState(),
+      deduplicated: isDeduplicated,
+    });
+  } catch (err: any) {
+    if (err instanceof DecisionJudgeError) {
+      res.status(err.statusCode).json({
+        error: err.message,
+        code: err.code,
+      });
+      return;
+    }
+    res.status(500).json({
+      error: err?.message || 'Loop-1 News-Debatte fehlgeschlagen.',
+    });
+  }
+});
+
+// Fast standalone Entry Yes/No & Long/Short execution gate via gemini-decision-2 (0 output tokens)
+app.post('/api/agents/decision-judge', async (req: Request, res: Response) => {
+  try {
+    const activeSymbol =
+      typeof req.body?.symbol === 'string' && req.body.symbol.trim()
+        ? req.body.symbol.trim().toUpperCase()
+        : 'BTC/USDT';
+    const headline =
+      typeof req.body?.headline === 'string' ? req.body.headline.trim().slice(0, 260) : undefined;
+    const extraTerminalContext =
+      req.body?.terminalContext && typeof req.body.terminalContext === 'object'
+        ? (req.body.terminalContext as Record<string, unknown>)
+        : undefined;
+
+    const snapshot = await buildStudioMarketSnapshot(activeSymbol);
+    const lagSnap = getSnapshotForSymbol(activeSymbol);
+    const cfg = getDualLoopConfig();
+    const pionexMatch = snapshot.pionex.tickers.find(
+      (p) => p.canonicalSymbol.toUpperCase() === activeSymbol
+    );
+    const livePrice =
+      (lagSnap?.pionexPrice && lagSnap.pionexPrice > 0 ? lagSnap.pionexPrice : 0) ||
+      (pionexMatch?.price && pionexMatch.price > 0 ? pionexMatch.price : 0) ||
+      getKrakenMarketPrice(activeSymbol);
+
+    const judge = await evaluateDecisionJudge({
+      market: {
+        symbol: activeSymbol,
+        price: livePrice,
+        volumeDelta5mPct: Number((lagSnap?.leadVenueMoveWindowPct ?? 0).toFixed(2)),
+        change24hPct: Number((pionexMatch?.change24hPct ?? 0).toFixed(2)),
+        pionexSpreadBps: lagSnap?.pionexSpreadBps ?? 4.0,
+        pionexDepthUsd: lagSnap?.pionexDepthUsd ?? 50_000,
+        ccxtLeadVenue: lagSnap?.leadVenue || 'NONE',
+        ccxtSpreadBps: lagSnap?.spreadBps ?? 0,
+        lagSec: lagSnap?.lagSec ?? 0,
+        roundTripCostPct: Number((2 * cfg.pionexTakerFeePct + cfg.slippageEstPct).toFixed(3)),
+        headline,
+        newsSource: headline ? 'Terminal' : undefined,
+        newsAgeSec: headline ? 5 : undefined,
+        extraTerminalContext,
+      },
+      lessons: getMultiAgentDualLoopState().lessons.slice(0, 4),
+    });
+
+    const tradeSetup =
+      judge.decision === 'NO_TRADE'
+        ? null
+        : buildTradeSetupForDirection(
+            activeSymbol,
+            judge.decision === 'EXECUTE_LONG' ? 'LONG' : 'SHORT',
+            livePrice,
+            judge.confidence
+          );
+
+    res.json({ judge, tradeSetup, price: livePrice, symbol: activeSymbol });
+  } catch (err: any) {
+    if (err instanceof DecisionJudgeError) {
+      res.status(err.statusCode).json({
+        error: err.message,
+        code: err.code,
+      });
+      return;
+    }
+    res.status(500).json({
+      error: err?.message || 'gemini-decision-2 Auswertung fehlgeschlagen.',
+    });
+  }
+});
+
+app.post('/api/agents/dual-loop/hindsight', async (req: Request, res: Response) => {
+  try {
+    const activeSymbol =
+      typeof req.body?.activeSymbol === 'string' && req.body.activeSymbol.trim()
+        ? req.body.activeSymbol.trim().toUpperCase()
+        : 'BTC/USD';
+
+    const snapshots = await tickLeadLagWatcher();
+    const baseAsset = activeSymbol.split('/')[0].replace(/USDT.*$/, '');
+    const snap =
+      snapshots.find((s) => s.baseAsset === baseAsset && s.marketType === 'SPOT') ||
+      snapshots.find((s) => s.baseAsset === baseAsset) ||
+      snapshots[0];
+
+    if (!snap) {
+      res.status(400).json({ error: 'Noch kein CCXT vs. Pionex Live-Snapshot verfügbar.' });
+      return;
+    }
+
+    const cfg = getDualLoopConfig();
+    const newsFeed = await fetchFinanceNewsFeed(false).catch(() => ({ items: [] as any[] }));
+    const parallelHeadlines = (newsFeed.items || [])
+      .filter(
+        (n: any) =>
+          String(n.symbol || '').toUpperCase().includes(snap.baseAsset) ||
+          String(n.title || '').toUpperCase().includes(snap.baseAsset)
+      )
+      .slice(0, 3)
+      .map((n: any) => `[${n.sourceLabel || n.provider}] ${n.title}`);
+
+    const audit = await runLoop2HindsightAudit(
+      {
+        canonicalSymbol: snap.canonicalSymbol,
+        baseAsset: snap.baseAsset,
+        marketType: snap.marketType,
+        ccxtVenue: snap.leadVenue,
+        ccxtSpikePct: snap.leadVenueMoveWindowPct || Number((snap.spreadBps / 100).toFixed(2)),
+        ccxtWindowSec: cfg.leadLagWindowSec,
+        ccxtTimestamp: snap.leadVenueTimestamp,
+        pionexFollowPct: snap.pionexMoveWindowPct,
+        pionexTimestamp: snap.pionexTimestamp,
+        lagSec: snap.lagSec || 1.5,
+        spreadBps: snap.spreadBps,
+        takerFeeRoundTripPct: Number((2 * cfg.pionexTakerFeePct).toFixed(3)),
+        slippageEstPct: cfg.slippageEstPct,
+        depthUsd: snap.pionexDepthUsd,
+        pionexPrice: snap.pionexPrice,
+        ccxtPrice: snap.leadVenuePrice,
+        missReason: `Manueller Hindsight-Audit für ${snap.canonicalSymbol}: ${snap.leadVenue.toUpperCase()} vs. Pionex Spread ${snap.spreadBps.toFixed(1)} bps, Netto-Edge ${snap.estNetEdgePct.toFixed(3)}%.`,
+      },
+      parallelHeadlines
+    );
+
+    res.json({
+      audit,
+      state: getMultiAgentDualLoopState(),
     });
   } catch (err: any) {
     res.status(500).json({
-      error: err?.message || 'Multi-Agenten Konvergenz-Auswertung fehlgeschlagen.',
+      error: err?.message || 'Hindsight Post-Mortem Audit fehlgeschlagen.',
     });
   }
+});
+
+app.post('/api/agents/dual-loop/lessons/:id/toggle', (req: Request, res: Response) => {
+  const lessonId = String(req.params.id || '').trim();
+  if (!lessonId) {
+    res.status(400).json({ error: 'Regel-ID fehlt.' });
+    return;
+  }
+  const armed = typeof req.body?.armed === 'boolean' ? req.body.armed : undefined;
+  const updated = toggleLessonArmed(lessonId, armed);
+  if (!updated) {
+    res.status(404).json({ error: 'Lesson-Regel nicht gefunden.' });
+    return;
+  }
+  res.json({
+    lesson: updated,
+    state: getMultiAgentDualLoopState(),
+  });
+});
+
+app.delete('/api/agents/dual-loop/lessons/:id', (req: Request, res: Response) => {
+  const lessonId = String(req.params.id || '').trim();
+  if (!lessonId) {
+    res.status(400).json({ error: 'Regel-ID fehlt.' });
+    return;
+  }
+  const deleted = deleteLessonRule(lessonId);
+  if (!deleted) {
+    res.status(404).json({ error: 'Lesson-Regel nicht gefunden.' });
+    return;
+  }
+  res.json({
+    deleted: true,
+    state: getMultiAgentDualLoopState(),
+  });
+});
+
+// 3f. OMEGA-NIO 30m Bar-Prediction & Adaptive Tensor Engine
+app.get('/api/prediction/30m', async (req: Request, res: Response) => {
+  try {
+    const symbol = String(req.query.symbol || 'BTC/USD').trim() || 'BTC/USD';
+    const forceRefresh = req.query.force === '1' || req.query.force === 'true';
+    const snapshot = await getPrediction30mSnapshot(symbol, getKrakenMarketPrice, {
+      forceRefresh,
+    });
+    res.json({ ok: true, snapshot });
+  } catch (err: any) {
+    res.status(500).json({
+      ok: false,
+      error: err?.message || '30m-Prognose konnte nicht berechnet werden.',
+    });
+  }
+});
+
+app.post('/api/prediction/30m/auto-config', (req: Request, res: Response) => {
+  try {
+    const autoConfig = updatePrediction30mAutoConfig(req.body || {});
+    res.json({ ok: true, autoConfig });
+  } catch (err: any) {
+    res.status(400).json({
+      ok: false,
+      error: err?.message || 'Auto-Konfiguration konnte nicht gespeichert werden.',
+    });
+  }
+});
+
+app.post('/api/prediction/30m/deep-analysis', async (req: Request, res: Response) => {
+  try {
+    const symbol = String(req.body?.symbol || 'BTC/USD').trim() || 'BTC/USD';
+    const analysis = await runDeepTensorAnalysis(symbol, getKrakenMarketPrice);
+    res.json({ ok: true, analysis });
+  } catch (err: any) {
+    res.status(500).json({
+      ok: false,
+      error: err?.message || 'Gemini-Tensor-Analyse fehlgeschlagen.',
+    });
+  }
+});
+
+app.post('/api/prediction/30m/weights/reset', (_req: Request, res: Response) => {
+  const weights = resetPrediction30mWeights();
+  res.json({ ok: true, weights });
 });
 
 // =========================================================================
@@ -2374,13 +3062,19 @@ function syncStrategyBookWithMarket(book: StrategyPaperBook): StrategyPaperBook 
       });
     }
 
-    const livePrice = getKrakenMarketPrice(pos.pair);
+    const krakenPx = getKrakenMarketPrice(pos.pair);
+    const livePrice =
+      marketsState[pos.pair]?.lastPrice ||
+      (krakenPx !== 100.0 ? krakenPx : getSnapshotForSymbol(pos.pair)?.pionexPrice || krakenPx);
     pos.current_price = livePrice;
     const diff = livePrice - pos.entry_price;
     pos.unrealized_pnl = Number((diff * validVol * (pos.type === 'buy' ? 1 : -1)).toFixed(2));
     pos.unrealized_pnl_pct =
       pos.cost > 0 ? Number(((pos.unrealized_pnl / pos.cost) * 100).toFixed(2)) : 0;
-    totalPositionCurrentValue += validVol * livePrice;
+    totalPositionCurrentValue +=
+      pos.type === 'sell'
+        ? Math.max(0, pos.cost + pos.unrealized_pnl)
+        : validVol * livePrice;
   }
 
   const totalUnrealized = book.positions.reduce((acc, p) => acc + p.unrealized_pnl, 0);
@@ -3724,6 +4418,124 @@ app.get('/api/kraken/cli/paper-bridge/status', async (req: Request, res: Respons
   });
 });
 
+app.get('/api/kraken/cli/paper-bridge/books', async (_req: Request, res: Response) => {
+  try {
+    const store = loadPersistentStrategyStore();
+    const strategyMap = new Map<string, (typeof store.strategies)[number]>();
+    for (const s of store.strategies) {
+      const sid = sanitizeStrategyId(s.id);
+      strategyMap.set(sid, s);
+      await hydrateStrategyBookFromExternalRedis(sid);
+      getOrCreateStrategyPaperBook(sid, Number(s.initialCapital) || PAPER_BOOK_DEFAULT_CAPITAL);
+    }
+
+    const rawBooks = listAllStrategyPaperBooks();
+    const books = rawBooks
+      .map((book) => {
+        const synced = syncStrategyBookWithMarket(book);
+        const meta = strategyMap.get(synced.strategyId);
+        const initial = synced.initial_balance || PAPER_BOOK_DEFAULT_CAPITAL;
+        const netReturnPct =
+          initial > 0 ? Number((((synced.current_value - initial) / initial) * 100).toFixed(2)) : 0;
+
+        return {
+          strategyId: synced.strategyId,
+          strategyName: meta?.name || (synced.strategyId === 'default' ? 'Default Paper Ledger' : synced.strategyId),
+          symbol: meta?.symbol || synced.positions[0]?.pair || 'BTC/USD',
+          timeframe: meta?.timeframe || '15m',
+          isSavedStrategy: Boolean(meta),
+          redisKey: synced.redisKey,
+          current_value: synced.current_value,
+          initial_balance: synced.initial_balance,
+          cash: synced.cash,
+          unrealized_pnl: synced.unrealized_pnl,
+          realized_pnl: synced.realized_pnl,
+          total_pnl: synced.total_pnl,
+          net_return_pct: netReturnPct,
+          trades_count: synced.trades_count,
+          positions_count: synced.positions.length,
+          positions: synced.positions,
+          history: (synced.history || []).slice(0, 15),
+          brackets: synced.brackets || {},
+          updatedAt: synced.updatedAt,
+        };
+      })
+      .sort((a, b) => {
+        if (a.isSavedStrategy !== b.isSavedStrategy) return a.isSavedStrategy ? -1 : 1;
+        if (a.positions_count !== b.positions_count) return b.positions_count - a.positions_count;
+        return b.updatedAt - a.updatedAt;
+      });
+
+    const propState = getPropFirmPersistentState();
+    const propLiveLedgers = (propState.liveSessions || []).map((sess) => {
+      const accountSize = sess.preset?.accountSizeUsd || 10000;
+      const netReturnPct =
+        accountSize > 0
+          ? Number((((sess.equityUsd - accountSize) / accountSize) * 100).toFixed(2))
+          : 0;
+      return {
+        id: sess.id,
+        setupLabel: sess.setupLabel || sess.strategy?.name || sess.id,
+        firmName: sess.preset?.firmName || 'Prop Firm',
+        challengeName: sess.preset?.challengeName || 'Live Paper Challenge',
+        strategyName: sess.strategy?.name || 'Strategy',
+        symbol: sess.strategy?.symbol || 'BTC/USD',
+        timeframe: sess.strategy?.timeframe || '15m',
+        status: sess.status,
+        phase: sess.phase,
+        accountSizeUsd: accountSize,
+        balanceUsd: sess.balanceUsd,
+        equityUsd: sess.equityUsd,
+        unrealizedPnlUsd: sess.unrealizedPnlUsd,
+        realizedPnlUsd: sess.realizedPnlUsd,
+        totalFeesPaidUsd: sess.totalFeesPaidUsd,
+        netReturnPct,
+        openPositionsCount: (sess.openPositions || []).length,
+        tradesCount: (sess.trades || []).length,
+        openPositions: sess.openPositions || [],
+        recentTrades: (sess.trades || []).slice(0, 10),
+        updatedAt: sess.updatedAt,
+      };
+    });
+
+    const totals = books.reduce(
+      (acc, b) => {
+        acc.booksCount += 1;
+        acc.totalNavUsd = Number((acc.totalNavUsd + b.current_value).toFixed(2));
+        acc.totalInitialCapitalUsd = Number((acc.totalInitialCapitalUsd + b.initial_balance).toFixed(2));
+        acc.totalCashUsd = Number((acc.totalCashUsd + b.cash).toFixed(2));
+        acc.totalUnrealizedPnl = Number((acc.totalUnrealizedPnl + b.unrealized_pnl).toFixed(2));
+        acc.totalRealizedPnl = Number((acc.totalRealizedPnl + b.realized_pnl).toFixed(2));
+        acc.totalTradesCount += b.trades_count;
+        acc.totalOpenPositions += b.positions_count;
+        return acc;
+      },
+      {
+        booksCount: 0,
+        totalNavUsd: 0,
+        totalInitialCapitalUsd: 0,
+        totalCashUsd: 0,
+        totalUnrealizedPnl: 0,
+        totalRealizedPnl: 0,
+        totalTradesCount: 0,
+        totalOpenPositions: 0,
+      }
+    );
+
+    res.json({
+      lakeInfo: getRedisLakeMeta(),
+      totals,
+      books,
+      propLiveLedgers,
+      generatedAt: Date.now(),
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      error: err?.message || 'Separate Paper Ledgers konnten nicht geladen werden.',
+    });
+  }
+});
+
 app.post('/api/kraken/cli/paper-bridge/toggle', (req: Request, res: Response) => {
   const { enabled } = req.body;
   if (typeof enabled === 'boolean') {
@@ -3894,7 +4706,8 @@ app.post('/api/kraken/cli/paper-bridge/execute', async (req: Request, res: Respo
       : execPrice >= 0.01
       ? 2
       : 0;
-  const rawVol = Math.max(10, Number(sizeUsd) || 50) / Math.max(0.0000001, execPrice);
+  const intendedSizeUsd = Math.max(10, Number(sizeUsd) || 50);
+  const rawVol = intendedSizeUsd / Math.max(0.0000001, execPrice);
   const orderVol = Math.max(0.000001, Number(rawVol.toFixed(volDecimals)));
   const cost = Number((orderVol * execPrice).toFixed(2));
   const fee = Number((cost * 0.0016).toFixed(2));
@@ -3904,13 +4717,30 @@ app.post('/api/kraken/cli/paper-bridge/execute', async (req: Request, res: Respo
   const txid = `PAPER-${nowMs}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
   const cliCommand = `kraken paper ${side.toLowerCase()} ${cleanPair} ${orderVol} --price ${execPrice}`;
 
-  // Apply to Strategy's Isolated Paper Book (Enforcing MAX 20 Concurrent Trades Cap & Cash Bound)
+  let actualFilledVol = orderVol;
+  let actualFilledCost = cost;
+  let actualFilledFee = fee;
+
+  // Apply to Strategy's Isolated Paper Book (Enforcing MAX 20 Concurrent Trades Cap, Sanity Guard & Cash Bound)
   if (side.toLowerCase() === 'buy') {
     const existingPos = book.positions.find((p) => p.pair === cleanPair);
     if (!existingPos && book.positions.length >= MAX_CONCURRENT_TRADES_HARD_CAP) {
       return res.status(403).json({
         error: `Maximal ${MAX_CONCURRENT_TRADES_HARD_CAP} gleichzeitige Trades erreicht (${book.positions.length}/${MAX_CONCURRENT_TRADES_HARD_CAP}). Bitte schließe zuerst eine offene Position.`,
         code: 'MAX_20_TRADES_CAP_REACHED',
+      });
+    }
+    const buyCheck = validatePaperExecutionPlausibility({
+      symbol: cleanPair,
+      execPrice,
+      cost,
+      expectedBudgetUsd: intendedSizeUsd,
+      book,
+    });
+    if (!buyCheck.ok) {
+      return res.status(400).json({
+        error: buyCheck.reason,
+        code: buyCheck.code || 'PRICE_SANITY_GUARD',
       });
     }
     if (cost + fee > book.cash + 0.01) {
@@ -3957,8 +4787,26 @@ app.post('/api/kraken/cli/paper-bridge/execute', async (req: Request, res: Respo
     }
     const sellVol = Math.min(existingPos.vol, orderVol);
     const sellProceeds = Number((sellVol * execPrice).toFixed(2));
+    const sellCheck = validatePaperExecutionPlausibility({
+      symbol: cleanPair,
+      execPrice,
+      cost: sellProceeds,
+      book,
+      isClosingExisting: true,
+      existingEntryPrice: existingPos.entry_price,
+    });
+    if (!sellCheck.ok) {
+      return res.status(400).json({
+        error: sellCheck.reason,
+        code: sellCheck.code || 'PHANTOM_JUMP_GUARD',
+      });
+    }
+
     const sellFee = Number((sellProceeds * 0.0016).toFixed(2));
     const realized = Number(((execPrice - existingPos.entry_price) * sellVol - sellFee).toFixed(2));
+    actualFilledVol = sellVol;
+    actualFilledCost = sellProceeds;
+    actualFilledFee = sellFee;
 
     book.cash = Number((book.cash + sellProceeds - sellFee).toFixed(2));
     book.realized_pnl = Number((book.realized_pnl + realized).toFixed(2));
@@ -3983,9 +4831,9 @@ app.post('/api/kraken/cli/paper-bridge/execute', async (req: Request, res: Respo
     pair: cleanPair,
     type: side.toLowerCase() as 'buy' | 'sell',
     price: execPrice,
-    vol: orderVol,
-    cost,
-    fee,
+    vol: actualFilledVol,
+    cost: actualFilledCost,
+    fee: actualFilledFee,
     status: 'filled',
   });
   if (book.history.length > 100) {
@@ -3997,16 +4845,16 @@ app.post('/api/kraken/cli/paper-bridge/execute', async (req: Request, res: Respo
 
   const durationMs = Date.now() - startTime;
   paperExecutionBridge.totalOrdersBridged++;
-  paperExecutionBridge.totalVolumeBridgedUsd += cost;
+  paperExecutionBridge.totalVolumeBridgedUsd += actualFilledCost;
   paperExecutionBridge.lastExecution = {
     txid,
     signalId,
     symbol: cleanPair,
     side,
-    vol: orderVol,
+    vol: actualFilledVol,
     price: execPrice,
-    cost,
-    fee,
+    cost: actualFilledCost,
+    fee: actualFilledFee,
     executedAt: new Date().toISOString(),
     route: executionRoute,
   };
@@ -4479,16 +5327,77 @@ app.post('/api/agent/clear', (req: Request, res: Response) => {
 // QUANT TERMINAL ENDPOINTS: 6-PROVIDER CASCADE, SCHEDULED SCREENER, BACKTESTER
 // ============================================================================
 
+// Monotonic sequence tracker per canonical OHLCV key for Live Anker Hub reconciliation
+const ohlcEpochByKey = new Map<string, { epoch: string; seq: number; provider: string }>();
+
+function timeframeDurationMs(tf: string): number {
+  switch (tf) {
+    case '1m': return 60_000;
+    case '5m': return 300_000;
+    case '15m': return 900_000;
+    case '1h': return 3_600_000;
+    case '4h': return 14_400_000;
+    case '1d': return 86_400_000;
+    default: return 60_000;
+  }
+}
+
 // 1. Fetch OHLCV Candles via 6-Provider Cascade (Kraken -> CCXT -> Gainium -> Binance -> Alpaca -> Alpha Vantage)
 app.get('/api/market/ohlc', async (req: Request, res: Response) => {
   try {
     const symbol = String(req.query.symbol || 'BTC/USD');
     const timeframe = String(req.query.timeframe || '15m') as TimeframeId;
-    const limit = Math.min(1000, Math.max(40, Number(req.query.limit) || 240));
+    const limit = Math.min(2000, Math.max(40, Number(req.query.limit) || 240));
     const data = await fetchCascadedMarketData(symbol, timeframe, limit, getKrakenMarketPrice);
+    const serverTimeMs = Date.now();
+    const tfMs = timeframeDurationMs(timeframe);
+    const activeProvider = String(data.activeProvider || 'UNKNOWN');
+    const key = `${symbol.toUpperCase()}::${timeframe}::${activeProvider}`;
+    let seqEntry = ohlcEpochByKey.get(key);
+    if (!seqEntry || seqEntry.provider !== activeProvider) {
+      seqEntry = {
+        epoch: `ep_${serverTimeMs}_${Math.random().toString(36).slice(2, 8)}`,
+        seq: 0,
+        provider: activeProvider,
+      };
+      ohlcEpochByKey.set(key, seqEntry);
+      if (ohlcEpochByKey.size > 200) {
+        const oldestKey = ohlcEpochByKey.keys().next().value;
+        if (oldestKey) ohlcEpochByKey.delete(oldestKey);
+      }
+    }
+    seqEntry.seq += 1;
+
+    const origin: 'observed' | 'synthetic' = data.isSynthetic ? 'synthetic' : 'observed';
+    const sourceTier: 'primary' | 'fallback' =
+      data.dataSource === 'LIVE' ? 'primary' : 'fallback';
+    const rawCandles = Array.isArray(data.candles) ? data.candles : [];
+    const annotatedCandles = rawCandles.map((c) => {
+      const openTimeMs = Number(c.time);
+      const closeTimeMsExclusive = openTimeMs + tfMs;
+      const isFinal = closeTimeMsExclusive <= serverTimeMs;
+      return {
+        ...c,
+        openTimeMs,
+        closeTimeMsExclusive,
+        isFinal,
+        origin,
+        sourceId: activeProvider,
+      };
+    });
+
     res.json({
       success: true,
+      schemaVersion: 1,
       ...data,
+      candles: annotatedCandles,
+      timeframe,
+      timeframeMs: tfMs,
+      serverTimeMs,
+      streamEpoch: seqEntry.epoch,
+      lastSeq: seqEntry.seq,
+      origin,
+      sourceTier,
     });
   } catch (err: any) {
     res.status(404).json({
@@ -4498,7 +5407,7 @@ app.get('/api/market/ohlc', async (req: Request, res: Response) => {
   }
 });
 
-// 2. Execute Deterministic Bar-by-Bar Backtest & Inverse Shadow Engine ($1,000 Paper Basis, Max 20 Trades)
+// 2. Execute Deterministic Bar-by-Bar Backtest & Inverse Shadow Engine ($100 Paper Basis, Max 20 Trades)
 app.post('/api/backtest/run', async (req: Request, res: Response) => {
   try {
     const strategy = req.body?.strategy as StrategyDefinition;
@@ -4509,7 +5418,34 @@ app.post('/api/backtest/run', async (req: Request, res: Response) => {
       });
     }
 
-    const result = await runStrategyBacktest(strategy, getKrakenMarketPrice);
+    const rawCustom = Array.isArray(req.body?.customCandles) ? req.body.customCandles : null;
+    let validCustomCandles: OHLCVCandle[] | undefined;
+    if (rawCustom && rawCustom.length >= 10) {
+      validCustomCandles = rawCustom
+        .slice(-2500)
+        .map((c: any) => ({
+          time: Number(c.time),
+          open: Number(c.open),
+          high: Number(c.high),
+          low: Number(c.low),
+          close: Number(c.close),
+          volume: Number(c.volume) || 0,
+        }))
+        .filter(
+          (c: OHLCVCandle) =>
+            Number.isFinite(c.time) &&
+            Number.isFinite(c.open) &&
+            Number.isFinite(c.high) &&
+            Number.isFinite(c.low) &&
+            Number.isFinite(c.close) &&
+            c.close > 0
+        );
+      if (validCustomCandles.length < 10) {
+        validCustomCandles = undefined;
+      }
+    }
+
+    const result = await runStrategyBacktest(strategy, getKrakenMarketPrice, validCustomCandles);
 
     // Persist latest backtest result alongside strategy
     const store = loadPersistentStrategyStore();
@@ -4537,6 +5473,195 @@ app.post('/api/backtest/run', async (req: Request, res: Response) => {
     res.status(400).json({
       success: false,
       error: err.message || 'Backtest-Berechnung fehlgeschlagen.',
+    });
+  }
+});
+
+// 2b. Walk-Forward & Overfitting AI Audit via @google/genai (with deterministic quantitative fallback)
+app.post('/api/backtest/walk-forward-audit', async (req: Request, res: Response) => {
+  try {
+    const report = req.body?.report as OptimizerBenchmarkReport;
+    const requestedModel = req.body?.model === 'gemini-4-neon' ? 'gemini-4-neon' : 'gemini-4-hydrogen';
+    if (!report || !Array.isArray(report.algoResults) || report.algoResults.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Kein gültiger OptimizerBenchmarkReport für die Diagnose übergeben.',
+      });
+    }
+
+    const winnerAlgoResult =
+      report.algoResults.find((a) => a.name === report.winnerAlgo) || report.algoResults[0];
+    const esgWf = report.walkForwardByAlgo?.ESG;
+    const gaWf = report.walkForwardByAlgo?.GA;
+    const primaryWf = esgWf || gaWf;
+    const avgOverfitDelta = primaryWf?.avgOverfitDelta ?? 0;
+    const avgOosSharpe = primaryWf?.avgOosSharpe ?? 0;
+    const pctValid = primaryWf?.pctValidWindows ?? 0;
+    const oosStd = primaryWf?.oosStabilityStd ?? 0;
+
+    const buildDeterministicAudit = (): WalkForwardAiAuditResponse => {
+      const overfittingRisk: 'LOW' | 'MEDIUM' | 'HIGH' =
+        avgOverfitDelta > 1.2 || pctValid < 45
+          ? 'HIGH'
+          : avgOverfitDelta > 0.5 || pctValid < 70
+          ? 'MEDIUM'
+          : 'LOW';
+
+      const robustnessBase =
+        55 +
+        (pctValid - 50) * 0.45 +
+        Math.max(-25, Math.min(20, avgOosSharpe * 8)) -
+        Math.min(25, Math.max(0, avgOverfitDelta) * 12) -
+        Math.min(15, oosStd * 6);
+      const robustnessScore = Math.round(Math.max(5, Math.min(98, robustnessBase)));
+
+      const warnings: string[] = [];
+      if (!report.slFirstStrictMode) {
+        warnings.push('SL-First Strict Intrabar-Modus war deaktiviert — mögliche Optimismus-Verzerrung bei engen SL-TP-Kollisionen.');
+      }
+      if (avgOverfitDelta > 0.8) {
+        warnings.push(
+          `Deutlicher In-Sample-zu-OOS Abfall (${avgOverfitDelta.toFixed(2)} Sharpe Delta): Risiko von Parameter-Overfitting.`
+        );
+      }
+      if (winnerAlgoResult.bestTradesCount < 15) {
+        warnings.push(
+          `Nur ${winnerAlgoResult.bestTradesCount} Trades beim Gewinner ${winnerAlgoResult.name} — statistische Stichprobe erweitern (mehr Bars oder geringerer Confidence-Filter).`
+        );
+      }
+      if (pctValid < 60) {
+        warnings.push(
+          `Nur ${pctValid.toFixed(0)}% der Walk-Forward OOS-Fenster waren profitabel — Strategie reagiert regime-sensitiv.`
+        );
+      }
+      if (warnings.length === 0) {
+        warnings.push('Keine kritischen Overfitting-Signale erkannt; OOS-Fenster zeigen konsistente Stabilität.');
+      }
+
+      const recommendations: string[] = [
+        `Gewinner ${winnerAlgoResult.name} (Sharpe ${winnerAlgoResult.bestSharpe.toFixed(2)}, PER ${winnerAlgoResult.bestPerPct.toFixed(1)}%) im Backtest-Studio mit mindestens 500+ Kerzen verifizieren.`,
+        overfittingRisk === 'HIGH'
+          ? 'Suchraum verengen und TP/SL auf benachbartes Plateau aus der 8x9-Heatmap statt auf einen isolierten Peak setzen.'
+          : 'Gewinner-Parameter übernehmen und 10.000x Monte-Carlo P95-Drawdown gegen das $50 Hard-Guard Budget prüfen.',
+      ];
+
+      return {
+        summary: `Quant-Diagnose (${report.symbol} ${report.timeframe}): ${winnerAlgoResult.name} führt mit Sharpe ${winnerAlgoResult.bestSharpe.toFixed(2)} und PER ${winnerAlgoResult.bestPerPct.toFixed(1)}%. OOS-Validierung erreicht ${pctValid.toFixed(0)}% valide Fenster bei einem Overfitting-Delta von ${avgOverfitDelta.toFixed(2)}.`,
+        overfittingRisk,
+        robustnessScore,
+        warnings,
+        recommendations,
+        recommendedParamsNote: `SL ${winnerAlgoResult.bestParams.slAtrMult}x ATR · TP ${winnerAlgoResult.bestParams.tpRMultiple}R · MinConf ${winnerAlgoResult.bestParams.minConfidenceScore} · Vol ${winnerAlgoResult.bestParams.volumeMultiplier}x · FastRSI ${winnerAlgoResult.bestParams.rsiFastPeriod}`,
+        generatedBy: 'deterministic',
+      };
+    };
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.json({ success: true, audit: buildDeterministicAudit() });
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const compactContext = {
+        strategy: report.strategyName,
+        symbol: report.symbol,
+        timeframe: report.timeframe,
+        candlesCount: report.candlesCount,
+        slFirstStrictMode: report.slFirstStrictMode,
+        winnerAlgo: report.winnerAlgo,
+        algoSummary: report.algoResults.map((a) => ({
+          name: a.name,
+          sharpe: a.bestSharpe,
+          netReturnPct: a.bestNetReturnPct,
+          perPct: a.bestPerPct,
+          winRatePct: a.bestWinRatePct,
+          maxDdPct: a.bestMaxDrawdownPct,
+          trades: a.bestTradesCount,
+          params: a.bestParams,
+          elapsedMs: a.elapsedMs,
+        })),
+        walkForward: {
+          ESG: esgWf
+            ? {
+                avgTrainSharpe: esgWf.avgTrainSharpe,
+                avgOosSharpe: esgWf.avgOosSharpe,
+                avgOverfitDelta: esgWf.avgOverfitDelta,
+                oosStabilityStd: esgWf.oosStabilityStd,
+                pctValidWindows: esgWf.pctValidWindows,
+              }
+            : null,
+          GA: gaWf
+            ? {
+                avgTrainSharpe: gaWf.avgTrainSharpe,
+                avgOosSharpe: gaWf.avgOosSharpe,
+                avgOverfitDelta: gaWf.avgOverfitDelta,
+                oosStabilityStd: gaWf.oosStabilityStd,
+                pctValidWindows: gaWf.pctValidWindows,
+              }
+            : null,
+        },
+      };
+
+      const aiResponse = await ai.models.generateContent({
+        model: requestedModel,
+        contents: `Analysiere als institutioneller Quant-Risk-Auditor diesen Optimizer- und Walk-Forward-Bericht (SL-First Intrabar Realism). Antworte strikt auf Deutsch, präzise und nüchtern ohne Fülltext.\n\nDaten:\n${JSON.stringify(compactContext)}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              overfittingRisk: { type: Type.STRING, enum: ['LOW', 'MEDIUM', 'HIGH'] },
+              robustnessScore: { type: Type.NUMBER },
+              warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
+              recommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
+              recommendedParamsNote: { type: Type.STRING },
+            },
+            required: [
+              'summary',
+              'overfittingRisk',
+              'robustnessScore',
+              'warnings',
+              'recommendations',
+              'recommendedParamsNote',
+            ],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(aiResponse.text || '{}');
+      const audit: WalkForwardAiAuditResponse = {
+        summary: String(parsed.summary || buildDeterministicAudit().summary),
+        overfittingRisk:
+          parsed.overfittingRisk === 'LOW' || parsed.overfittingRisk === 'HIGH'
+            ? parsed.overfittingRisk
+            : 'MEDIUM',
+        robustnessScore: Math.round(Math.max(1, Math.min(100, Number(parsed.robustnessScore) || 60))),
+        warnings: Array.isArray(parsed.warnings)
+          ? parsed.warnings.map((w: any) => String(w)).slice(0, 5)
+          : [],
+        recommendations: Array.isArray(parsed.recommendations)
+          ? parsed.recommendations.map((r: any) => String(r)).slice(0, 5)
+          : [],
+        recommendedParamsNote: String(
+          parsed.recommendedParamsNote || buildDeterministicAudit().recommendedParamsNote
+        ),
+        generatedBy: 'gemini',
+        modelUsed: requestedModel,
+      };
+      return res.json({ success: true, audit });
+    } catch {
+      return res.json({ success: true, audit: buildDeterministicAudit() });
+    }
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Walk-Forward Diagnose fehlgeschlagen.',
     });
   }
 });
@@ -4699,6 +5824,456 @@ app.post('/api/terminal/emergency-flatten', async (req: Request, res: Response) 
   });
 });
 
+// 6. Prop-Firm Verified Setups & Live-Paper-Challenge Cockpit Endpoints (100% Live OHLC)
+app.get('/api/prop-firm/state', (_req: Request, res: Response) => {
+  try {
+    res.json({ success: true, state: getPropFirmPersistentState() });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Prop-Firm Store Fehler.' });
+  }
+});
+
+app.post('/api/prop-firm/setups', (req: Request, res: Response) => {
+  try {
+    const setup = req.body?.setup;
+    if (!setup || typeof setup !== 'object' || !setup.preset || !setup.strategy || !setup.validation) {
+      return res.status(400).json({ success: false, error: 'Ungültiges Setup-Objekt.' });
+    }
+    const setups = saveVerifiedPropFirmSetup(setup);
+    res.json({ success: true, setups });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Setup konnte nicht gespeichert werden.' });
+  }
+});
+
+app.delete('/api/prop-firm/setups/:id', (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'Setup-ID fehlt.' });
+    }
+    const setups = deleteVerifiedPropFirmSetup(id);
+    res.json({ success: true, setups });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Setup konnte nicht gelöscht werden.' });
+  }
+});
+
+app.post('/api/prop-firm/live/start', async (req: Request, res: Response) => {
+  try {
+    const { preset, strategy, setupId, setupLabel, autoTradeEnabled } = req.body || {};
+    if (!preset || typeof preset !== 'object') {
+      return res.status(400).json({ success: false, error: 'Prop-Firm Preset fehlt.' });
+    }
+    const { state, sessionId } = await startLivePaperChallenge(
+      {
+        preset,
+        strategy: strategy && typeof strategy === 'object' ? strategy : {},
+        setupId: typeof setupId === 'string' ? setupId : undefined,
+        setupLabel: typeof setupLabel === 'string' ? setupLabel : undefined,
+        autoTradeEnabled: typeof autoTradeEnabled === 'boolean' ? autoTradeEnabled : true,
+      },
+      getKrakenMarketPrice
+    );
+    res.json({ success: true, state, sessionId });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Live-Paper-Challenge Start fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/prop-firm/live/control', async (req: Request, res: Response) => {
+  try {
+    const action = req.body?.action;
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
+    const allowed = ['PAUSE', 'RESUME', 'RESET', 'TOGGLE_AUTO', 'CLEAR_ACTIVE', 'REMOVE'];
+    if (typeof action !== 'string' || !allowed.includes(action)) {
+      return res.status(400).json({ success: false, error: 'Ungültige Live-Challenge Aktion.' });
+    }
+    const state = await controlLivePaperChallenge(
+      action as 'PAUSE' | 'RESUME' | 'RESET' | 'TOGGLE_AUTO' | 'CLEAR_ACTIVE' | 'REMOVE',
+      sessionId,
+      getKrakenMarketPrice
+    );
+    res.json({ success: true, state });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Aktion fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/prop-firm/live/order', async (req: Request, res: Response) => {
+  try {
+    const { sessionId, side, riskPct, tpRMultiple } = req.body || {};
+    if (side !== 'LONG' && side !== 'SHORT') {
+      return res.status(400).json({ success: false, error: 'Order-Richtung muss LONG oder SHORT sein.' });
+    }
+    const state = await openManualLivePaperOrder(
+      {
+        sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+        side,
+        riskPct: typeof riskPct === 'number' ? riskPct : undefined,
+        tpRMultiple: typeof tpRMultiple === 'number' ? tpRMultiple : undefined,
+      },
+      getKrakenMarketPrice
+    );
+    res.json({ success: true, state });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Order fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/prop-firm/live/close', async (req: Request, res: Response) => {
+  try {
+    const positionId = String(req.body?.positionId || '').trim();
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
+    if (!positionId) {
+      return res.status(400).json({ success: false, error: 'Positions-ID fehlt.' });
+    }
+    const state = await closeLivePaperPositionById(positionId, sessionId, getKrakenMarketPrice);
+    res.json({ success: true, state });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Schließen fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/prop-firm/live/tick', async (req: Request, res: Response) => {
+  try {
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
+    const state = await tickLivePaperChallenge(getKrakenMarketPrice, sessionId);
+    res.json({ success: true, state });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Live-OHLC Tick fehlgeschlagen.' });
+  }
+});
+
+// 7. Spotware cTrader Open API v2.0 OAuth & Priority Isolated Prop Challenge Endpoints
+function getValidatedCtraderSession(req: Request) {
+  const sid = req.cookies?.[CTRADER_SESSION_COOKIE_NAME] as string | undefined;
+  const entry = getCtraderSessionToken(sid);
+  if (entry) {
+    setActiveCtraderOAuthToken(entry.accessToken, entry.environment);
+  }
+  return entry;
+}
+
+function assertAllowedOrigin(req: Request, res: Response): boolean {
+  if (!isAllowedRequestOrigin(req.headers.origin, req.get('host'))) {
+    res.status(403).json({ success: false, error: 'Ungültige Anfrage-Herkunft (Origin Check).' });
+    return false;
+  }
+  return true;
+}
+
+app.get('/api/ctrader/auth/url', (req: Request, res: Response) => {
+  if (!areCtraderCredentialsConfigured()) {
+    return res.status(400).json({
+      success: false,
+      error:
+        'CTRADER_CLIENT_ID und CTRADER_CLIENT_SECRET fehlen in den Server-Umgebungsvariablen (.env / Secrets).',
+    });
+  }
+  const env = req.query.env === 'LIVE' ? 'LIVE' : 'DEMO';
+  const clientId = String(process.env['CTRADER_CLIENT_ID'] || '').trim();
+  const redirectUri = getRedirectUri('/auth/ctrader/callback');
+  const { state, nonce } = createOAuthState(env);
+
+  res.cookie(CTRADER_STATE_COOKIE_NAME, nonce, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none',
+    path: '/auth/ctrader/callback',
+    maxAge: 10 * 60 * 1000,
+  });
+
+  const authParams = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    scope: 'trading',
+    product: 'web',
+    state,
+  });
+
+  res.json({
+    success: true,
+    authUrl: `https://openapi.ctrader.com/apps/auth?${authParams.toString()}`,
+    environment: env,
+    redirectUri,
+  });
+});
+
+app.get(['/auth/ctrader/callback', '/auth/ctrader/callback/'], async (req: Request, res: Response) => {
+  const oauthError = req.query.error ? String(req.query.error_description || req.query.error) : '';
+  const stateParam = typeof req.query.state === 'string' ? req.query.state : undefined;
+  const codeParam = typeof req.query.code === 'string' ? req.query.code : undefined;
+  const cookieNonce = req.cookies?.[CTRADER_STATE_COOKIE_NAME] as string | undefined;
+
+  res.clearCookie(CTRADER_STATE_COOKIE_NAME, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none',
+    path: '/auth/ctrader/callback',
+  });
+
+  if (oauthError) {
+    res.status(400).send(renderOAuthCallbackHtml(false, oauthError));
+    return;
+  }
+
+  const stateCheck = consumeOAuthState(stateParam, cookieNonce);
+  if (!stateCheck.valid || !codeParam) {
+    res.status(400).send(renderOAuthCallbackHtml(false, 'Ungültiger OAuth State oder fehlender Code.'));
+    return;
+  }
+
+  try {
+    const clientId = String(process.env['CTRADER_CLIENT_ID'] || '').trim();
+    const clientSecret = String(process.env['CTRADER_CLIENT_SECRET'] || '').trim();
+    const redirectUri = getRedirectUri('/auth/ctrader/callback');
+
+    const tokenBody = new URLSearchParams({
+      grant_type: 'authorization_code',
+      code: codeParam,
+      redirect_uri: redirectUri,
+      client_id: clientId,
+      client_secret: clientSecret,
+    });
+
+    const tokenRes = await fetch('https://openapi.ctrader.com/apps/token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+      },
+      body: tokenBody.toString(),
+    });
+    const tokenJson = (await tokenRes.json().catch(() => ({}))) as Record<string, any>;
+    const accessToken = String(tokenJson.accessToken || tokenJson.access_token || '').trim();
+    const refreshToken = tokenJson.refreshToken || tokenJson.refresh_token
+      ? String(tokenJson.refreshToken || tokenJson.refresh_token)
+      : undefined;
+    const expiresIn = Number(tokenJson.expiresIn || tokenJson.expires_in || 0) || undefined;
+
+    if (!tokenRes.ok || !accessToken) {
+      throw new Error(
+        String(tokenJson.description || tokenJson.error_description || tokenJson.errorCode || 'Token-Austausch fehlgeschlagen.')
+      );
+    }
+
+    const accounts = await fetchCtraderAccountsByToken(stateCheck.environment, accessToken);
+    setActiveCtraderOAuthToken(accessToken, stateCheck.environment);
+    setCtraderEnvironmentAndAccounts(stateCheck.environment, accounts);
+
+    const sessionId = crypto.randomBytes(32).toString('hex');
+    saveCtraderSessionToken(
+      sessionId,
+      {
+        accessToken,
+        refreshToken,
+        environment: stateCheck.environment,
+      },
+      expiresIn
+    );
+
+    res.cookie(CTRADER_SESSION_COOKIE_NAME, sessionId, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      path: '/',
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
+
+    if (accounts.length > 0) {
+      await syncCtraderChallengeNow(accessToken).catch(() => {});
+    }
+
+    res.status(200).send(renderOAuthCallbackHtml(true));
+  } catch (err: any) {
+    res
+      .status(502)
+      .send(renderOAuthCallbackHtml(false, err?.message || 'cTrader Token-Austausch fehlgeschlagen.'));
+  }
+});
+
+app.post('/api/ctrader/auth/logout', (req: Request, res: Response) => {
+  if (!assertAllowedOrigin(req, res)) return;
+  const sid = req.cookies?.[CTRADER_SESSION_COOKIE_NAME] as string | undefined;
+  deleteCtraderSessionToken(sid);
+  res.clearCookie(CTRADER_SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none',
+    path: '/',
+  });
+  disconnectCtraderSession();
+  const status = resetCtraderConnectionState();
+  res.json({ success: true, status });
+});
+
+app.get('/api/ctrader/prop/status', (req: Request, res: Response) => {
+  const session = getValidatedCtraderSession(req);
+  res.json({ success: true, status: getCtraderPropStatus(Boolean(session)) });
+});
+
+app.post('/api/ctrader/prop/environment', async (req: Request, res: Response) => {
+  if (!assertAllowedOrigin(req, res)) return;
+  try {
+    const env = req.body?.environment === 'LIVE' ? 'LIVE' : 'DEMO';
+    const session = getValidatedCtraderSession(req);
+    if (session) {
+      const accounts = await fetchCtraderAccountsByToken(env, session.accessToken);
+      setActiveCtraderOAuthToken(session.accessToken, env);
+      const status = setCtraderEnvironmentAndAccounts(env, accounts);
+      if (accounts.length > 0) {
+        const synced = await syncCtraderChallengeNow(session.accessToken).catch(() => status);
+        return res.json({ success: true, status: synced });
+      }
+      return res.json({ success: true, status });
+    }
+    const status = setCtraderEnvironmentOnly(env);
+    res.json({ success: true, status });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Umgebungswechsel fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/ctrader/prop/select-account', async (req: Request, res: Response) => {
+  if (!assertAllowedOrigin(req, res)) return;
+  const session = getValidatedCtraderSession(req);
+  if (!session) {
+    return res.status(401).json({ success: false, error: 'Bitte verbinde zuerst cTrader per OAuth.' });
+  }
+  try {
+    const accountId = String(req.body?.accountId || '').trim();
+    const status = await selectCtraderAccount(accountId, session.accessToken);
+    res.json({ success: true, status });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Kontoauswahl fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/ctrader/prop/bind', (req: Request, res: Response) => {
+  if (!assertAllowedOrigin(req, res)) return;
+  try {
+    const {
+      preset,
+      strategy,
+      strategyId,
+      symbol,
+      timeframe,
+      riskPerTradePct,
+      maxConcurrentPositions,
+      safetyDailyStopPct,
+      safetyMaxDdStopPct,
+      phase,
+    } = req.body || {};
+    if (!preset || typeof preset !== 'object') {
+      return res.status(400).json({ success: false, error: 'Challenge-Preset fehlt.' });
+    }
+    const status = bindCtraderPropChallenge({
+      preset,
+      strategy: strategy && typeof strategy === 'object' ? strategy : {},
+      strategyId: typeof strategyId === 'string' ? strategyId : undefined,
+      symbol: typeof symbol === 'string' ? symbol : undefined,
+      timeframe: typeof timeframe === 'string' ? (timeframe as TimeframeId) : undefined,
+      riskPerTradePct: typeof riskPerTradePct === 'number' ? riskPerTradePct : undefined,
+      maxConcurrentPositions:
+        typeof maxConcurrentPositions === 'number' ? maxConcurrentPositions : undefined,
+      safetyDailyStopPct: typeof safetyDailyStopPct === 'number' ? safetyDailyStopPct : undefined,
+      safetyMaxDdStopPct: typeof safetyMaxDdStopPct === 'number' ? safetyMaxDdStopPct : undefined,
+      phase: phase === 2 ? 2 : phase === 3 ? 3 : 1,
+    });
+    res.json({ success: true, status });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Strategie-Bindung fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/ctrader/prop/arm', (req: Request, res: Response) => {
+  if (!assertAllowedOrigin(req, res)) return;
+  try {
+    const mode = req.body?.executionMode === 'LIVE_ARMED' ? 'LIVE_ARMED' : 'SAFE_DISARMED';
+    if (mode === 'LIVE_ARMED' && !getValidatedCtraderSession(req)) {
+      return res.status(401).json({
+        success: false,
+        error: 'OAuth-Sitzung erforderlich bevor LIVE_ARMED aktiviert werden kann.',
+      });
+    }
+    const status = setCtraderExecutionMode(mode);
+    res.json({ success: true, status });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Arm-Umschaltung fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/ctrader/prop/sync', async (req: Request, res: Response) => {
+  if (!assertAllowedOrigin(req, res)) return;
+  const session = getValidatedCtraderSession(req);
+  if (!session) {
+    return res.status(401).json({ success: false, error: 'cTrader OAuth-Sitzung abgelaufen oder nicht verbunden.' });
+  }
+  try {
+    const status = await syncCtraderChallengeNow(session.accessToken);
+    res.json({ success: true, status });
+  } catch (err: any) {
+    res.status(502).json({ success: false, error: err?.message || 'cTrader Sync fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/ctrader/prop/order', async (req: Request, res: Response) => {
+  if (!assertAllowedOrigin(req, res)) return;
+  const session = getValidatedCtraderSession(req);
+  if (!session) {
+    return res.status(401).json({ success: false, error: 'cTrader OAuth-Sitzung fehlt.' });
+  }
+  try {
+    const side = req.body?.side === 'SHORT' ? 'SHORT' : req.body?.side === 'LONG' ? 'LONG' : null;
+    if (!side) {
+      return res.status(400).json({ success: false, error: 'Order-Richtung muss LONG oder SHORT sein.' });
+    }
+    const riskPct = typeof req.body?.riskPct === 'number' ? req.body.riskPct : undefined;
+    const status = await executeManualCtraderOrder(
+      session.accessToken,
+      side,
+      getKrakenMarketPrice,
+      riskPct
+    );
+    res.json({ success: true, status });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'cTrader Order fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/ctrader/prop/close', async (req: Request, res: Response) => {
+  if (!assertAllowedOrigin(req, res)) return;
+  const session = getValidatedCtraderSession(req);
+  if (!session) {
+    return res.status(401).json({ success: false, error: 'cTrader OAuth-Sitzung fehlt.' });
+  }
+  try {
+    const positionId = String(req.body?.positionId || '').trim();
+    if (!positionId) {
+      return res.status(400).json({ success: false, error: 'Positions-ID fehlt.' });
+    }
+    const status = await closeSingleCtraderPosition(session.accessToken, positionId);
+    res.json({ success: true, status });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Schließen fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/ctrader/prop/flatten-all', async (req: Request, res: Response) => {
+  if (!assertAllowedOrigin(req, res)) return;
+  const session = getValidatedCtraderSession(req);
+  if (!session) {
+    return res.status(401).json({ success: false, error: 'cTrader OAuth-Sitzung fehlt.' });
+  }
+  try {
+    const status = await emergencyFlattenCtraderChallenge(session.accessToken);
+    res.json({ success: true, status });
+  } catch (err: any) {
+    res.status(502).json({ success: false, error: err?.message || 'Notfall-Glattstellung fehlgeschlagen.' });
+  }
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -4720,9 +6295,17 @@ async function startServer() {
     bootstrapKrakenTickerRest().catch((e) => console.warn('[Ticker Bootstrap]', e));
     bootstrapKrakenDepthRest();
     connectKrakenWebSocket();
-    // Initialize persistent strategy store & start automated scheduled multi-source screener across all sources
+    // Initialize persistent strategy store, sanitize corrupted paper ledgers & start automated multi-source screener
     loadPersistentStrategyStore();
-    void scanPionexUniverse(false).catch(() => {});
+    const repairedLedgers = sanitizeCorruptedPaperBooks();
+    for (const r of repairedLedgers) {
+      pushJournalEntry({
+        id: `JRN-HEAL-${Date.now()}-${r.strategyId}`,
+        timestamp: Date.now(),
+        text: `[LEDGER SANITIZE] Korruptes Paper Book "${r.strategyId}" (${r.reason}) automatisch auf Basis $${r.resetBasis.toFixed(2)} zurückgesetzt.`,
+      });
+    }
+    startPionexBackgroundLoop(25_000);
     void fetchFinanceNewsFeed(false).catch(() => {});
     runScheduledScreenerCycle(getKrakenMarketPrice);
     configureScreenerSchedule({ enabled: true, intervalSec: 15 }, getKrakenMarketPrice);
@@ -4736,6 +6319,81 @@ async function startServer() {
   setInterval(() => {
     bootstrapKrakenTickerRest().catch(() => {});
   }, 30000);
+
+  // Priority cTrader Live Prop-Challenge Watcher (isolated from Paper Trading, runs every 3s when active)
+  let isCtraderPriorityBusy = false;
+  setInterval(() => {
+    if (isCtraderPriorityBusy) return;
+    const activeAuth = getActiveCtraderOAuthToken();
+    if (!activeAuth) return;
+    isCtraderPriorityBusy = true;
+    tickCtraderPriorityRunner(activeAuth.accessToken, getKrakenMarketPrice)
+      .catch((err) => {
+        console.warn('[cTrader Priority Watcher] Tick Warnung:', err?.message || err);
+      })
+      .finally(() => {
+        isCtraderPriorityBusy = false;
+      });
+  }, 3000);
+
+  // 24/7 Background Prop-Firm Multi-Session Rule Watcher (100% Live OHLC, shared cache)
+  let isPropFirmWatcherBusy = false;
+  setInterval(() => {
+    if (isPropFirmWatcherBusy) return;
+    const curState = getPropFirmPersistentState();
+    const hasAnyActive = curState.liveSessions.some((s) => s.status === 'ACTIVE');
+    if (!hasAnyActive) return;
+    isPropFirmWatcherBusy = true;
+    tickLivePaperChallenge(getKrakenMarketPrice)
+      .catch((err) => {
+        console.warn('[PropFirm 24/7 Watcher] Live-OHLC Tick Fehler:', err?.message || err);
+      })
+      .finally(() => {
+        isPropFirmWatcherBusy = false;
+      });
+  }, 5000);
+
+  // Loop 2 Deterministic CCXT (Binance/Bybit/OKX) vs. Pionex Lead-Lag Watcher (Zero LLM on normal ticks)
+  let isLeadLagWatcherBusy = false;
+  const runLeadLagCycle = () => {
+    if (isLeadLagWatcherBusy) return;
+    isLeadLagWatcherBusy = true;
+    tickLeadLagWatcher({
+      onFastTrackMatch: ({ rule, snapshot, direction }) => {
+        const setup = buildTradeSetupForDirection(
+          snapshot.canonicalSymbol,
+          direction,
+          snapshot.pionexPrice,
+          0.88,
+          Math.max(0.6, Math.abs(snapshot.leadVenueMoveWindowPct))
+        );
+        if (!setup) return;
+        const targetExchange: 'CCXT' | 'PIONEX' = rule.preferredVenue === 'CCXT' ? 'CCXT' : 'PIONEX';
+        const rec = executeDualLoopPaperOrder({
+          decisionId: `FT-${Date.now()}-${rule.id}`,
+          sourceLoop: 'LOOP_2_FAST_TRACK',
+          setup,
+          targetExchange,
+          confidenceLabel: `Fast-Track (${rule.title})`,
+          ruleId: rule.id,
+        });
+        recordDualLoopExecution(rec);
+        if (rec.status === 'EXECUTED') {
+          recordLessonHit(rule.id, snapshot.estNetEdgePct);
+        }
+      },
+      // Manual Hindsight Audit remains available via /api/agents/dual-loop/hindsight;
+      // background watcher stays 100% deterministic with zero automatic LLM calls.
+    })
+      .catch((err) => {
+        console.warn('[CCXT Lead-Lag Watcher] Poll Warnung:', err?.message || err);
+      })
+      .finally(() => {
+        isLeadLagWatcherBusy = false;
+      });
+  };
+  setTimeout(runLeadLagCycle, 1500);
+  setInterval(runLeadLagCycle, 6000);
 
   // Attach Swarm WebSocket Server to /api/v1/swarm/stream
   const swarmWsServer = new WebSocketServer({ noServer: true });

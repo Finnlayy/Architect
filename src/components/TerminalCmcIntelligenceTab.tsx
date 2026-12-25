@@ -133,6 +133,11 @@ export const TerminalCmcIntelligenceTab: React.FC<TerminalCmcIntelligenceTabProp
             <span className="text-[#8B95A5]">
               {data.sourceMode === 'CMC_PRO_API' ? 'PRO REST v1/v4' : 'KEYLESS PUBLIC + DEXSCAN'}
             </span>
+            {(data.isDemo || globalMetrics.isDemo) && (
+              <span className="px-1.5 py-0.5 bg-[#F59E0B]/15 border border-[#F59E0B]/50 text-[#F59E0B] font-bold">
+                DEMO
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1">
@@ -223,7 +228,7 @@ export const TerminalCmcIntelligenceTab: React.FC<TerminalCmcIntelligenceTabProp
             }`}
           >
             <Layers className="w-3 h-3 text-[#00E5FF]" />
-            <span>2. DEX ON-CHAIN PAIRS & LIQUIDITY ({data.dexPairs.length})</span>
+            <span>2. DEX ON-CHAIN PAIRS & LIQUIDITY ({data.dexPairs.length}){data.dexIsDemo ? ' [DEMO]' : ''}</span>
           </button>
 
           <button
@@ -236,7 +241,7 @@ export const TerminalCmcIntelligenceTab: React.FC<TerminalCmcIntelligenceTabProp
             }`}
           >
             <Building2 className="w-3 h-3 text-[#089981]" />
-            <span>3. EXCHANGE ACTIVITY & PoR ({data.exchanges.length})</span>
+            <span>3. EXCHANGE ACTIVITY & PoR ({data.exchanges.length}){data.exchangesIsDemo ? ' [DEMO]' : ''}</span>
           </button>
 
           <button
@@ -606,10 +611,27 @@ export const TerminalCmcIntelligenceTab: React.FC<TerminalCmcIntelligenceTabProp
                     </span>
                     <span className="font-bold text-[#00E5FF]">{sig.symbol}</span>
                     <span className="text-[#8B95A5]">{sig.timeFormatted}</span>
+                    {sig.isDemo && (
+                      <span className="px-1 py-0.2 border border-[#F59E0B]/50 bg-[#F59E0B]/10 text-[#F59E0B] font-bold">
+                        DEMO
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <span className="px-1.5 py-0.5 bg-[#089981]/15 border border-[#089981]/40 text-[#089981] font-bold">
-                      {sig.bullishVotesPct}% BULLISH
+                    <span
+                      className={`px-1.5 py-0.5 border font-bold ${
+                        sig.sentiment === 'BULLISH'
+                          ? 'bg-[#089981]/15 border-[#089981]/40 text-[#089981]'
+                          : sig.sentiment === 'BEARISH'
+                          ? 'bg-[#F23645]/15 border-[#F23645]/40 text-[#F23645]'
+                          : sig.sentiment === 'NEUTRAL'
+                          ? 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#F59E0B]'
+                          : 'bg-[#131924] border-[#263042] text-[#8B95A5]'
+                      }`}
+                    >
+                      {sig.sentiment === 'UNKNOWN'
+                        ? 'SENTIMENT: UNKNOWN'
+                        : `${sig.bullishVotesPct}% ${sig.sentiment}`}
                     </span>
                     <button
                       type="button"

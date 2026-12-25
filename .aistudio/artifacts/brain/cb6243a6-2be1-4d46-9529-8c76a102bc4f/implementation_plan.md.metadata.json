@@ -1,0 +1,6 @@
+{
+  "summary":  "Aktualisierter OMEGA NIO Gesamtplan (M1–M6): Erweitert M6 (Renko & Kagi Dual-Stream-Engine) um die verpflichtende Intraday-Zwei-Chart-Ansicht (Renko/Kagi + paralleler Basis-Zeit-Chart für Volumen, Gaps & News), wöchentlich gestempeltes ATR(14)-Default-Sizing + 1h-ATR Kagi-Option + Brick-zu-klein-Warnung (< 1 Min/Brick), 5 kombinierbare Intraday-Filter-Presets (EMA-Pullback, Zeit-Chart-VPA/POC, RVI, Supertrend, Kagi Yang/Yin + News-Filter), optionale Renko-Dochte (OHLC-Wicks) mit Gegen-Docht-Exit, Makro-News-/Session-Sperrfenster sowie verpflichtende Brutto-vs.-Netto-Kostenrechnung (Spread, Gebühren, Slippage) gegen Backtest-Illusionen. M1–M5 bleiben vollständig erhalten.",
+  "updatedAt":  "2026-12-24T07:24:33.111563778Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

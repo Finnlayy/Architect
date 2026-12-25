@@ -63,6 +63,102 @@ export interface PaperBridgeStatus {
   };
 }
 
+export interface PaperBookHistoryFillDto {
+  txid: string;
+  time: number;
+  pair: string;
+  type: 'buy' | 'sell';
+  price: number;
+  vol: number;
+  cost: number;
+  fee: number;
+  status: 'filled';
+}
+
+export interface IsolatedStrategyPaperBookDto {
+  strategyId: string;
+  strategyName: string;
+  symbol: string;
+  timeframe: string;
+  isSavedStrategy: boolean;
+  redisKey: string;
+  current_value: number;
+  initial_balance: number;
+  cash: number;
+  unrealized_pnl: number;
+  realized_pnl: number;
+  total_pnl: number;
+  net_return_pct: number;
+  trades_count: number;
+  positions_count: number;
+  positions: KrakenPaperPosition[];
+  history: PaperBookHistoryFillDto[];
+  brackets: Record<string, PaperBookBracketDto>;
+  updatedAt: number;
+}
+
+export interface PropLiveLedgerDto {
+  id: string;
+  setupLabel: string;
+  firmName: string;
+  challengeName: string;
+  strategyName: string;
+  symbol: string;
+  timeframe: string;
+  status: string;
+  phase: 1 | 2 | 3;
+  accountSizeUsd: number;
+  balanceUsd: number;
+  equityUsd: number;
+  unrealizedPnlUsd: number;
+  realizedPnlUsd: number;
+  totalFeesPaidUsd: number;
+  netReturnPct: number;
+  openPositionsCount: number;
+  tradesCount: number;
+  openPositions: Array<{
+    id: string;
+    symbol: string;
+    direction: 'LONG' | 'SHORT';
+    entryPrice: number;
+    currentPrice: number;
+    notionalUsd: number;
+    unrealizedPnlUsd: number;
+  }>;
+  recentTrades: Array<{
+    id: string;
+    symbol: string;
+    direction: 'LONG' | 'SHORT';
+    exitReason: string;
+    netPnlUsd: number;
+    timestamp: number;
+  }>;
+  updatedAt: number;
+}
+
+export interface AllPaperBooksResponse {
+  lakeInfo: {
+    backend: string;
+    keyPrefix: string;
+    booksCount: number;
+    maxBooksInMemory?: number;
+    strategyIds?: string[];
+  };
+  totals: {
+    booksCount: number;
+    totalNavUsd: number;
+    totalInitialCapitalUsd: number;
+    totalCashUsd: number;
+    totalUnrealizedPnl: number;
+    totalRealizedPnl: number;
+    totalTradesCount: number;
+    totalOpenPositions: number;
+  };
+  books: IsolatedStrategyPaperBookDto[];
+  propLiveLedgers: PropLiveLedgerDto[];
+  generatedAt: number;
+}
+
 export interface AuthoritativeBalancePayload {
   mode: 'paper' | 'live';
   sourceOfTruth: string;
@@ -201,6 +297,12 @@ export async function fetchPaperBridgeStatus(
   const qs = params.toString();
   const res = await fetch(`/api/kraken/cli/paper-bridge/status${qs ? `?${qs}` : ''}`);
   if (!res.ok) throw new Error(`Failed to fetch paper bridge status: ${res.statusText}`);
+  return res.json();
+}
+
+export async function fetchAllStrategyPaperBooks(): Promise<AllPaperBooksResponse> {
+  const res = await fetch('/api/kraken/cli/paper-bridge/books');
+  if (!res.ok) throw new Error(`Failed to fetch all paper ledgers: ${res.statusText}`);
   return res.json();
 }
 

@@ -51,8 +51,6 @@ export const ConnectionHistoryModal: React.FC<ConnectionHistoryModalProps> = ({
   const [copied, setCopied] = useState<boolean>(false);
   const [showDiagnosticsInfo, setShowDiagnosticsInfo] = useState<boolean>(false);
 
-  if (!isOpen) return null;
-
   // Filter and search logic
   const filteredEvents = useMemo(() => {
     return events.filter((evt) => {
@@ -105,6 +103,8 @@ export const ConnectionHistoryModal: React.FC<ConnectionHistoryModalProps> = ({
 
     return { disconnects, reconnects, connects, errors, total: events.length };
   }, [events]);
+
+  if (!isOpen) return null;
 
   // Copy full diagnostics JSON
   const handleCopyDiagnostics = () => {

@@ -62,19 +62,32 @@ class RootErrorBoundary extends (React.Component as new (...args: any[]) => any)
       return (
         <div className="min-h-screen bg-[#07090E] text-[#E2E8F0] p-6 flex flex-col items-center justify-center font-mono">
           <div className="max-w-md w-full bg-[#0C1017] border border-[#1B2230] p-5 rounded space-y-3">
-            <h2 className="text-sm font-bold text-[#F23645] uppercase">Terminal Error Detected</h2>
+            <h2 className="text-sm font-bold text-[#F23645] uppercase">Terminal-Wiederherstellung</h2>
             <p className="text-xs text-[#8B95A5]">
-              {this.state.error?.message || 'An unexpected rendering error occurred.'}
+              {this.state.error?.message || 'Ein unerwarteter Darstellungsfehler ist aufgetreten.'}
             </p>
-            <button
-              onClick={() => {
-                this.setState({ hasError: false, error: null });
-                window.location.reload();
-              }}
-              className="px-3 py-1.5 bg-[#00E5FF]/20 text-[#00E5FF] hover:bg-[#00E5FF]/30 border border-[#00E5FF]/40 text-xs font-semibold rounded"
-            >
-              Reload Terminal
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => {
+                  this.setState({ hasError: false, error: null });
+                }}
+                className="px-3 py-1.5 bg-[#00E5FF]/20 text-[#00E5FF] hover:bg-[#00E5FF]/30 border border-[#00E5FF]/40 text-xs font-semibold rounded"
+              >
+                Ansicht wiederherstellen
+              </button>
+              <button
+                onClick={() => {
+                  try {
+                    window.localStorage.removeItem('omega_terminal_store_v1');
+                  } catch {}
+                  this.setState({ hasError: false, error: null });
+                  window.location.reload();
+                }}
+                className="px-3 py-1.5 bg-[#1B2230] text-[#E2E8F0] hover:bg-[#252E40] border border-[#2B3548] text-xs font-semibold rounded"
+              >
+                Cache leeren & Neu laden
+              </button>
+            </div>
           </div>
         </div>
       );

@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import { MessageSquare, Send, Volume2, Youtube, Link2Off, RefreshCw } from 'lucide-react';
-import { StudioChatMessage, StudioLiveChatState } from '../types/terminal';
+import { StudioChatMessage, StudioLiveChatState, StudioQaFocusMode } from '../types/terminal';
 
 interface StudioLiveChatPanelProps {
   chatState: StudioLiveChatState;
   isPolling: boolean;
   replyingIds: Record<string, boolean>;
   errorMsg: string | null;
+  focusMode: StudioQaFocusMode;
+  onChangeFocusMode: (mode: StudioQaFocusMode) => void;
   onConnectYoutube: (urlOrId: string) => Promise<void>;
   onDisconnectYoutube: () => Promise<void>;
   onPollNow: () => Promise<void>;
@@ -16,11 +18,20 @@ interface StudioLiveChatPanelProps {
   onReplayQa: (msg: StudioChatMessage) => void;
 }
 
+const QA_FOCUS_OPTIONS: Array<{ id: StudioQaFocusMode; label: string; title: string }> = [
+  { id: 'AUTO', label: 'AUTO', title: 'Frage-Intent + Chart + 5-Agenten + News ausgewogen kombinieren' },
+  { id: 'CHART', label: 'CHART', title: 'Fokus auf POC, 1h Premium/Discount & Sell OB Preiszonen' },
+  { id: 'AGENTS', label: 'AGENTEN', title: 'Fokus auf 5-Agenten Konvergenz, Risiko-Veto & Setup' },
+  { id: 'NEWS', label: 'NEWS', title: 'Fokus auf Yahoo/MSN/CMC Headlines, Macro & Sentiment' },
+];
+
 export const StudioLiveChatPanel: React.FC<StudioLiveChatPanelProps> = ({
   chatState,
   isPolling,
   replyingIds,
   errorMsg,
+  focusMode,
+  onChangeFocusMode,
   onConnectYoutube,
   onDisconnectYoutube,
   onPollNow,
@@ -126,6 +137,33 @@ export const StudioLiveChatPanel: React.FC<StudioLiveChatPanelProps> = ({
           </form>
         )}
 
+        {/* Q&A Context Focus Selector */}
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <span className="text-[9px] font-mono uppercase tracking-wider text-[#8B95A5] whitespace-nowrap">
+            Q&amp;A FOKUS
+          </span>
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {QA_FOCUS_OPTIONS.map((opt) => {
+              const active = focusMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  title={opt.title}
+                  onClick={() => onChangeFocusMode(opt.id)}
+                  className={`px-1.5 py-0.5 border text-[9px] font-mono font-bold whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                      : 'border-[#263042] bg-[#0C1118] text-[#8B95A5] hover:text-[#E6EDF3]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {(chatState.pollError || errorMsg) && (
           <div className="px-2 py-1 bg-[#1A1012] border border-[#F23645]/40 text-[10px] font-mono text-[#FCA5A5]">
             {errorMsg || chatState.pollError}
@@ -181,12 +219,15 @@ export const StudioLiveChatPanel: React.FC<StudioLiveChatPanelProps> = ({
 
                 {msg.status === 'ANSWERED' && msg.answerText && (
                   <div className="p-2 bg-[#07090E] border border-[#089981]/50 space-y-1">
-                    <div className="flex items-center justify-between text-[9px] text-[#089981]">
-                      <span className="font-bold">STUDIO-ANTWORT ({msg.answeredBy === 'gemini' ? 'GEMINI' : 'DESK'})</span>
+                    <div className="flex items-center justify-between gap-2 text-[9px] text-[#089981]">
+                      <span className="font-bold truncate">
+                        STUDIO-ANTWORT ({msg.answeredBy === 'gemini' ? 'GEMINI' : 'DESK'}
+                        {msg.focusMode ? ` · ${msg.focusMode}` : ''})
+                      </span>
                       <button
                         type="button"
                         onClick={() => onReplayQa(msg)}
-                        className="hover:underline flex items-center gap-1 text-[#00E5FF]"
+                        className="hover:underline flex items-center gap-1 text-[#00E5FF] whitespace-nowrap shrink-0"
                       >
                         <Volume2 className="w-2.5 h-2.5" />
                         <span>VORLESEN</span>

@@ -1,0 +1,1904 @@
+{
+  "config": {
+    "autoDebateOnNews": false,
+    "autoExecuteJudge": false,
+    "fastTrackGlobalArmed": false,
+    "minJudgeConfidence": 0.7,
+    "maxRiskPctPerTrade": 2,
+    "cooldownSecPerSymbol": 180,
+    "leadLagSpikeThresholdPct": 0.35,
+    "leadLagWindowSec": 20,
+    "maxPionexFollowPct": 0.15,
+    "pionexTakerFeePct": 0.1,
+    "ccxtTakerFeePct": 0.1,
+    "slippageEstPct": 0.06,
+    "autoSpeakDebate": false
+  },
+  "lessons": [
+    {
+      "id": "RULE-BTC-V11N2",
+      "createdAt": 1796320807310,
+      "updatedAt": 1796320862693,
+      "title": "BTC Fee-Guard Schwelle",
+      "ruleText": "Kein Lead-Lag Fast-Track für BTC unter 0.45% CCXT-Impuls — sonst fressen Gebühren die Marge auf.",
+      "category": "FEE_GUARD",
+      "symbolFilter": "BTC",
+      "armed": false,
+      "bypassRecommended": false,
+      "minCcxtMovePct": 0.2,
+      "windowSec": 20,
+      "maxPionexLagPct": 0.08,
+      "minNetEdgeAfterFeesPct": 0.1,
+      "direction": "SHORT",
+      "preferredVenue": "PIONEX",
+      "hitCount": 0,
+      "lastTriggeredAt": null,
+      "avgNetEdgePct": -0.171,
+      "sourceAuditId": "HA-1796320807310"
+    }
+  ],
+  "missedOpportunities": [
+    {
+      "id": "HA-1796320807310",
+      "timestamp": 1796320807310,
+      "timeFormatted": "18:00:07",
+      "symbol": "BTC/USD",
+      "marketType": "SPOT",
+      "ccxtVenue": "binance",
+      "ccxtSpikePct": -0.089,
+      "ccxtWindowSec": 20,
+      "ccxtTimestamp": 1796320805011,
+      "pionexFollowPct": 0,
+      "pionexTimestamp": 1796320796474,
+      "lagSec": 2.2,
+      "spreadBps": -3.57,
+      "takerFeeRoundTripPct": 0.2,
+      "slippageEstPct": 0.06,
+      "depthUsd": 2003487,
+      "newsContext": "[Yahoo Finance Crypto] Gold, silver rally as Bitcoin crash triggers $1.5B in liquidations | [Yahoo Finance Crypto] Bitcoin's biggest selling point is under threat — is it safe?",
+      "missReason": "Manueller Hindsight-Audit für BTC/USD: BINANCE vs. Pionex Spread -3.6 bps, Netto-Edge -0.224%.",
+      "was_profitable_opportunity": false,
+      "net_edge_percent": -0.171,
+      "root_cause_of_miss": "Gebühren- & Slippage-Falle (0.26% Kosten > 0.09% Brutto-Vorsprung).",
+      "new_rule_for_memory": "Kein Lead-Lag Fast-Track für BTC unter 0.45% CCXT-Impuls — sonst fressen Gebühren die Marge auf.",
+      "bypass_debate_recommended": false,
+      "ruleId": "RULE-BTC-V11N2",
+      "generatedBy": "deterministic",
+      "latencyMs": 65
+    }
+  ],
+  "debateHistory": [
+    {
+      "id": "ND-1797803492705",
+      "timestamp": 1797803492705,
+      "timeFormatted": "21:51:32",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "XAU/USD",
+      "headline": "XAU/USD crossed above VWAP @ $2684.66 — ALPHAVANTAGE · RVOL 0.85x · Spread 0.6 bps · cos(φ) 0.53",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 2684.66,
+        "volumeDelta5mPct": 0.14,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu XAU/USD (Alter 5s) trifft auf +0.14% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 88,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"XAU/USD crossed above VWAP @ $2684.66 — ALPHAVANTAGE · RVOL 0.85x\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 6,
+        "vetoRecommendation": false,
+        "latencyMs": 77,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.45,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 60,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 150,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu XAU/USD: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 6 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.."
+    },
+    {
+      "id": "ND-1797788970939",
+      "timestamp": 1797788970939,
+      "timeFormatted": "17:49:30",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "XAU/USD",
+      "headline": "XAU/USD crossed above VWAP @ $2686.83 — ALPHAVANTAGE · RVOL 1.11x · Spread 0.6 bps · cos(φ) 0.54",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 2686.83,
+        "volumeDelta5mPct": 4.95,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu XAU/USD (Alter 5s) trifft auf +4.95% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 67,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"XAU/USD crossed above VWAP @ $2686.83 — ALPHAVANTAGE · RVOL 1.11x\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 4,
+        "vetoRecommendation": false,
+        "latencyMs": 74,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.56,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 62,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 139,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu XAU/USD: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 4 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.."
+    },
+    {
+      "id": "ND-1797278371525",
+      "timestamp": 1797278371525,
+      "timeFormatted": "19:59:31",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "AAPL",
+      "headline": "AAPL RVOL Spike (2.68x avg) · Heavy activity — ALPACA · RVOL 2.68x · Spread 0.5 bps · cos(φ) 0.33",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 228.18,
+        "volumeDelta5mPct": 75.6,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu AAPL (Alter 5s) trifft auf +75.6% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 83,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"AAPL RVOL Spike (2.68x avg) · Heavy activity — ALPACA · RVOL 2.68\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 4,
+        "vetoRecommendation": false,
+        "latencyMs": 81,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.56,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 68,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 153,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu AAPL: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 4 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.."
+    },
+    {
+      "id": "ND-1797278330558",
+      "timestamp": 1797278330558,
+      "timeFormatted": "19:58:50",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "ETHUSDT.P",
+      "headline": "Pionex PERP: ETHUSDT.P PIONEX RVOL (-2.09% 24h) — 24h Vol $2125M · RVOL 7.44x · Range 3.9%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 1446.19,
+        "volumeDelta5mPct": 0.03,
+        "pionexSpreadBps": 0.07,
+        "pionexDepthUsd": 875394,
+        "ccxtLeadVenue": "binance",
+        "ccxtSpreadBps": 2.59,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu ETHUSDT.P (Alter 5s) trifft auf +0.03% Kurzfrist-Impuls.",
+          "Pionex Tiefe $875,394 bei 0.1 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 72,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"Pionex PERP: ETHUSDT.P PIONEX RVOL (-2.09% 24h) — 24h Vol $2125M \" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 0.1 bps Pionex-Spread."
+        ],
+        "riskScore": 6,
+        "vetoRecommendation": false,
+        "latencyMs": 74,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.45,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 63,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 139,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu ETHUSDT.P: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 6 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.."
+    },
+    {
+      "id": "ND-1797278305879",
+      "timestamp": 1797278305879,
+      "timeFormatted": "19:58:25",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "ACTUSDT.P",
+      "headline": "Pionex PERP: ACTUSDT.P PERP SURGE (-1.85% in 5m (24h: -17.8%)) — 24h Vol $0M · RVOL 3.38x · Range 74.9%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 0.00743,
+        "volumeDelta5mPct": 107.1,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu ACTUSDT.P (Alter 5s) trifft auf +107.1% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 61,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Bereits eingepreist / Exit Liquidity: ACTUSDT.P hat bereits -17.81% (24h) bzw. News-Alter 5s.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 7,
+        "vetoRecommendation": true,
+        "latencyMs": 63,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.42,
+        "reasoning_summary": "Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.",
+        "applied_lesson_id": null,
+        "latencyMs": 57,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 121,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu ACTUSDT.P: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 7 von 10. Richter entscheidet NO TRADE — Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.."
+    },
+    {
+      "id": "ND-1797278248187",
+      "timestamp": 1797278248187,
+      "timeFormatted": "19:57:28",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "EDENUSDT.P",
+      "headline": "Pionex PERP: EDENUSDT.P PERP SURGE (+27.50% 24h) — 24h Vol $19M · RVOL 5.85x · Range 48.8%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 0.16655,
+        "volumeDelta5mPct": 218.25,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu EDENUSDT.P (Alter 5s) trifft auf +218.25% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 82,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Bereits eingepreist / Exit Liquidity: EDENUSDT.P hat bereits 27.50% (24h) bzw. News-Alter 5s.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 7,
+        "vetoRecommendation": true,
+        "latencyMs": 66,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.42,
+        "reasoning_summary": "Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.",
+        "applied_lesson_id": null,
+        "latencyMs": 56,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 139,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu EDENUSDT.P: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 7 von 10. Richter entscheidet NO TRADE — Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.."
+    },
+    {
+      "id": "ND-1797278243543",
+      "timestamp": 1797278243543,
+      "timeFormatted": "19:57:23",
+      "trigger": "NEWS",
+      "symbol": "NVDA",
+      "headline": "Here's What $10,000 Invested in Nvidia Today Could Be Worth by 2030",
+      "newsSource": "Yahoo Finance Markets",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 138.52,
+        "volumeDelta5mPct": 40.05,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Markets-Katalysator zu NVDA (Alter 5s) trifft auf +40.05% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 67,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"Here's What $10,000 Invested in Nvidia Today Could Be Worth by 20\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 4,
+        "vetoRecommendation": false,
+        "latencyMs": 77,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.56,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 56,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 134,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu NVDA: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 4 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.."
+    },
+    {
+      "id": "ND-1797278194334",
+      "timestamp": 1797278194334,
+      "timeFormatted": "19:56:34",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "EVAAUSDT.P",
+      "headline": "Pionex PERP: EVAAUSDT.P PERP SURGE (+0.83% in 5m (24h: -10.6%)) — 24h Vol $2M · RVOL 4.53x · Range 23.4%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 0.5587,
+        "volumeDelta5mPct": 158.85,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu EVAAUSDT.P (Alter 5s) trifft auf +158.85% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 83,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Bereits eingepreist / Exit Liquidity: EVAAUSDT.P hat bereits -10.61% (24h) bzw. News-Alter 5s.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 7,
+        "vetoRecommendation": true,
+        "latencyMs": 80,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.42,
+        "reasoning_summary": "Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.",
+        "applied_lesson_id": null,
+        "latencyMs": 67,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 150,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu EVAAUSDT.P: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 7 von 10. Richter entscheidet NO TRADE — Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.."
+    },
+    {
+      "id": "ND-1797278170504",
+      "timestamp": 1797278170504,
+      "timeFormatted": "19:56:10",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "AGTUSDT.P",
+      "headline": "Pionex PERP: AGTUSDT.P PERP SURGE (-0.82% in 5m (24h: +16.2%)) — 24h Vol $0M · RVOL 3.48x · Range 20.6%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 0.03571,
+        "volumeDelta5mPct": 111.6,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu AGTUSDT.P (Alter 5s) trifft auf +111.6% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 121,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Bereits eingepreist / Exit Liquidity: AGTUSDT.P hat bereits 16.09% (24h) bzw. News-Alter 5s.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 7,
+        "vetoRecommendation": true,
+        "latencyMs": 65,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.42,
+        "reasoning_summary": "Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.",
+        "applied_lesson_id": null,
+        "latencyMs": 58,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 181,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu AGTUSDT.P: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 7 von 10. Richter entscheidet NO TRADE — Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.."
+    },
+    {
+      "id": "ND-1797278122421",
+      "timestamp": 1797278122421,
+      "timeFormatted": "19:55:22",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "TRUTHUSDT.P",
+      "headline": "Pionex PERP: TRUTHUSDT.P PERP SURGE (-1.54% in 5m (24h: -31.0%)) — 24h Vol $0M · RVOL 3.58x · Range 56.5%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 0.005438,
+        "volumeDelta5mPct": 116.1,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu TRUTHUSDT.P (Alter 5s) trifft auf +116.1% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 65,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Bereits eingepreist / Exit Liquidity: TRUTHUSDT.P hat bereits -30.98% (24h) bzw. News-Alter 5s.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 7,
+        "vetoRecommendation": true,
+        "latencyMs": 64,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.42,
+        "reasoning_summary": "Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.",
+        "applied_lesson_id": null,
+        "latencyMs": 78,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 146,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu TRUTHUSDT.P: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 7 von 10. Richter entscheidet NO TRADE — Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.."
+    },
+    {
+      "id": "ND-1797278107782",
+      "timestamp": 1797278107782,
+      "timeFormatted": "19:55:07",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "OUSDT.P",
+      "headline": "Pionex PERP: OUSDT.P PERP SURGE (+59.08% 24h) — 24h Vol $1M · RVOL 4.03x · Range 67.7%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 0.9276,
+        "volumeDelta5mPct": 136.35,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu OUSDT.P (Alter 5s) trifft auf +136.35% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 110,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Bereits eingepreist / Exit Liquidity: OUSDT.P hat bereits 58.92% (24h) bzw. News-Alter 5s.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 7,
+        "vetoRecommendation": true,
+        "latencyMs": 71,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.42,
+        "reasoning_summary": "Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.",
+        "applied_lesson_id": null,
+        "latencyMs": 72,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 185,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu OUSDT.P: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 7 von 10. Richter entscheidet NO TRADE — Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.."
+    },
+    {
+      "id": "ND-1797278034320",
+      "timestamp": 1797278034320,
+      "timeFormatted": "19:53:54",
+      "trigger": "NEWS",
+      "symbol": "NVDA",
+      "headline": "APLD Stock Extends Sell-Off: Applied Digital Sues Former Executive Over Alleged Trade Secret Theft For Nscale",
+      "newsSource": "Yahoo Finance Markets",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 138.26,
+        "volumeDelta5mPct": 109.8,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Markets-Katalysator zu NVDA (Alter 5s) trifft auf +109.8% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 82,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"APLD Stock Extends Sell-Off: Applied Digital Sues Former Executiv\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 4,
+        "vetoRecommendation": false,
+        "latencyMs": 72,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.56,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 65,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 148,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu NVDA: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 4 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.."
+    },
+    {
+      "id": "ND-1797277970327",
+      "timestamp": 1797277970327,
+      "timeFormatted": "19:52:50",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "USARXUSDT.P",
+      "headline": "Pionex PERP: USARXUSDT.P PERP SURGE (+1.10% in 5m (24h: -15.2%)) — 24h Vol $0M · RVOL 3.63x · Range 27.3%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 5.49,
+        "volumeDelta5mPct": 118.35,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu USARXUSDT.P (Alter 5s) trifft auf +118.35% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 60,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Bereits eingepreist / Exit Liquidity: USARXUSDT.P hat bereits -15.15% (24h) bzw. News-Alter 5s.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 7,
+        "vetoRecommendation": true,
+        "latencyMs": 74,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.42,
+        "reasoning_summary": "Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.",
+        "applied_lesson_id": null,
+        "latencyMs": 64,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 139,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu USARXUSDT.P: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 7 von 10. Richter entscheidet NO TRADE — Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.."
+    },
+    {
+      "id": "ND-1797277903386",
+      "timestamp": 1797277903386,
+      "timeFormatted": "19:51:43",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "BTWUSDT.P",
+      "headline": "Pionex PERP: BTWUSDT.P PERP SURGE (-1.44% in 5m (24h: -6.3%)) — 24h Vol $3M · RVOL 4.75x · Range 21.0%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 4.231802,
+        "volumeDelta5mPct": 168.75,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu BTWUSDT.P (Alter 5s) trifft auf +168.75% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 74,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Bereits eingepreist / Exit Liquidity: BTWUSDT.P hat bereits -6.28% (24h) bzw. News-Alter 5s.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 7,
+        "vetoRecommendation": true,
+        "latencyMs": 110,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.42,
+        "reasoning_summary": "Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.",
+        "applied_lesson_id": null,
+        "latencyMs": 67,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 179,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu BTWUSDT.P: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 7 von 10. Richter entscheidet NO TRADE — Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.."
+    },
+    {
+      "id": "ND-1797277888260",
+      "timestamp": 1797277888260,
+      "timeFormatted": "19:51:28",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "ICNTUSDT.P",
+      "headline": "Pionex PERP: ICNTUSDT.P PERP SURGE (+25.96% 24h) — 24h Vol $1M · RVOL 4.12x · Range 47.6%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 0.4455,
+        "volumeDelta5mPct": 140.4,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu ICNTUSDT.P (Alter 5s) trifft auf +140.4% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 75,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Bereits eingepreist / Exit Liquidity: ICNTUSDT.P hat bereits 25.81% (24h) bzw. News-Alter 5s.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 7,
+        "vetoRecommendation": true,
+        "latencyMs": 81,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.42,
+        "reasoning_summary": "Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.",
+        "applied_lesson_id": null,
+        "latencyMs": 67,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 151,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu ICNTUSDT.P: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 7 von 10. Richter entscheidet NO TRADE — Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.."
+    },
+    {
+      "id": "ND-1797277827809",
+      "timestamp": 1797277827809,
+      "timeFormatted": "19:50:27",
+      "trigger": "NEWS",
+      "symbol": "BTC/USD",
+      "headline": "Cathie Wood sounds alarm over Bitcoin’s unequal access",
+      "newsSource": "Yahoo Finance Crypto",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 46782,
+        "volumeDelta5mPct": 0.02,
+        "pionexSpreadBps": 0,
+        "pionexDepthUsd": 2052269,
+        "ccxtLeadVenue": "binance",
+        "ccxtSpreadBps": 1.78,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Crypto-Katalysator zu BTC/USD (Alter 5s) trifft auf +0.02% Kurzfrist-Impuls.",
+          "Pionex Tiefe $2,052,269 bei 0.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 73,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"Cathie Wood sounds alarm over Bitcoin’s unequal access\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 0.0 bps Pionex-Spread."
+        ],
+        "riskScore": 6,
+        "vetoRecommendation": false,
+        "latencyMs": 57,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.45,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.",
+        "applied_lesson_id": "RULE-BTC-V11N2",
+        "latencyMs": 124,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 198,
+      "appliedLesson": {
+        "id": "RULE-BTC-V11N2",
+        "createdAt": 1796320807310,
+        "updatedAt": 1796320862693,
+        "title": "BTC Fee-Guard Schwelle",
+        "ruleText": "Kein Lead-Lag Fast-Track für BTC unter 0.45% CCXT-Impuls — sonst fressen Gebühren die Marge auf.",
+        "category": "FEE_GUARD",
+        "symbolFilter": "BTC",
+        "armed": false,
+        "bypassRecommended": false,
+        "minCcxtMovePct": 0.2,
+        "windowSec": 20,
+        "maxPionexLagPct": 0.08,
+        "minNetEdgeAfterFeesPct": 0.1,
+        "direction": "SHORT",
+        "preferredVenue": "PIONEX",
+        "hitCount": 0,
+        "lastTriggeredAt": null,
+        "avgNetEdgePct": -0.171,
+        "sourceAuditId": "HA-1796320807310"
+      },
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu BTC/USD: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 6 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.."
+    },
+    {
+      "id": "ND-1797277778281",
+      "timestamp": 1797277778281,
+      "timeFormatted": "19:49:38",
+      "trigger": "NEWS",
+      "symbol": "TSLA",
+      "headline": "Musk: Owning a Car Will Be “a Choice.” JPMorgan’s $319 Billion Robotaxi Case Needs Tesla to Own the Cars",
+      "newsSource": "Yahoo Finance Markets",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 100,
+        "volumeDelta5mPct": 0,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Markets-Katalysator zu TSLA (Alter 5s) trifft auf +0% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 71,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"Musk: Owning a Car Will Be “a Choice.” JPMorgan’s $319 Billion Ro\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 6,
+        "vetoRecommendation": false,
+        "latencyMs": 76,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.45,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 62,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 138,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu TSLA: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 6 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.."
+    },
+    {
+      "id": "ND-1797277714465",
+      "timestamp": 1797277714465,
+      "timeFormatted": "19:48:34",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "JOE/USDT",
+      "headline": "Pionex SPOT: JOE/USDT TOP GAINER (-0.72% in 5m (24h: +17.1%)) — 24h Vol $1M · RVOL 3.61x · Range 32.6%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 0.0274,
+        "volumeDelta5mPct": 117.45,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu JOE/USDT (Alter 5s) trifft auf +117.45% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 100,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Bereits eingepreist / Exit Liquidity: JOE/USDT hat bereits 17.09% (24h) bzw. News-Alter 5s.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 7,
+        "vetoRecommendation": true,
+        "latencyMs": 86,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.42,
+        "reasoning_summary": "Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.",
+        "applied_lesson_id": null,
+        "latencyMs": 64,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 167,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu JOE/USDT: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 7 von 10. Richter entscheidet NO TRADE — Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.."
+    },
+    {
+      "id": "ND-1797277536383",
+      "timestamp": 1797277536383,
+      "timeFormatted": "19:45:36",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "PREDICTUSDT.P",
+      "headline": "Pionex PERP: PREDICTUSDT.P PERP SURGE (+2.53% in 5m (24h: -11.6%)) — 24h Vol $0M · RVOL 3.50x · Range 26.2%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 0.7034,
+        "volumeDelta5mPct": 112.5,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu PREDICTUSDT.P (Alter 5s) trifft auf +112.5% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 123,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Bereits eingepreist / Exit Liquidity: PREDICTUSDT.P hat bereits -11.88% (24h) bzw. News-Alter 5s.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 7,
+        "vetoRecommendation": true,
+        "latencyMs": 84,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.42,
+        "reasoning_summary": "Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.",
+        "applied_lesson_id": null,
+        "latencyMs": 64,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 190,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu PREDICTUSDT.P: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 7 von 10. Richter entscheidet NO TRADE — Veto wegen Risiko 7/10 und fehlender Netto-Edge nach Gebühren.."
+    },
+    {
+      "id": "ND-1797268648776",
+      "timestamp": 1797268648776,
+      "timeFormatted": "17:17:28",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "EUR/USD",
+      "headline": "EUR/USD RVOL Spike (3.25x avg) · Heavy activity — ALPHAVANTAGE · RVOL 3.25x · Spread 0.3 bps · cos(φ) 0.55",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 1.0546,
+        "volumeDelta5mPct": 21.6,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu EUR/USD (Alter 5s) trifft auf +21.6% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 92,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"EUR/USD RVOL Spike (3.25x avg) · Heavy activity — ALPHAVANTAGE · \" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 4,
+        "vetoRecommendation": false,
+        "latencyMs": 80,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.56,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 63,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 157,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu EUR/USD: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 4 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.."
+    },
+    {
+      "id": "ND-1797268586822",
+      "timestamp": 1797268586822,
+      "timeFormatted": "17:16:26",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "ETHUSDT.P",
+      "headline": "Pionex PERP: ETHUSDT.P PIONEX RVOL (-1.75%) — 24h Vol $2086M · RVOL 7.40x · Range 3.7%",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 1444.2,
+        "volumeDelta5mPct": 0.02,
+        "pionexSpreadBps": 0.07,
+        "pionexDepthUsd": 938860,
+        "ccxtLeadVenue": "okx",
+        "ccxtSpreadBps": -0.69,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu ETHUSDT.P (Alter 5s) trifft auf +0.02% Kurzfrist-Impuls.",
+          "Pionex Tiefe $938,860 bei 0.1 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 88,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"Pionex PERP: ETHUSDT.P PIONEX RVOL (-1.75%) — 24h Vol $2086M · RV\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 0.1 bps Pionex-Spread."
+        ],
+        "riskScore": 6,
+        "vetoRecommendation": false,
+        "latencyMs": 62,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.45,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 63,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 152,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu ETHUSDT.P: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 6 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.."
+    },
+    {
+      "id": "ND-1797268514907",
+      "timestamp": 1797268514907,
+      "timeFormatted": "17:15:14",
+      "trigger": "NEWS",
+      "symbol": "AAPL",
+      "headline": "Hive becomes a Russell 2000 company for the first time",
+      "newsSource": "Yahoo Finance Crypto",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 228.47,
+        "volumeDelta5mPct": 52.2,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Crypto-Katalysator zu AAPL (Alter 5s) trifft auf +52.2% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 77,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"Hive becomes a Russell 2000 company for the first time\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 4,
+        "vetoRecommendation": false,
+        "latencyMs": 69,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.56,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 63,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 144,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu AAPL: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 4 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.."
+    },
+    {
+      "id": "ND-1797159930463",
+      "timestamp": 1797159930463,
+      "timeFormatted": "11:05:30",
+      "trigger": "NEWS",
+      "symbol": "NVDA",
+      "headline": "The AI infrastructure trade set for 2 key rebuttals as Lutnick heads for Congress: What to watch this week",
+      "newsSource": "Yahoo Finance Markets",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 138.82,
+        "volumeDelta5mPct": 63,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Markets-Katalysator zu NVDA (Alter 5s) trifft auf +63% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 1451,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"The AI infrastructure trade set for 2 key rebuttals as Lutnick he\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 4,
+        "vetoRecommendation": false,
+        "latencyMs": 1451,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.56,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 1450,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 2905,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu NVDA: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 4 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.."
+    },
+    {
+      "id": "ND-1796394872752",
+      "timestamp": 1796394872752,
+      "timeFormatted": "14:34:32",
+      "trigger": "MANUAL",
+      "symbol": "XAU/USD",
+      "headline": "Gold demand rises ahead of central bank data",
+      "newsSource": "Yahoo Finance Markets",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 2686.37,
+        "volumeDelta5mPct": 59.4,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Markets-Katalysator zu XAU/USD (Alter 5s) trifft auf +59.4% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 56,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"Gold demand rises ahead of central bank data\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 4,
+        "vetoRecommendation": false,
+        "latencyMs": 51,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.56,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 58,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 115,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu XAU/USD: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 4 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 4/10.."
+    },
+    {
+      "id": "ND-1796394872609",
+      "timestamp": 1796394872609,
+      "timeFormatted": "14:34:32",
+      "trigger": "MANUAL",
+      "symbol": "AAPL",
+      "headline": "Apple quarterly services revenue beat",
+      "newsSource": "Yahoo Finance Markets",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 228.28,
+        "volumeDelta5mPct": 4.05,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Markets-Katalysator zu AAPL (Alter 5s) trifft auf +4.05% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 744,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"Apple quarterly services revenue beat\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 4,
+        "vetoRecommendation": false,
+        "latencyMs": 730,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "EXECUTE_LONG",
+        "target_exchange": "CCXT",
+        "confidence": 0.68,
+        "reasoning_summary": "LONG auf CCXT bei Katalysator 7/10 gegen Risiko 4/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 57,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 804,
+      "appliedLesson": null,
+      "tradeSetup": {
+        "symbol": "AAPL",
+        "direction": "LONG",
+        "entryPrice": 228.28,
+        "stopLoss": 222.57,
+        "takeProfit": 239.69,
+        "entryStr": "$228.28",
+        "stopLossStr": "$222.57",
+        "takeProfitStr": "$239.69",
+        "riskRewardRatio": 2,
+        "riskRewardStr": "1 : 2.0",
+        "suggestedSizePct": 1.5
+      },
+      "spokenSummary": "News-Debatte zu AAPL: Richter gibt LONG auf CCXT mit 68 Prozent Konfidenz frei. LONG auf CCXT bei Katalysator 7/10 gegen Risiko 4/10..",
+      "executionRecord": {
+        "id": "DL-EX-1796394872610-CONF",
+        "decisionId": "ND-1796394872609",
+        "sourceLoop": "LOOP_1_DEBATE",
+        "timestamp": 1796394872610,
+        "timeFormatted": "14:34:32",
+        "symbol": "AAPL",
+        "targetExchange": "CCXT",
+        "side": "buy",
+        "direction": "LONG",
+        "price": 228.28,
+        "vol": 0,
+        "costUsd": 0,
+        "feeUsd": 0,
+        "slippageUsd": 0,
+        "takerFeePctApplied": 0.1,
+        "slippagePctApplied": 0.06,
+        "stopLoss": 222.57,
+        "takeProfit": 239.69,
+        "status": "SKIPPED",
+        "reason": "Richter-Konfidenz 68% unter Schwellenwert 70%."
+      }
+    },
+    {
+      "id": "ND-1796394845093",
+      "timestamp": 1796394845093,
+      "timeFormatted": "14:34:05",
+      "trigger": "NEWS",
+      "symbol": "BTCUSDT.P",
+      "headline": "Kraken launches U.S.-regulated single-stock perpetual futures on Kraken Pro",
+      "newsSource": "Yahoo Finance Markets",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 51834.17,
+        "volumeDelta5mPct": -0.05,
+        "pionexSpreadBps": 0,
+        "pionexDepthUsd": 1721651,
+        "ccxtLeadVenue": "binance",
+        "ccxtSpreadBps": -1.19,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Markets-Katalysator zu BTCUSDT.P (Alter 5s) trifft auf -0.05% Kurzfrist-Impuls.",
+          "Pionex Tiefe $1,721,651 bei 0.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 5,
+        "suggestedDirection": "LONG",
+        "latencyMs": 118,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"Kraken launches U.S.-regulated single-stock perpetual futures on \" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 0.0 bps Pionex-Spread."
+        ],
+        "riskScore": 6,
+        "vetoRecommendation": false,
+        "latencyMs": 151,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.45,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.",
+        "applied_lesson_id": "RULE-BTC-V11N2",
+        "latencyMs": 59,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 211,
+      "appliedLesson": {
+        "id": "RULE-BTC-V11N2",
+        "createdAt": 1796320807310,
+        "updatedAt": 1796320862693,
+        "title": "BTC Fee-Guard Schwelle",
+        "ruleText": "Kein Lead-Lag Fast-Track für BTC unter 0.45% CCXT-Impuls — sonst fressen Gebühren die Marge auf.",
+        "category": "FEE_GUARD",
+        "symbolFilter": "BTC",
+        "armed": false,
+        "bypassRecommended": false,
+        "minCcxtMovePct": 0.2,
+        "windowSec": 20,
+        "maxPionexLagPct": 0.08,
+        "minNetEdgeAfterFeesPct": 0.1,
+        "direction": "SHORT",
+        "preferredVenue": "PIONEX",
+        "hitCount": 0,
+        "lastTriggeredAt": null,
+        "avgNetEdgePct": -0.171,
+        "sourceAuditId": "HA-1796320807310"
+      },
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu BTCUSDT.P: Bulle sieht Katalysator 5 von 10, Bär meldet Risiko 6 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 5/10 vs Risiko 6/10.."
+    },
+    {
+      "id": "ND-1796394772838",
+      "timestamp": 1796394772838,
+      "timeFormatted": "14:32:52",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "AAPL",
+      "headline": "AAPL crossed above VWAP @ $228.46 — ALPACA · RVOL 1.96x · Spread 0.5 bps · cos(φ) 0.39",
+      "newsSource": "Chronicle Feed",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 509.56,
+        "volumeDelta5mPct": 0.04,
+        "pionexSpreadBps": 0.2,
+        "pionexDepthUsd": 339851,
+        "ccxtLeadVenue": "bybit",
+        "ccxtSpreadBps": -13.93,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Chronicle Feed-Katalysator zu AAPL (Alter 5s) trifft auf +0.04% Kurzfrist-Impuls.",
+          "CCXT Lead (BYBIT) zeigt -13.9 bps Vorlauf vor Pionex."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 92,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"AAPL crossed above VWAP @ $228.46 — ALPACA · RVOL 1.96x · Spread \" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 0.2 bps Pionex-Spread."
+        ],
+        "riskScore": 6,
+        "vetoRecommendation": false,
+        "latencyMs": 103,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.56,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 7/10 vs Risiko 6/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 52,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 159,
+      "appliedLesson": null,
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu AAPL: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 6 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 7/10 vs Risiko 6/10.."
+    },
+    {
+      "id": "ND-1796326787726",
+      "timestamp": 1796326787726,
+      "timeFormatted": "19:39:47",
+      "trigger": "MANUAL",
+      "symbol": "BTC/USD",
+      "headline": "Dedupe verify BTC institutional inflow surge",
+      "newsSource": "Yahoo Finance Crypto",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 51599.47,
+        "volumeDelta5mPct": 0,
+        "pionexSpreadBps": 0,
+        "pionexDepthUsd": 1907375,
+        "ccxtLeadVenue": "okx",
+        "ccxtSpreadBps": -2.2,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Crypto-Katalysator zu BTC/USD (Alter 5s) trifft auf +0% Kurzfrist-Impuls.",
+          "Pionex Tiefe $1,907,375 bei 0.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 64,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"Dedupe verify BTC institutional inflow surge\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 0.0 bps Pionex-Spread."
+        ],
+        "riskScore": 6,
+        "vetoRecommendation": false,
+        "latencyMs": 62,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "NO_TRADE",
+        "target_exchange": "NONE",
+        "confidence": 0.56,
+        "reasoning_summary": "Kein Trade: Kapitalerhalt bei Katalysator 7/10 vs Risiko 6/10.",
+        "applied_lesson_id": "RULE-BTC-V11N2",
+        "latencyMs": 41,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 105,
+      "appliedLesson": {
+        "id": "RULE-BTC-V11N2",
+        "createdAt": 1796320807310,
+        "updatedAt": 1796320862693,
+        "title": "BTC Fee-Guard Schwelle",
+        "ruleText": "Kein Lead-Lag Fast-Track für BTC unter 0.45% CCXT-Impuls — sonst fressen Gebühren die Marge auf.",
+        "category": "FEE_GUARD",
+        "symbolFilter": "BTC",
+        "armed": false,
+        "bypassRecommended": false,
+        "minCcxtMovePct": 0.2,
+        "windowSec": 20,
+        "maxPionexLagPct": 0.08,
+        "minNetEdgeAfterFeesPct": 0.1,
+        "direction": "SHORT",
+        "preferredVenue": "PIONEX",
+        "hitCount": 0,
+        "lastTriggeredAt": null,
+        "avgNetEdgePct": -0.171,
+        "sourceAuditId": "HA-1796320807310"
+      },
+      "tradeSetup": null,
+      "spokenSummary": "News-Debatte zu BTC/USD: Bulle sieht Katalysator 7 von 10, Bär meldet Risiko 6 von 10. Richter entscheidet NO TRADE — Kein Trade: Kapitalerhalt bei Katalysator 7/10 vs Risiko 6/10.."
+    },
+    {
+      "id": "ND-1796326787605",
+      "timestamp": 1796326787605,
+      "timeFormatted": "19:39:47",
+      "trigger": "RVOL_SPIKE",
+      "symbol": "SOL/USD",
+      "headline": "SOL/USD testing High of Day breakout @ $185.10 — CoinMarketCap · RVOL 3.1x",
+      "newsSource": "Yahoo Finance Markets",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 66.59,
+        "volumeDelta5mPct": 74.25,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Markets-Katalysator zu SOL/USD (Alter 5s) trifft auf +74.25% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 77,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"SOL/USD testing High of Day breakout @ $185.10 — CoinMarketCap · \" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 4,
+        "vetoRecommendation": false,
+        "latencyMs": 63,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "EXECUTE_LONG",
+        "target_exchange": "CCXT",
+        "confidence": 0.68,
+        "reasoning_summary": "LONG auf CCXT bei Katalysator 7/10 gegen Risiko 4/10.",
+        "applied_lesson_id": null,
+        "latencyMs": 58,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 135,
+      "appliedLesson": null,
+      "tradeSetup": {
+        "symbol": "SOL/USD",
+        "direction": "LONG",
+        "entryPrice": 66.59,
+        "stopLoss": 64.93,
+        "takeProfit": 69.92,
+        "entryStr": "$66.59",
+        "stopLossStr": "$64.93",
+        "takeProfitStr": "$69.92",
+        "riskRewardRatio": 2,
+        "riskRewardStr": "1 : 2.0",
+        "suggestedSizePct": 1.5
+      },
+      "spokenSummary": "News-Debatte zu SOL/USD: Richter gibt LONG auf CCXT mit 68 Prozent Konfidenz frei. LONG auf CCXT bei Katalysator 7/10 gegen Risiko 4/10..",
+      "executionRecord": {
+        "id": "DL-EX-1796326787606-CONF",
+        "decisionId": "ND-1796326787605",
+        "sourceLoop": "LOOP_1_DEBATE",
+        "timestamp": 1796326787606,
+        "timeFormatted": "19:39:47",
+        "symbol": "SOL/USD",
+        "targetExchange": "CCXT",
+        "side": "buy",
+        "direction": "LONG",
+        "price": 66.59,
+        "vol": 0,
+        "costUsd": 0,
+        "feeUsd": 0,
+        "slippageUsd": 0,
+        "takerFeePctApplied": 0.1,
+        "slippagePctApplied": 0.06,
+        "stopLoss": 64.93,
+        "takeProfit": 69.92,
+        "status": "SKIPPED",
+        "reason": "Richter-Konfidenz 68% unter Schwellenwert 70%."
+      }
+    },
+    {
+      "id": "ND-1796326787445",
+      "timestamp": 1796326787445,
+      "timeFormatted": "19:39:47",
+      "trigger": "NEWS",
+      "symbol": "BTC/USD",
+      "headline": "Dedupe verify BTC institutional inflow surge",
+      "newsSource": "Yahoo Finance Crypto",
+      "newsAgeSec": 5,
+      "marketSnapshot": {
+        "price": 51599.47,
+        "volumeDelta5mPct": 94.5,
+        "pionexSpreadBps": 4,
+        "pionexDepthUsd": 50000,
+        "ccxtLeadVenue": "NONE",
+        "ccxtSpreadBps": 0,
+        "lagSec": 0
+      },
+      "bull": {
+        "thesis": [
+          "THESIS: Yahoo Finance Crypto-Katalysator zu BTC/USD (Alter 5s) trifft auf +94.5% Kurzfrist-Impuls.",
+          "Pionex Tiefe $50,000 bei 4.0 bps Spread erlaubt sofortige Execution."
+        ],
+        "catalystStrength": 7,
+        "suggestedDirection": "LONG",
+        "latencyMs": 170,
+        "generatedBy": "deterministic"
+      },
+      "bear": {
+        "counterThesis": [
+          "Sell-the-News-Risiko: Headline \"Dedupe verify BTC institutional inflow surge\" liefert noch keine unbestrittene Follow-Through-Liquidität.",
+          "Kostenbarriere: 0.26% Round-Trip (2x Taker + Slippage) bei 4.0 bps Pionex-Spread."
+        ],
+        "riskScore": 4,
+        "vetoRecommendation": false,
+        "latencyMs": 172,
+        "generatedBy": "deterministic"
+      },
+      "judge": {
+        "decision": "EXECUTE_LONG",
+        "target_exchange": "CCXT",
+        "confidence": 0.68,
+        "reasoning_summary": "LONG auf CCXT bei Katalysator 7/10 gegen Risiko 4/10.",
+        "applied_lesson_id": "RULE-BTC-V11N2",
+        "latencyMs": 79,
+        "generatedBy": "deterministic"
+      },
+      "totalLatencyMs": 255,
+      "appliedLesson": {
+        "id": "RULE-BTC-V11N2",
+        "createdAt": 1796320807310,
+        "updatedAt": 1796320862693,
+        "title": "BTC Fee-Guard Schwelle",
+        "ruleText": "Kein Lead-Lag Fast-Track für BTC unter 0.45% CCXT-Impuls — sonst fressen Gebühren die Marge auf.",
+        "category": "FEE_GUARD",
+        "symbolFilter": "BTC",
+        "armed": false,
+        "bypassRecommended": false,
+        "minCcxtMovePct": 0.2,
+        "windowSec": 20,
+        "maxPionexLagPct": 0.08,
+        "minNetEdgeAfterFeesPct": 0.1,
+        "direction": "SHORT",
+        "preferredVenue": "PIONEX",
+        "hitCount": 0,
+        "lastTriggeredAt": null,
+        "avgNetEdgePct": -0.171,
+        "sourceAuditId": "HA-1796320807310"
+      },
+      "tradeSetup": {
+        "symbol": "BTC/USD",
+        "direction": "LONG",
+        "entryPrice": 51599,
+        "stopLoss": 50309,
+        "takeProfit": 54179,
+        "entryStr": "$51,599",
+        "stopLossStr": "$50,309",
+        "takeProfitStr": "$54,179",
+        "riskRewardRatio": 2,
+        "riskRewardStr": "1 : 2.0",
+        "suggestedSizePct": 1.5
+      },
+      "spokenSummary": "News-Debatte zu BTC/USD: Richter gibt LONG auf CCXT mit 68 Prozent Konfidenz frei. LONG auf CCXT bei Katalysator 7/10 gegen Risiko 4/10..",
+      "executionRecord": {
+        "id": "DL-EX-1796326787446-CONF",
+        "decisionId": "ND-1796326787445",
+        "sourceLoop": "LOOP_1_DEBATE",
+        "timestamp": 1796326787446,
+        "timeFormatted": "19:39:47",
+        "symbol": "BTC/USD",
+        "targetExchange": "CCXT",
+        "side": "buy",
+        "direction": "LONG",
+        "price": 51599,
+        "vol": 0,
+        "costUsd": 0,
+        "feeUsd": 0,
+        "slippageUsd": 0,
+        "takerFeePctApplied": 0.1,
+        "slippagePctApplied": 0.06,
+        "stopLoss": 50309,
+        "takeProfit": 54179,
+        "status": "SKIPPED",
+        "reason": "Richter-Konfidenz 68% unter Schwellenwert 70%."
+      }
+    }
+  ],
+  "executions": [
+    {
+      "id": "DL-EX-1796394872610-CONF",
+      "decisionId": "ND-1796394872609",
+      "sourceLoop": "LOOP_1_DEBATE",
+      "timestamp": 1796394872610,
+      "timeFormatted": "14:34:32",
+      "symbol": "AAPL",
+      "targetExchange": "CCXT",
+      "side": "buy",
+      "direction": "LONG",
+      "price": 228.28,
+      "vol": 0,
+      "costUsd": 0,
+      "feeUsd": 0,
+      "slippageUsd": 0,
+      "takerFeePctApplied": 0.1,
+      "slippagePctApplied": 0.06,
+      "stopLoss": 222.57,
+      "takeProfit": 239.69,
+      "status": "SKIPPED",
+      "reason": "Richter-Konfidenz 68% unter Schwellenwert 70%."
+    },
+    {
+      "id": "DL-EX-1796326787606-CONF",
+      "decisionId": "ND-1796326787605",
+      "sourceLoop": "LOOP_1_DEBATE",
+      "timestamp": 1796326787606,
+      "timeFormatted": "19:39:47",
+      "symbol": "SOL/USD",
+      "targetExchange": "CCXT",
+      "side": "buy",
+      "direction": "LONG",
+      "price": 66.59,
+      "vol": 0,
+      "costUsd": 0,
+      "feeUsd": 0,
+      "slippageUsd": 0,
+      "takerFeePctApplied": 0.1,
+      "slippagePctApplied": 0.06,
+      "stopLoss": 64.93,
+      "takeProfit": 69.92,
+      "status": "SKIPPED",
+      "reason": "Richter-Konfidenz 68% unter Schwellenwert 70%."
+    },
+    {
+      "id": "DL-EX-1796326787446-CONF",
+      "decisionId": "ND-1796326787445",
+      "sourceLoop": "LOOP_1_DEBATE",
+      "timestamp": 1796326787446,
+      "timeFormatted": "19:39:47",
+      "symbol": "BTC/USD",
+      "targetExchange": "CCXT",
+      "side": "buy",
+      "direction": "LONG",
+      "price": 51599,
+      "vol": 0,
+      "costUsd": 0,
+      "feeUsd": 0,
+      "slippageUsd": 0,
+      "takerFeePctApplied": 0.1,
+      "slippagePctApplied": 0.06,
+      "stopLoss": 50309,
+      "takeProfit": 54179,
+      "status": "SKIPPED",
+      "reason": "Richter-Konfidenz 68% unter Schwellenwert 70%."
+    },
+    {
+      "id": "DL-EX-1796326735939-CONF",
+      "decisionId": "ND-1796326735939",
+      "sourceLoop": "LOOP_1_DEBATE",
+      "timestamp": 1796326735939,
+      "timeFormatted": "19:38:55",
+      "symbol": "EUR/USD",
+      "targetExchange": "PIONEX",
+      "side": "sell",
+      "direction": "SHORT",
+      "price": 0.000003,
+      "vol": 0,
+      "costUsd": 0,
+      "feeUsd": 0,
+      "slippageUsd": 0,
+      "takerFeePctApplied": 0.1,
+      "slippagePctApplied": 0.06,
+      "stopLoss": 0.000003,
+      "takeProfit": 0.000003,
+      "status": "SKIPPED",
+      "reason": "Richter-Konfidenz 68% unter Schwellenwert 70%."
+    }
+  ]
+}

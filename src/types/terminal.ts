@@ -32,11 +32,13 @@ export interface OHLCVCandle {
   cosPhi?: number;
 }
 
+export type DataSourceQuality = 'LIVE' | 'FALLBACK' | 'SYNTHETIC';
+
 export interface ProviderAttemptTrace {
   provider: DataProviderId;
   attemptedAt: number;
   latencyMs: number;
-  status: 'SUCCESS' | 'FALLBACK_NEXT' | 'KEY_MISSING' | 'SYMBOL_UNLISTED' | 'ERROR';
+  status: 'SUCCESS' | 'FALLBACK_NEXT' | 'KEY_MISSING' | 'SYMBOL_UNLISTED' | 'ERROR' | 'SYNTHETIC';
   endpoint: string;
   message: string;
   candlesCount?: number;
@@ -52,18 +54,40 @@ export interface StrategyAdvancedParams {
   mfeQuantileTarget: number;
   enableShadowEngine: boolean;
   maxSpreadBpsGuard: number;
+  slFirstStrictMode?: boolean;
+  knnLookback?: number;
+  knnK?: number;
+  rsiFastPeriod?: number;
+  atrPercentileLow?: number;
+  atrPercentileHigh?: number;
+  fractalBars?: number;
+  partialTp1R?: number;
+  trailingAtrMult?: number;
+  antiMartingale?: boolean;
+  minConfidenceScore?: number;
+  volumeMultiplier?: number;
+  atrMinPct?: number;
 }
 
 export interface StrategyDefinition {
   id: string;
   name: string;
-  templateType: 'SNIPER_FUSION' | 'MTF_CISD' | 'FLIP_SENSOR_1M' | 'SIGMA_ZSCORE' | 'ATR_BREAKOUT' | 'CUSTOM';
+  templateType:
+    | 'SNIPER_FUSION'
+    | 'MTF_CISD'
+    | 'FLIP_SENSOR_1M'
+    | 'SIGMA_ZSCORE'
+    | 'ATR_BREAKOUT'
+    | 'KNN_SUPERTREND_FRACTAL'
+    | 'STORY_ZONE_LIQUIDITY'
+    | 'NEURAL_SCORING_TREND'
+    | 'CUSTOM';
   idea: string;
   symbol: string;
   timeframe: TimeframeId;
   lookbackBars: number;
   direction: TradeDirectionMode;
-  initialCapital: number; // Default: 1000 ($1,000 Paper Account)
+  initialCapital: number; // Default: 100 ($100 Paper Account)
   maxConcurrentTrades: number; // Default & Hard Cap: 20
   riskPerTradePct: number; // e.g., 2.0%
   leverage: number; // e.g., 5x
@@ -142,6 +166,13 @@ export interface ShadowEngineSummary {
   recommendation: string;
 }
 
+export interface MonteCarloBucket {
+  bucketLabel: string;
+  minPct: number;
+  maxPct: number;
+  count: number;
+}
+
 export interface BacktestPerformanceMetrics {
   initialCapital: number;
   finalEquity: number;
@@ -171,6 +202,15 @@ export interface BacktestPerformanceMetrics {
   filteredSignalsCount: number;
   filteredByMax20Cap: number;
   filteredByCosPhiChop: number;
+  profitEfficiencyRatio?: number;
+  totalNotionalTradedUsd?: number;
+  monteCarloP50DrawdownPct?: number;
+  monteCarloP95DrawdownPct?: number;
+  monteCarloP99DrawdownPct?: number;
+  monteCarloP95DrawdownUsd?: number;
+  monteCarloRuns?: number;
+  monteCarloHistogram?: MonteCarloBucket[];
+  slFirstStrictUsed?: boolean;
   exitDistribution: {
     TP: number;
     SL: number;
@@ -187,6 +227,8 @@ export interface BacktestResult {
   symbol: string;
   timeframe: TimeframeId;
   activeProvider: DataProviderId;
+  dataSource?: DataSourceQuality;
+  isSynthetic?: boolean;
   cascadeTrace: ProviderAttemptTrace[];
   executedAt: number;
   executionDurationMs: number;
@@ -197,6 +239,130 @@ export interface BacktestResult {
   metrics: BacktestPerformanceMetrics;
   shadow: ShadowEngineSummary;
   pineScriptV6: string;
+}
+
+export type OptimizerAlgorithmId = 'ESG' | 'GA' | 'SA' | 'PSO' | 'BO';
+
+export type OptimizerParamKey =
+  | 'slAtrMult'
+  | 'tpRMultiple'
+  | 'minConfidenceScore'
+  | 'volumeMultiplier'
+  | 'rsiFastPeriod'
+  | 'atrMinPct';
+
+export interface OptimizerParamSpaceBound {
+  key: OptimizerParamKey;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  defaultValue: number;
+}
+
+export interface OptimizerAlgoResult {
+  name: OptimizerAlgorithmId;
+  algoTypeLabel: string;
+  bestParams: Record<OptimizerParamKey, number>;
+  bestSharpe: number;
+  bestNetReturnPct: number;
+  bestPerPct: number;
+  bestWinRatePct: number;
+  bestMaxDrawdownPct: number;
+  bestTradesCount: number;
+  history: number[];
+  elapsedMs: number;
+  nEvals: number;
+}
+
+export interface WalkForwardWindowResult {
+  window: number;
+  trainStartTime: number;
+  trainEndTime: number;
+  testStartTime: number;
+  testEndTime: number;
+  trainSharpe: number;
+  testSharpe: number;
+  testNetReturnPct: number;
+  testTradesCount: number;
+  overfittingDelta: number;
+  oosValid: boolean;
+  bestParams: Record<OptimizerParamKey, number>;
+}
+
+export interface WalkForwardSummary {
+  algorithm: OptimizerAlgorithmId;
+  windows: WalkForwardWindowResult[];
+  avgTrainSharpe: number;
+  avgOosSharpe: number;
+  avgOverfitDelta: number;
+  oosStabilityStd: number;
+  validWindowsCount: number;
+  pctValidWindows: number;
+}
+
+export interface SlTpHeatmapCell {
+  slAtrMult: number;
+  tpRMultiple: number;
+  sharpe: number | null;
+  netReturnPct: number;
+  perPct: number;
+  tradesCount: number;
+  winRatePct: number;
+}
+
+export interface OptimizerBenchmarkConfig {
+  nEvals: number;
+  nWfWindows: number;
+  fitnessMetric: 'SHARPE' | 'PER';
+  bounds: OptimizerParamSpaceBound[];
+}
+
+export interface OptimizerBenchmarkReport {
+  runId: string;
+  strategyId: string;
+  strategyName: string;
+  symbol: string;
+  timeframe: TimeframeId;
+  provider: DataProviderId;
+  dataSource?: DataSourceQuality;
+  isSynthetic?: boolean;
+  candlesCount: number;
+  slFirstStrictMode: boolean;
+  executedAt: number;
+  totalDurationMs: number;
+  algoResults: OptimizerAlgoResult[];
+  winnerAlgo: OptimizerAlgorithmId;
+  walkForwardByAlgo: Partial<Record<OptimizerAlgorithmId, WalkForwardSummary>>;
+  heatmapSlValues: number[];
+  heatmapTpValues: number[];
+  heatmapCells: SlTpHeatmapCell[];
+}
+
+export interface PineV6AuditCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  severity: 'CRITICAL' | 'WARNING' | 'INFO';
+  detail: string;
+}
+
+export interface PineV6AuditResult {
+  passed: boolean;
+  scorePct: number;
+  criticalFailedCount: number;
+  checks: PineV6AuditCheck[];
+}
+
+export interface WalkForwardAiAuditResponse {
+  summary: string;
+  overfittingRisk: 'LOW' | 'MEDIUM' | 'HIGH';
+  robustnessScore: number;
+  warnings: string[];
+  recommendations: string[];
+  recommendedParamsNote: string;
+  generatedBy: 'gemini' | 'deterministic';
+  modelUsed?: string;
 }
 
 export interface ScreenerTickerRow {
@@ -227,6 +393,8 @@ export interface ScreenerTickerRow {
     | 'DEX LIQUIDITY'
     | 'NORMAL';
   signalDirection: 'LONG' | 'SHORT' | 'NEUTRAL';
+  isSynthetic?: boolean;
+  isClosedCandleConfirmed?: boolean;
   updatedAt: number;
 }
 
@@ -254,6 +422,8 @@ export interface ChronicleAnomalyEvent {
   rvol: number;
   changePct: number;
   severity: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'WARNING';
+  isSynthetic?: boolean;
+  isClosedCandleConfirmed?: boolean;
 }
 
 export interface ScreenerScheduleStatus {
@@ -298,6 +468,7 @@ export interface CmcGlobalMetrics {
   fearAndGreedIndex: number; // 0..100
   fearAndGreedLabel: 'EXTREME FEAR' | 'FEAR' | 'NEUTRAL' | 'GREED' | 'EXTREME GREED';
   altcoinSeasonIndex: number;
+  isDemo?: boolean;
   updatedAt: number;
 }
 
@@ -317,6 +488,7 @@ export interface CmcRankedAsset {
   dominancePct: number;
   turnoverScore: number;
   tag: 'TOP_GAINER' | 'TOP_LOSER' | 'HIGH_VOL' | 'TRENDING' | 'CORE';
+  isDemo?: boolean;
 }
 
 export interface CmcDexPair {
@@ -337,6 +509,7 @@ export interface CmcDexPair {
   txns24hSells: number;
   feeTierBps: number;
   securityScore: number;
+  isDemo?: boolean;
 }
 
 export interface CmcExchangeRanking {
@@ -354,6 +527,7 @@ export interface CmcExchangeRanking {
   topPair: string;
   makerFeeBps: number;
   takerFeeBps: number;
+  isDemo?: boolean;
 }
 
 export interface CmcCommunitySignal {
@@ -364,15 +538,20 @@ export interface CmcCommunitySignal {
   category: 'TRENDING' | 'HEADLINE' | 'WHALE_ALERT' | 'DEX_FLOW' | 'COMMUNITY_VOTE';
   headline: string;
   summary: string;
-  sentiment: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  sentiment: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNKNOWN';
   bullishVotesPct: number;
   source: string;
+  isDemo?: boolean;
 }
 
 export interface CmcIntelligencePayload {
   sourceMode: 'CMC_PRO_API' | 'CMC_PUBLIC_API';
   apiKeyConfigured: boolean;
   cascadePosition: number; // 3 (1. Kraken -> 2. CCXT -> 3. CoinMarketCap)
+  isDemo?: boolean;
+  dexIsDemo?: boolean;
+  exchangesIsDemo?: boolean;
+  signalsIsDemo?: boolean;
   globalMetrics: CmcGlobalMetrics;
   rankedAssets: CmcRankedAsset[];
   dexPairs: CmcDexPair[];
@@ -417,15 +596,181 @@ export interface CommentaryMetaFactsContext {
   topExchangeLiquidityScore?: number;
 }
 
+export type CommentaryMode = 'SINGLE_EVENT' | 'MULTI_FEED_BUNDLE' | 'BALANCED_DIGEST';
+export type CommentaryPillar = 'PIONEX' | 'SCREENER' | 'NEWS';
+
+export interface CommentaryBundledItem {
+  id: string;
+  pillar: CommentaryPillar;
+  sourceLabel: string;
+  symbol: string;
+  headline: string;
+  detail?: string;
+  price?: number;
+  changePct?: number;
+  changeWindowLabel?: string;
+  shortChangePct?: number;
+  shortChangeWindowLabel?: string;
+  rvol?: number;
+  severity?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'WARNING';
+  isSynthetic?: boolean;
+  isClosedCandleConfirmed?: boolean;
+  timestamp?: number;
+}
+
+export type VoiceAgentEventType =
+  | 'MARKET_SIGNAL'
+  | 'DIGEST_CHECK'
+  | 'BRIEFING_30M'
+  | 'DEBATE_VERDICT'
+  | 'PREDICTION_INVALIDATED'
+  | 'PREDICTION_RECHECK_15M'
+  | 'PREDICTION_OUTCOME_30M'
+  | 'MEMORY_REBUILD'
+  | 'USER_VOICE_PROMPT'
+  | 'TRADE_FAZIT';
+
+export interface VoiceAgentTrendHop {
+  direction: 'UP' | 'DOWN' | 'FLAT';
+  phase: string;
+  timeFormatted: string;
+}
+
+export interface VoiceAgentSymbolArc {
+  assetKey: string;
+  spokenName: string;
+  lastDirection: 'UP' | 'DOWN' | 'FLAT';
+  trendHistory: VoiceAgentTrendHop[];
+  shiftCount: number;
+  lastUpdatedAt: number;
+  lastNote: string;
+}
+
+export interface VoiceAgentDispatchEntry {
+  id: string;
+  timestamp: number;
+  timeFormatted: string;
+  symbol: string;
+  direction: 'UP' | 'DOWN' | 'FLAT';
+  eventKind: VoiceAgentEventType;
+  spokenText: string;
+  generatedBy: 'gemini' | 'memory_fallback' | 'external_log';
+  note?: string;
+}
+
+export interface ExternalVoiceLogEntry {
+  id: string;
+  timestamp: number;
+  timeFormatted: string;
+  symbol: string;
+  source: string;
+  headline?: string;
+  text: string;
+  priority: 'NORMAL' | 'CRITICAL';
+  consumed: boolean;
+}
+
+export type VoiceCoachRating =
+  | 'CORRECT'
+  | 'WRONG'
+  | 'TIP'
+  | 'AUTO_CONFIRMED'
+  | 'AUTO_RECOVERED'
+  | 'AUTO_STALLED'
+  | 'AUTO_INVALIDATED'
+  | 'MISSED_OPPORTUNITY';
+
+export type VoiceCoachConfidenceTier =
+  | 'AUFBAUEND'
+  | 'SOLIDE'
+  | 'SELBSTBEWUSST'
+  | 'SOUVERAEN';
+
+export type VoiceCoachCadenceStatus =
+  | 'AKTIV'
+  | 'AUSGEWOGEN'
+  | 'ZU_ZURUECKHALTEND';
+
+export interface VoiceCoachFeedbackEntry {
+  id: string;
+  timestamp: number;
+  timeFormatted: string;
+  eventId?: string;
+  symbol: string;
+  spokenText: string;
+  rating: VoiceCoachRating;
+  creditDelta: number;
+  source: 'USER' | 'AUTO_MARKET' | 'CADENCE_GUARD';
+  feedbackText: string;
+  coachingTip: string;
+}
+
+export interface VoiceCoachSymbolStat {
+  assetKey: string;
+  spokenName: string;
+  wins: number;
+  invalidations: number;
+  lastTip?: string;
+}
+
+export interface VoiceAgentCoachState {
+  credits: number;
+  lifetimeCreditsEarned: number;
+  lifetimeCreditsLost: number;
+  confidenceScore: number;
+  confidenceTier: VoiceCoachConfidenceTier;
+  verifiedCorrectCount: number;
+  invalidatedCount: number;
+  stalledCount: number;
+  missedOpportunityCount: number;
+  recentCadenceDispatches30m: number;
+  cadenceStatus: VoiceCoachCadenceStatus;
+  streakCount: number;
+  activeCoachingTips: string[];
+  symbolAccuracy: VoiceCoachSymbolStat[];
+  recentFeedback: VoiceCoachFeedbackEntry[];
+  ratedEventIds: string[];
+  lastUpdatedAt: number;
+}
+
+export interface VoiceAgentMemoryState {
+  marketStorySummary: string;
+  activeUserDirective: string | null;
+  symbolArcs: VoiceAgentSymbolArc[];
+  dispatchHistory: VoiceAgentDispatchEntry[];
+  coachState?: VoiceAgentCoachState;
+  lastUpdatedAt: number;
+}
+
+export interface VoiceAgentFollowUpContext {
+  outcome?: string;
+  anchorPrice?: number;
+  currentPrice?: number;
+  movePct?: number;
+  maxFavorablePct?: number;
+  willRecheck15m?: boolean;
+  initialRvol?: number;
+  context24hPct?: number;
+}
+
 export interface CommentaryGenerateRequest {
   eventId: string;
   category: CommentaryCategory;
+  mode?: CommentaryMode;
   eventType?:
     | ChronicleAnomalyEvent['eventType']
     | 'MARKET_PULSE'
     | 'COMMUNITY_SIGNAL'
     | 'AGENT_PERSONA'
-    | 'AGENT_CONVERGENCE';
+    | 'AGENT_CONVERGENCE'
+    | 'TRADE_FAZIT'
+    | 'PREDICTION_FOLLOWUP';
+  agentEventKind?: VoiceAgentEventType;
+  criticalOnlyMode?: boolean;
+  isCriticalEvent?: boolean;
+  isManualTrigger?: boolean;
+  userVoicePrompt?: string;
+  followUpContext?: VoiceAgentFollowUpContext;
   symbol: string;
   provider?: string;
   headline: string;
@@ -433,18 +778,46 @@ export interface CommentaryGenerateRequest {
   price?: number;
   rvol?: number;
   changePct?: number;
+  changeWindowLabel?: string;
+  shortChangePct?: number;
+  shortChangeWindowLabel?: string;
   severity?: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'WARNING';
+  isSynthetic?: boolean;
+  isClosedCandleConfirmed?: boolean;
   metaFacts?: CommentaryMetaFactsContext;
+  bundledItems?: CommentaryBundledItem[];
+  recentSpokenTexts?: string[];
+  openerHint?: number;
+}
+
+export interface ClosedTradeFazitPayload {
+  closeId: string;
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  entryPrice: number;
+  exitPrice: number;
+  qty: number;
+  pnlUsd: number;
+  pnlPct: number;
+  closeReason: 'TAKE_PROFIT' | 'STOP_LOSS' | 'MANUAL_EXIT' | 'EMERGENCY_FLATTEN';
+  strategyName?: string;
+  timeframe?: string;
 }
 
 export interface CommentaryGenerateResponse {
   eventId: string;
   spokenText: string;
   metaFactSummary: string;
-  generatedBy: 'gemini' | 'template';
+  generatedBy: 'gemini' | 'template' | 'memory_fallback' | 'external_log';
   modelUsed?: string;
   upstreamNote?: string;
   cached?: boolean;
+  shouldSpeak?: boolean;
+  trendShiftDetected?: boolean;
+  coveredSources?: string[];
+  coveredIds?: string[];
+  agentMemory?: VoiceAgentMemoryState;
+  coachState?: VoiceAgentCoachState;
 }
 
 export interface CommentaryBroadcastItem {
@@ -454,12 +827,15 @@ export interface CommentaryBroadcastItem {
   timeFormatted: string;
   symbol: string;
   category: CommentaryCategory;
+  mode?: CommentaryMode;
   eventType: string;
   sourceLabel: string;
+  coveredSources?: string[];
+  coveredIds?: string[];
   headline: string;
   spokenText: string;
   metaFactSummary: string;
-  generatedBy: 'gemini' | 'template' | 'custom_clip';
+  generatedBy: 'gemini' | 'template' | 'memory_fallback' | 'custom_clip' | 'external_log';
   status: 'QUEUED' | 'GENERATING' | 'SPEAKING' | 'DONE' | 'SKIPPED';
 }
 
@@ -534,6 +910,8 @@ export interface PionexMarketTicker {
   high24h: number;
   low24h: number;
   change24hPct: number;
+  change5mPct?: number;
+  change15mPct?: number;
   rangePct: number;
   volume24hBase: number;
   amount24hUsd: number;
@@ -615,16 +993,20 @@ export interface TtsBackendStatus {
 }
 
 export type PropFirmDrawdownMode = 'STATIC' | 'TRAILING_EOD' | 'TRAILING_INTRADAY';
+export type PropFirmEvaluationModel = '1_STEP' | '2_STEP' | 'INSTANT' | 'PAY_AFTER_PASS';
+export type PropFirmExecutionBroker = 'PAPER_SIMULATOR' | 'CTRADER_OPEN_API';
 
 export interface PropFirmPreset {
   id: string;
   firmName: string;
   challengeName: string;
   category: 'CFD' | 'FUTURES' | 'CRYPTO';
+  evaluationModel?: PropFirmEvaluationModel;
   accountSizeUsd: number;
   feeUsd: number;
+  activationFeeUsd?: number;
   phase1TargetPct: number;
-  phase2TargetPct: number; // 0 = 1-Step Evaluation
+  phase2TargetPct: number; // 0 = 1-Step Evaluation or Instant
   maxDailyLossPct: number;
   maxTotalLossPct: number;
   drawdownMode: PropFirmDrawdownMode;
@@ -632,6 +1014,9 @@ export interface PropFirmPreset {
   maxTradingDays: number;
   consistencyMaxDayPct: number; // 0 = disabled, e.g., 30 = max 30% of total profit in one day
   payoutTargetPct: number;
+  ruleHighlights?: string;
+  supportedBrokers?: Array<'CTRADER' | 'MT5' | 'MATCH_TRADER' | 'TRADELOCKER' | 'CRYPTO_API'>;
+  aliases?: string[];
 }
 
 export interface PropFirmSimConfig {
@@ -713,6 +1098,254 @@ export interface PropFirmLiveAttempt {
   dailyFloorHistory: number[];
 }
 
+export interface PropFirmFrictionConfig {
+  spreadBps: number;
+  commissionPctPerSide: number;
+  slippageBps: number;
+  enableFatTails: boolean;
+  trialCountK: number;
+  strictTrailingGate: boolean;
+}
+
+export type PropFirmValidationStatus = 'VALIDIERT_ROBUST' | 'HOHES_RISIKO' | 'NICHT_BESTANDEN';
+
+export interface PropFirmValidationGates {
+  sampleVolumePassed: boolean;
+  outerRunsN: number;
+  innerPathsM: number;
+  oosTradesCount: number;
+  wilsonPassed: boolean;
+  rawPassRatePct: number;
+  wilsonLowerPct: number;
+  wilsonUpperPct: number;
+  requiredLcbPct: number;
+  tailSurvivalPassed: boolean;
+  dd95Pct: number;
+  dd95LimitCapPct: number;
+  dailyBreachRatePct: number;
+  p5TerminalProfitUsd: number;
+  antiOverfitPassed: boolean;
+  dsrProbability: number;
+  pboProbability: number;
+  isOosValidated: boolean;
+}
+
+export interface PropFirmAutotestRunSummary {
+  runIndex: number;
+  seed: number;
+  passed: boolean;
+  outcome: 'PASSED_FUNDED' | 'FAILED_PHASE_1' | 'FAILED_PHASE_2' | 'FAILED_FUNDED' | 'TIMED_OUT';
+  failReason: 'NONE' | 'DAILY_LOSS' | 'MAX_DRAWDOWN' | 'TIMEOUT';
+  daysToEnd: number;
+  tradesCount: number;
+  finalEquityUsd: number;
+  netProfitUsd: number;
+  maxDrawdownPct: number;
+  dailyBreached: boolean;
+  equitySeries: number[];
+}
+
+export interface PropFirmAutotestBatchResult {
+  outerRunsN: number;
+  innerPathsM: number;
+  passedCount: number;
+  rawPassRatePct: number;
+  wilsonLowerPct: number;
+  wilsonUpperPct: number;
+  failDailyLossPct: number;
+  failMaxDrawdownPct: number;
+  failTimeoutPct: number;
+  avgDaysToPass: number;
+  avgTradesToPass: number;
+  avgNetProfitAfterFeeUsd: number;
+  expectedEvUsd: number;
+  dd95Pct: number;
+  dailyBreachRatePct: number;
+  p5TerminalEquityUsd: number;
+  dsrProbability: number;
+  pboProbability: number;
+  validationStatus: PropFirmValidationStatus;
+  validationReasons: string[];
+  gates: PropFirmValidationGates;
+  percentileCurves: {
+    p10: number[];
+    p50: number[];
+    p90: number[];
+  };
+  runs: PropFirmAutotestRunSummary[];
+  computedAt: number;
+}
+
+export interface PropFirmStrategySnapshot {
+  name: string;
+  symbol: string;
+  timeframe: TimeframeId;
+  templateType: StrategyDefinition['templateType'];
+  direction: TradeDirectionMode;
+  winRatePct: number;
+  avgWinR: number;
+  avgLossR: number;
+  riskPerTradePct: number;
+  tradesPerDay: number;
+  slAtrMult: number;
+  tpRMultiple: number;
+  leverage: number;
+  fastPeriod: number;
+  slowPeriod: number;
+  zScoreThreshold: number;
+  cosPhiThreshold: number;
+  friction: PropFirmFrictionConfig;
+  statsSourceLabel: string;
+  oosTradesCount: number;
+}
+
+export interface VerifiedPropFirmSetup {
+  id: string;
+  label: string;
+  createdAt: number;
+  updatedAt: number;
+  preset: PropFirmPreset;
+  strategy: PropFirmStrategySnapshot;
+  validation: {
+    outerRunsN: number;
+    innerPathsM: number;
+    rawPassRatePct: number;
+    wilsonLowerPct: number;
+    wilsonUpperPct: number;
+    expectedEvUsd: number;
+    avgDaysToPass: number;
+    avgTradesToPass: number;
+    dd95Pct: number;
+    dailyBreachRatePct: number;
+    dsrProbability: number;
+    pboProbability: number;
+    validationStatus: PropFirmValidationStatus;
+    gates: PropFirmValidationGates;
+  };
+}
+
+export interface LivePaperPosition {
+  id: string;
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  entryTime: number;
+  entryPrice: number;
+  currentPrice: number;
+  stopLossPrice: number;
+  takeProfitPrice: number;
+  quantity: number;
+  notionalUsd: number;
+  riskPct: number;
+  entryFeeUsd: number;
+  unrealizedPnlUsd: number;
+  worstIntraBarEquityDropUsd: number;
+  reason: string;
+}
+
+export interface LivePaperTradeLog {
+  id: string;
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  phase: 1 | 2 | 3;
+  entryTime: number;
+  exitTime: number;
+  entryPrice: number;
+  exitPrice: number;
+  quantity: number;
+  notionalUsd: number;
+  grossPnlUsd: number;
+  feesAndSlippageUsd: number;
+  netPnlUsd: number;
+  rMultiple: number;
+  exitReason: 'TP' | 'SL' | 'MANUAL' | 'RULE_BREACH' | 'PHASE_COMPLETE';
+  equityAfterUsd: number;
+}
+
+export interface LivePaperEquitySnapshot {
+  timestamp: number;
+  balanceUsd: number;
+  equityUsd: number;
+  dailyFloorUsd: number;
+  drawdownFloorUsd: number;
+}
+
+export type LivePaperChallengeStatus =
+  | 'ACTIVE'
+  | 'PAUSED'
+  | 'PASSED_FUNDED'
+  | 'FAILED_DAILY_LOSS'
+  | 'FAILED_MAX_DRAWDOWN'
+  | 'TIMED_OUT';
+
+export interface LivePaperChallengeSession {
+  id: string;
+  setupId?: string;
+  setupLabel?: string;
+  preset: PropFirmPreset;
+  strategy: PropFirmStrategySnapshot;
+  status: LivePaperChallengeStatus;
+  phase: 1 | 2 | 3;
+  totalDays: number;
+  phaseDay: number;
+  utcDayKey: string;
+  startedAt: number;
+  updatedAt: number;
+  endedAt: number | null;
+  breachReason: string | null;
+  balanceUsd: number;
+  equityUsd: number;
+  unrealizedPnlUsd: number;
+  realizedPnlUsd: number;
+  totalFeesPaidUsd: number;
+  dayStartBalanceUsd: number;
+  dayStartEquityUsd: number;
+  dailyBaselineUsd: number; // Math.max(dayStartBalanceUsd, dayStartEquityUsd)
+  dailyFloorUsd: number;
+  highWaterMarkUsd: number;
+  drawdownFloorUsd: number;
+  phaseTargetUsd: number;
+  bestSingleDayProfitUsd: number;
+  consistencyPct: number;
+  dayTradedFlag: boolean;
+  autoTradeEnabled: boolean;
+  lastOhlcBarTime: number;
+  lastLivePrice: number;
+  lastProvider: DataProviderId | 'KRAKEN';
+  lastTickAt: number;
+  lastSignalNote: string;
+  openPositions: LivePaperPosition[];
+  trades: LivePaperTradeLog[];
+  equityHistory: LivePaperEquitySnapshot[];
+}
+
+export interface LivePaperHistoryItem {
+  id: string;
+  setupLabel?: string;
+  firmName: string;
+  challengeName: string;
+  symbol: string;
+  timeframe: TimeframeId;
+  accountSizeUsd: number;
+  status: LivePaperChallengeStatus;
+  phaseReached: 1 | 2 | 3;
+  totalDays: number;
+  tradesCount: number;
+  finalBalanceUsd: number;
+  netPnlUsd: number;
+  breachReason: string | null;
+  startedAt: number;
+  endedAt: number;
+}
+
+export interface PropFirmPersistentState {
+  setups: VerifiedPropFirmSetup[];
+  liveSessions: LivePaperChallengeSession[];
+  activeLive?: LivePaperChallengeSession | null;
+  history: LivePaperHistoryItem[];
+  maxConcurrentLiveSessions?: number;
+}
+
+
 // ============================================================================
 // 30-MINUTE KEY TAKEAWAY FORECAST & TV STUDIO LIVE CHAT Q&A
 // ============================================================================
@@ -761,6 +1394,31 @@ export interface KeyTakeawayReport {
 
 export type StudioChatSource = 'STUDIO' | 'YOUTUBE';
 export type StudioChatStatus = 'NEW' | 'QUEUED' | 'ANSWERED' | 'SKIPPED';
+export type StudioQaFocusMode = 'AUTO' | 'CHART' | 'AGENTS' | 'NEWS';
+export type StudioQaIntent =
+  | 'PRICE_QUOTE'
+  | 'ENTRY_LEVELS'
+  | 'RISK_MANAGEMENT'
+  | 'AGENT_CONSENSUS'
+  | 'NEWS_MACRO'
+  | 'TREND_FORECAST'
+  | 'GENERAL';
+
+export interface StudioChartQaContext {
+  symbol: string;
+  timeframe: string;
+  price: number;
+  changePct: number;
+  pocPrice?: number;
+  swingHigh?: number;
+  swingLow?: number;
+  premiumLow?: number;
+  premiumHigh?: number;
+  discountLow?: number;
+  discountHigh?: number;
+  sellObLow?: number;
+  sellObHigh?: number;
+}
 
 export interface StudioChatMessage {
   id: string;
@@ -774,6 +1432,10 @@ export interface StudioChatMessage {
   answerText?: string;
   answeredAt?: number;
   answeredBy?: 'gemini' | 'deterministic';
+  focusMode?: StudioQaFocusMode;
+  detectedIntent?: StudioQaIntent;
+  resolvedSymbol?: string;
+  resolvedPrice?: number;
 }
 
 export interface StudioLiveChatState {
@@ -788,66 +1450,101 @@ export interface StudioLiveChatState {
 }
 
 // ============================================================================
-// HYBRID 5-AGENT CONVERGENCE & MULTISENSORY EXECUTION ENGINE
+// DUAL-LOOP MULTI-AGENT SYSTEM: NEWS DEBATE & CCXT vs. PIONEX LEAD-LAG
 // ============================================================================
 
-export type AgentPersonaId =
-  | 'STRATEGIST'
-  | 'SKEPTIC'
-  | 'MEAN_REVERSION'
-  | 'TREND_FOLLOWER'
-  | 'NEWS_TRADER';
+export type CcxtVenueId = 'binance' | 'bybit' | 'okx';
+export type DualLoopMarketType = 'SPOT' | 'PERP';
+export type DualLoopTrigger = 'NEWS' | 'TELEPROMPTER' | 'RVOL_SPIKE' | 'FAST_TRACK' | 'MANUAL';
 
-export type AgentGroupRole = 'RISK_CORSET' | 'ADAPTIVE';
-export type AgentStance = 'LONG' | 'SHORT' | 'NEUTRAL' | 'VETO';
-export type AgentConvergenceTrigger =
-  | 'TELEPROMPTER'
-  | 'RVOL_SPIKE'
-  | 'MACRO_EVENT'
-  | 'MANUAL';
-
-export interface AgentPersonaMeta {
-  id: AgentPersonaId;
-  name: string;
-  shortLabel: string;
-  group: AgentGroupRole;
-  googleVoice: 'Charon' | 'Kore' | 'Zephyr' | 'Fenrir' | 'Puck';
-  voicePitch: number;
-  voiceRate: number;
-  speechStyle: string;
-  description: string;
-}
-
-export interface PureTeleprompterContext {
-  rawScriptText: string;
-  extractedPrompt: string;
+export interface CcxtVenueQuote {
+  venue: CcxtVenueId;
   symbol: string;
   price: number;
+  bid: number;
+  ask: number;
+  spreadBps: number;
   change24hPct: number;
-  rvol: number;
-  fearAndGreedIndex: number;
-  macroHeadline: string;
-  charCount: number;
-  estTokens: number;
+  quoteVolume24hUsd: number;
+  moveWindowPct: number;
+  timestamp: number;
+  ok: boolean;
+  error?: string;
 }
 
-export interface AgentVote {
-  agentId: AgentPersonaId;
-  agentName: string;
-  group: AgentGroupRole;
-  googleVoice: 'Charon' | 'Kore' | 'Zephyr' | 'Fenrir' | 'Puck';
-  voicePitch: number;
-  voiceRate: number;
-  speechStyle: string;
-  stance: AgentStance;
-  confidence: number; // 0..100
-  thesis: string;
-  riskNote: string;
+export interface LeadLagPairSnapshot {
+  id: string;
+  canonicalSymbol: string;
+  baseAsset: string;
+  pionexSymbol: string;
+  marketType: DualLoopMarketType;
+  pionexPrice: number;
+  pionexBid: number;
+  pionexAsk: number;
+  pionexSpreadBps: number;
+  pionexDepthUsd: number;
+  pionexMoveWindowPct: number;
+  pionexTimestamp: number;
+  ccxtConsensusPrice: number;
+  leadVenue: CcxtVenueId;
+  leadVenuePrice: number;
+  leadVenueMoveWindowPct: number;
+  leadVenueTimestamp: number;
+  venues: Record<CcxtVenueId, CcxtVenueQuote | null>;
+  priceRatio: number;
+  spreadBps: number;
+  lagSec: number;
+  estRoundTripCostPct: number;
+  estNetEdgePct: number;
+  directionHint: 'LONG' | 'SHORT' | 'FLAT';
+  anomalyActive: boolean;
+  updatedAt: number;
+}
+
+export interface AgentBullOutput {
+  thesis: string[];
+  catalystStrength: number; // 1..10
+  suggestedDirection: 'LONG' | 'SHORT';
   latencyMs: number;
   generatedBy: 'gemini' | 'deterministic';
 }
 
-export interface AgentTradeSetup {
+export interface AgentBearOutput {
+  counterThesis: string[];
+  riskScore: number; // 1..10
+  vetoRecommendation: boolean;
+  latencyMs: number;
+  generatedBy: 'gemini' | 'deterministic';
+}
+
+export interface DecisionJudgeMetrics {
+  model: 'gemini-decision-2';
+  entryProbability: number;
+  entryConfidence: number;
+  actionChoice: 'execute_long' | 'execute_short' | 'no_trade';
+  actionProbabilities: Record<string, number>;
+  venueChoice: 'pionex' | 'ccxt' | 'none';
+  venueProbabilities: Record<string, number>;
+  setupQualityScore: number;
+  setupQualityMax: number;
+  setupQualityLabel: string;
+  setupQualityConfidence: number;
+  outputTokens: 0;
+  mlContextIncluded: boolean;
+}
+
+export interface AgentJudgeOutput {
+  decision: 'EXECUTE_LONG' | 'EXECUTE_SHORT' | 'NO_TRADE';
+  target_exchange: 'CCXT' | 'PIONEX' | 'NONE';
+  confidence: number; // 0.0..1.0
+  reasoning_summary: string;
+  applied_lesson_id: string | null;
+  latencyMs: number;
+  generatedBy: 'gemini-decision-2' | 'gemini' | 'deterministic';
+  decisionMetrics?: DecisionJudgeMetrics;
+}
+
+export interface DualLoopTradeSetup {
   symbol: string;
   direction: 'LONG' | 'SHORT';
   entryPrice: number;
@@ -861,53 +1558,306 @@ export interface AgentTradeSetup {
   suggestedSizePct: number;
 }
 
-export interface AgentPaperExecutionRecord {
+export interface DualLoopPaperExecutionRecord {
   id: string;
   decisionId: string;
+  sourceLoop: 'LOOP_1_DEBATE' | 'LOOP_2_FAST_TRACK';
   timestamp: number;
   timeFormatted: string;
   symbol: string;
+  targetExchange: 'CCXT' | 'PIONEX';
   side: 'buy' | 'sell';
   direction: 'LONG' | 'SHORT';
   price: number;
   vol: number;
   costUsd: number;
+  feeUsd: number;
+  slippageUsd: number;
+  takerFeePctApplied: number;
+  slippagePctApplied: number;
   stopLoss: number;
   takeProfit: number;
   status: 'EXECUTED' | 'SKIPPED' | 'BLOCKED';
   reason: string;
+  ruleId?: string;
 }
 
-export interface AgentExecutionConfig {
-  autoExecuteEnabled: boolean;
-  minConvergencePct: number; // 55..95
-  maxRiskPctPerTrade: number; // 1..10
-  cooldownSecPerSymbol: number; // 60..3600
-  autoSpeakDebate: boolean;
+export interface AgentLessonRule {
+  id: string;
+  createdAt: number;
+  updatedAt: number;
+  title: string;
+  ruleText: string;
+  category: 'NEWS_LAG' | 'LEAD_LAG' | 'FEE_GUARD';
+  symbolFilter: string | null;
+  armed: boolean;
+  bypassRecommended: boolean;
+  minCcxtMovePct: number;
+  windowSec: number;
+  maxPionexLagPct: number;
+  minNetEdgeAfterFeesPct: number;
+  direction: 'LONG' | 'SHORT' | 'BOTH';
+  preferredVenue: 'PIONEX' | 'CCXT';
+  hitCount: number;
+  lastTriggeredAt: number | null;
+  avgNetEdgePct: number;
+  sourceAuditId?: string;
 }
 
-export interface AgentConvergenceDecision {
+export interface MissedOpportunityAudit {
   id: string;
   timestamp: number;
   timeFormatted: string;
-  trigger: AgentConvergenceTrigger;
-  context: PureTeleprompterContext;
-  votes: AgentVote[];
-  convergencePct: number;
-  consensusDirection: 'LONG' | 'SHORT' | 'WAIT';
-  riskCorsetVetoed: boolean;
-  vetoReason?: string;
-  tradeSetup: AgentTradeSetup | null;
-  spokenSummary: string;
-  totalLatencyMs: number;
-  executionRecord?: AgentPaperExecutionRecord;
+  symbol: string;
+  marketType: DualLoopMarketType;
+  ccxtVenue: CcxtVenueId;
+  ccxtSpikePct: number;
+  ccxtWindowSec: number;
+  ccxtTimestamp: number;
+  pionexFollowPct: number;
+  pionexTimestamp: number;
+  lagSec: number;
+  spreadBps: number;
+  takerFeeRoundTripPct: number;
+  slippageEstPct: number;
+  depthUsd: number;
+  newsContext: string;
+  missReason: string;
+  was_profitable_opportunity: boolean;
+  net_edge_percent: number;
+  root_cause_of_miss: string;
+  new_rule_for_memory: string;
+  bypass_debate_recommended: boolean;
+  ruleId: string | null;
+  generatedBy: 'gemini' | 'deterministic';
+  latencyMs: number;
 }
 
-export interface AgentConvergenceState {
-  latest: AgentConvergenceDecision | null;
-  history: AgentConvergenceDecision[];
-  executions: AgentPaperExecutionRecord[];
-  config: AgentExecutionConfig;
-  personas: AgentPersonaMeta[];
+export interface NewsDebateDecision {
+  id: string;
+  timestamp: number;
+  timeFormatted: string;
+  trigger: DualLoopTrigger;
+  symbol: string;
+  headline: string;
+  newsSource: string;
+  newsAgeSec: number;
+  marketSnapshot: {
+    price: number;
+    volumeDelta5mPct: number;
+    pionexSpreadBps: number;
+    pionexDepthUsd: number;
+    ccxtLeadVenue: CcxtVenueId | 'NONE';
+    ccxtSpreadBps: number;
+    lagSec: number;
+  };
+  bull: AgentBullOutput;
+  bear: AgentBearOutput;
+  judge: AgentJudgeOutput;
+  totalLatencyMs: number;
+  appliedLesson: AgentLessonRule | null;
+  tradeSetup: DualLoopTradeSetup | null;
+  executionRecord?: DualLoopPaperExecutionRecord;
+  spokenSummary: string;
 }
+
+export interface MultiAgentDualLoopConfig {
+  autoDebateOnNews: boolean;
+  autoExecuteJudge: boolean;
+  fastTrackGlobalArmed: boolean;
+  minJudgeConfidence: number; // 0.50 .. 0.95
+  maxRiskPctPerTrade: number; // 1 .. 10
+  cooldownSecPerSymbol: number; // 30 .. 3600
+  leadLagSpikeThresholdPct: number; // 0.15 .. 3.0
+  leadLagWindowSec: number; // 5 .. 60
+  maxPionexFollowPct: number; // 0.05 .. 1.0
+  pionexTakerFeePct: number; // e.g. 0.10
+  ccxtTakerFeePct: number; // e.g. 0.10
+  slippageEstPct: number; // e.g. 0.06
+  autoSpeakDebate: boolean;
+}
+
+export interface LeadLagWatcherStatus {
+  running: boolean;
+  activeVenues: CcxtVenueId[];
+  venueErrors: Partial<Record<CcxtVenueId, string>>;
+  lastPollAt: number | null;
+  pollLatencyMs: number;
+  pollCount: number;
+  spotCount: number;
+  perpCount: number;
+}
+
+export interface MultiAgentDualLoopState {
+  latestDebate: NewsDebateDecision | null;
+  debateHistory: NewsDebateDecision[];
+  leadLagPairs: LeadLagPairSnapshot[];
+  missedOpportunities: MissedOpportunityAudit[];
+  lessons: AgentLessonRule[];
+  executions: DualLoopPaperExecutionRecord[];
+  config: MultiAgentDualLoopConfig;
+  watcherStatus: LeadLagWatcherStatus;
+}
+
+// ============================================================================
+// SPOTWARE cTRADER OPEN API v2.0 & DEDICATED PROP CHALLENGE LIVE METRICS
+// ============================================================================
+
+export type CtraderEnvironment = 'DEMO' | 'LIVE';
+export type CtraderExecutionMode = 'SAFE_DISARMED' | 'LIVE_ARMED';
+export type CtraderConnectionState =
+  | 'DISCONNECTED'
+  | 'AWAITING_OAUTH'
+  | 'CONNECTING'
+  | 'CONNECTED'
+  | 'ERROR';
+
+export interface CtraderAccountSummary {
+  ctidTraderAccountId: string;
+  isLive: boolean;
+  traderLogin: string;
+  brokerName: string;
+  depositAssetId: string;
+  balance: number;
+  leverage: number;
+  accessRights: 'FULL_ACCESS' | 'CLOSE_ONLY' | 'NO_TRADING' | 'NO_LOGIN';
+  isLimitedRisk: boolean;
+  moneyDigits: number;
+}
+
+export interface CtraderOpenPosition {
+  positionId: string;
+  symbolId: string;
+  symbolName: string;
+  side: 'LONG' | 'SHORT';
+  volumeUnits: number;
+  volumeProtocolCents: number;
+  lots: number;
+  entryPrice: number;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  swap: number;
+  commission: number;
+  usedMargin: number;
+  grossUnrealizedPnl: number;
+  netUnrealizedPnl: number;
+  openTimestamp: number;
+  label?: string;
+}
+
+export interface CtraderDealRecord {
+  dealId: string;
+  orderId: string;
+  positionId: string;
+  symbolId: string;
+  symbolName: string;
+  side: 'LONG' | 'SHORT';
+  volumeLots: number;
+  entryPrice: number | null;
+  executionPrice: number;
+  grossProfit: number;
+  swap: number;
+  commission: number;
+  netPnl: number;
+  balanceAfter: number | null;
+  executionTimestamp: number;
+  isClosingDeal: boolean;
+}
+
+export interface CtraderEquityPoint {
+  timestamp: number;
+  balanceUsd: number;
+  equityUsd: number;
+  dailyFloorUsd: number;
+  drawdownFloorUsd: number;
+}
+
+export interface CtraderSafetyAuditLog {
+  id: string;
+  timestamp: number;
+  action: 'SIGNAL_EVAL' | 'ORDER_EXEC' | 'SAFETY_BLOCK' | 'EMERGENCY_FLATTEN' | 'SYNC' | 'ARM_TOGGLE' | 'CLOSE_POS';
+  symbol: string;
+  side?: 'LONG' | 'SHORT';
+  passed: boolean;
+  reason: string;
+  detail: string;
+}
+
+export interface CtraderPropChallengeMetrics {
+  phase: 1 | 2 | 3;
+  utcDayKey: string;
+  initialBalanceUsd: number;
+  balanceUsd: number;
+  equityUsd: number;
+  unrealizedPnlUsd: number;
+  realizedPnlUsd: number;
+  usedMarginUsd: number;
+  freeMarginUsd: number;
+  marginLevelPct: number | null;
+  dayStartBalanceUsd: number;
+  dayStartEquityUsd: number;
+  dailyBaselineUsd: number;
+  dailyFloorUsd: number;
+  remainingDailyBufferUsd: number;
+  dailyLossUsedPct: number;
+  highWaterMarkUsd: number;
+  drawdownFloorUsd: number;
+  dynamicRiskShieldLocked: boolean;
+  remainingMaxDdBufferUsd: number;
+  maxDdUsedPct: number;
+  phaseTargetUsd: number;
+  targetProfitNeededUsd: number;
+  currentProfitUsd: number;
+  targetProgressPct: number;
+  winRatePct: number;
+  profitFactor: number;
+  closedTradesCount: number;
+  totalCommissionsUsd: number;
+  totalSwapsUsd: number;
+  tradingDaysCount: number;
+  status: 'STANDBY' | 'ACTIVE' | 'TARGET_REACHED' | 'DAILY_GUARD_HALTED' | 'BREACHED';
+}
+
+export interface CtraderPropChallengeBinding {
+  preset: PropFirmPreset;
+  strategy: PropFirmStrategySnapshot;
+  strategyId?: string;
+  symbol: string;
+  timeframe: TimeframeId;
+  executionMode: CtraderExecutionMode;
+  riskPerTradePct: number;
+  maxConcurrentPositions: number;
+  safetyDailyStopPct: number; // e.g. 80 = stop opening trades once 80% of daily allowance is used
+  safetyMaxDdStopPct: number; // e.g. 85 = stop opening trades once 85% of total DD is used
+  phase: 1 | 2 | 3;
+  lastEvaluatedBarTime: number;
+  lastSignalNote: string;
+  lastTickAt: number;
+  boundAt: number;
+}
+
+export interface CtraderPropStatusPayload {
+  credentialsConfigured: boolean;
+  oauthAuthorized: boolean;
+  environment: CtraderEnvironment;
+  callbackUrls: {
+    dev: string;
+    shared: string;
+    active: string;
+  };
+  accounts: CtraderAccountSummary[];
+  selectedAccountId: string | null;
+  connectionState: CtraderConnectionState;
+  lastSyncAt: number | null;
+  lastError: string | null;
+  binding: CtraderPropChallengeBinding | null;
+  metrics: CtraderPropChallengeMetrics | null;
+  openPositions: CtraderOpenPosition[];
+  recentDeals: CtraderDealRecord[];
+  equityHistory: CtraderEquityPoint[];
+  auditLogs: CtraderSafetyAuditLog[];
+  priorityIsolatedFromPaper: true;
+}
+
+
 

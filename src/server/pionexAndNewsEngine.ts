@@ -36,6 +36,11 @@ const FETCH_TIMEOUT_MS = 4_500;
 let cachedPionexPayload: PionexUniversePayload | null = null;
 let cachedPionexAt = 0;
 let inflightPionexScan: Promise<PionexUniversePayload> | null = null;
+let pionexBgLoopTimer: NodeJS.Timeout | null = null;
+
+// Rolling 25-minute price ring buffer across ALL Pionex Spot & Perp USDT symbols (~800+ pairs)
+const serverPionexPriceHistory = new Map<string, Array<{ ts: number; price: number }>>();
+const lastKlineSeedAtBySymbol = new Map<string, number>();
 
 let cachedNewsPayload: FinanceNewsPayload | null = null;
 let cachedNewsAt = 0;
@@ -246,35 +251,46 @@ export function canonicalizePionexSymbol(
 export function toPionexApiSymbol(rawSymbol: string): {
   pionexSymbol: string;
   marketType: 'SPOT' | 'PERP';
+  baseAsset: string;
 } | null {
-  const cleaned = (rawSymbol || '').trim().toUpperCase();
+  const cleaned = (rawSymbol || '').trim().toUpperCase().replace(/\s+/g, '');
   if (!cleaned) return null;
 
-  if (cleaned.endsWith('_USDT_PERP')) {
-    return { pionexSymbol: cleaned, marketType: 'PERP' };
-  }
-  if (cleaned.endsWith('_USDT')) {
-    return { pionexSymbol: cleaned, marketType: 'SPOT' };
-  }
-  if (cleaned.endsWith('USDT.P')) {
-    const base = cleaned.slice(0, -6).replace(/[^A-Z0-9]/g, '');
+  const normalized = cleaned.replace(/-/g, '/');
+
+  if (normalized.endsWith('_USDT_PERP')) {
+    const base = normalized.slice(0, -10).replace(/[^A-Z0-9]/g, '');
     if (!base) return null;
-    return { pionexSymbol: `${base}_USDT_PERP`, marketType: 'PERP' };
+    return { pionexSymbol: `${base}_USDT_PERP`, marketType: 'PERP', baseAsset: base };
   }
-  if (cleaned.endsWith('/USDT')) {
-    const base = cleaned.slice(0, -5).replace(/[^A-Z0-9]/g, '');
+  if (normalized.endsWith('_USDT')) {
+    const base = normalized.slice(0, -5).replace(/[^A-Z0-9]/g, '');
     if (!base) return null;
-    return { pionexSymbol: `${base}_USDT`, marketType: 'SPOT' };
+    return { pionexSymbol: `${base}_USDT`, marketType: 'SPOT', baseAsset: base };
   }
-  if (cleaned.endsWith('/USD')) {
-    const base = cleaned.slice(0, -4).replace(/[^A-Z0-9]/g, '');
+  if (normalized.endsWith('USDT.P')) {
+    const base = normalized.slice(0, -6).replace(/[^A-Z0-9]/g, '');
     if (!base) return null;
-    return { pionexSymbol: `${base}_USDT`, marketType: 'SPOT' };
+    return { pionexSymbol: `${base}_USDT_PERP`, marketType: 'PERP', baseAsset: base };
   }
-  if (cleaned.endsWith('USDT')) {
-    const base = cleaned.slice(0, -4).replace(/[^A-Z0-9]/g, '');
+  if (normalized.endsWith('/USDT')) {
+    const base = normalized.slice(0, -5).replace(/[^A-Z0-9]/g, '');
     if (!base) return null;
-    return { pionexSymbol: `${base}_USDT`, marketType: 'SPOT' };
+    return { pionexSymbol: `${base}_USDT`, marketType: 'SPOT', baseAsset: base };
+  }
+  if (normalized.endsWith('/USD')) {
+    const base = normalized.slice(0, -4).replace(/[^A-Z0-9]/g, '');
+    if (!base) return null;
+    return { pionexSymbol: `${base}_USDT`, marketType: 'SPOT', baseAsset: base };
+  }
+  if (normalized.endsWith('USDT') && normalized.length > 4) {
+    const base = normalized.slice(0, -4).replace(/[^A-Z0-9]/g, '');
+    if (!base) return null;
+    return { pionexSymbol: `${base}_USDT`, marketType: 'SPOT', baseAsset: base };
+  }
+  // Support bare ticker like "ACT", "SOL", "PEPE"
+  if (/^[A-Z0-9]{2,14}$/.test(normalized)) {
+    return { pionexSymbol: `${normalized}_USDT`, marketType: 'SPOT', baseAsset: normalized };
   }
   return null;
 }
@@ -358,6 +374,130 @@ function parsePionexTickerRows(
   return validRows;
 }
 
+function recordAndComputePionexShortMoves(
+  rows: PionexMarketTicker[],
+  now = Date.now()
+): void {
+  const activeSymbols = new Set<string>();
+
+  for (const row of rows) {
+    activeSymbols.add(row.symbol);
+    let series = serverPionexPriceHistory.get(row.symbol);
+    if (!series) {
+      series = [];
+      serverPionexPriceHistory.set(row.symbol, series);
+    }
+
+    const last = series[series.length - 1];
+    if (!last || now - last.ts >= 15_000) {
+      series.push({ ts: now, price: row.price });
+    } else {
+      last.price = row.price;
+    }
+
+    while (series.length > 0 && now - series[0].ts > 26 * 60_000) {
+      series.shift();
+    }
+    if (series.length > 105) {
+      series.splice(0, series.length - 105);
+    }
+
+    let best5m: { price: number; diff: number } | null = null;
+    let earliestShort: { price: number; age: number } | null = null;
+    let best15m: { price: number; diff: number } | null = null;
+
+    for (const pt of series) {
+      if (!(pt.price > 0)) continue;
+      const age = now - pt.ts;
+      if (age >= 4 * 60_000 && age <= 7 * 60_000) {
+        const diff = Math.abs(age - 5 * 60_000);
+        if (!best5m || diff < best5m.diff) {
+          best5m = { price: pt.price, diff };
+        }
+      } else if (age >= 90_000 && age < 4 * 60_000) {
+        if (!earliestShort || age > earliestShort.age) {
+          earliestShort = { price: pt.price, age };
+        }
+      }
+      if (age >= 12 * 60_000 && age <= 18 * 60_000) {
+        const diff = Math.abs(age - 15 * 60_000);
+        if (!best15m || diff < best15m.diff) {
+          best15m = { price: pt.price, diff };
+        }
+      }
+    }
+
+    const ref5m = best5m?.price ?? earliestShort?.price;
+    if (ref5m && ref5m > 0) {
+      row.change5mPct = Number((((row.price - ref5m) / ref5m) * 100).toFixed(2));
+    }
+    if (best15m && best15m.price > 0) {
+      row.change15mPct = Number((((row.price - best15m.price) / best15m.price) * 100).toFixed(2));
+    }
+
+    // Boost signalTag & RVOL when a genuine 5-minute impulse fires on a liquid pair
+    const abs5m = Math.abs(row.change5mPct ?? 0);
+    if (abs5m >= 1.5 && row.amount24hUsd >= 150_000) {
+      row.rvolScore = Number(Math.max(row.rvolScore, Math.min(6.0, 2.1 + abs5m * 0.35)).toFixed(2));
+      if (row.signalTag === 'NORMAL') {
+        row.signalTag =
+          row.marketType === 'PERP'
+            ? 'PERP SURGE'
+            : (row.change5mPct ?? 0) >= 0
+            ? 'TOP GAINER'
+            : 'TOP LOSER';
+      }
+    }
+  }
+
+  // Prune delisted symbols if map ever exceeds 1,600 keys
+  if (serverPionexPriceHistory.size > 1600) {
+    for (const key of serverPionexPriceHistory.keys()) {
+      if (!activeSymbols.has(key)) {
+        serverPionexPriceHistory.delete(key);
+      }
+    }
+  }
+}
+
+async function seedMissing5mHistoryFromKlines(rows: PionexMarketTicker[]): Promise<void> {
+  const now = Date.now();
+  const candidates = rows
+    .filter((r) => {
+      if (r.amount24hUsd < 250_000) return false;
+      const hist = serverPionexPriceHistory.get(r.symbol);
+      const has5mSpan = hist && hist.length >= 2 && now - hist[0].ts >= 4 * 60_000;
+      if (has5mSpan) return false;
+      const lastSeeded = lastKlineSeedAtBySymbol.get(r.symbol) || 0;
+      if (now - lastSeeded < 90_000) return false;
+      return Math.abs(r.change24hPct) >= 5.0 || r.rvolScore >= 2.35;
+    })
+    .sort((a, b) => Math.abs(b.change24hPct) + b.rvolScore * 3 - (Math.abs(a.change24hPct) + a.rvolScore * 3))
+    .slice(0, 4);
+
+  if (candidates.length === 0) return;
+
+  await Promise.all(
+    candidates.map(async (row) => {
+      lastKlineSeedAtBySymbol.set(row.symbol, now);
+      try {
+        const res = await fetchPionexKlines(row.symbol, '5m', 8);
+        if (!res || res.candles.length < 3) return;
+        const seededPoints = res.candles
+          .map((c) => ({ ts: c.time, price: c.close }))
+          .filter((p) => p.price > 0 && p.ts > 0);
+        const existing = serverPionexPriceHistory.get(row.symbol) || [];
+        const merged = [...seededPoints, ...existing]
+          .sort((a, b) => a.ts - b.ts)
+          .filter((pt, idx, arr) => idx === 0 || pt.ts - arr[idx - 1].ts >= 15_000);
+        serverPionexPriceHistory.set(row.symbol, merged.slice(-105));
+      } catch {
+        // ignore single kline backfill error
+      }
+    })
+  );
+}
+
 export async function scanPionexUniverse(force = false): Promise<PionexUniversePayload> {
   const now = Date.now();
   if (!force && cachedPionexPayload && now - cachedPionexAt < PIONEX_CACHE_TTL_MS) {
@@ -399,6 +539,10 @@ export async function scanPionexUniverse(force = false): Promise<PionexUniverseP
         return { ...cachedPionexPayload, sourceMode: 'PIONEX_CACHED' };
       }
 
+      // Compute rolling 5m & 15m changes across ALL Pionex USDT Spot & Perp pairs
+      recordAndComputePionexShortMoves(combined, Date.now());
+      void seedMissing5mHistoryFromKlines(combined).catch(() => {});
+
       const payload: PionexUniversePayload = {
         sourceMode: 'PIONEX_PUBLIC_API',
         aiKitInstalled: aiKit.installed,
@@ -433,10 +577,21 @@ export async function scanPionexUniverse(force = false): Promise<PionexUniverseP
 export function getCachedPionexTickerPrice(rawSymbol: string): number | undefined {
   if (!cachedPionexPayload) return undefined;
   const cleaned = rawSymbol.trim().toUpperCase();
+  const mapped = toPionexApiSymbol(cleaned);
   const match = cachedPionexPayload.tickers.find(
-    (t) => t.symbol === cleaned || t.canonicalSymbol === cleaned
+    (t) =>
+      t.symbol === cleaned ||
+      t.canonicalSymbol === cleaned ||
+      (mapped ? t.symbol === mapped.pionexSymbol : false)
   );
-  return match?.price;
+  if (match) return match.price;
+  if (mapped) {
+    const baseMatch = cachedPionexPayload.tickers.find(
+      (t) => t.baseAsset === mapped.baseAsset
+    );
+    return baseMatch?.price;
+  }
+  return undefined;
 }
 
 const PIONEX_KLINE_INTERVAL_MAP: Record<TimeframeId, string> = {
@@ -463,10 +618,26 @@ export async function fetchPionexKlines(
 
   const interval = PIONEX_KLINE_INTERVAL_MAP[timeframe] || '15M';
   const clampedLimit = Math.max(30, Math.min(500, limit));
-  const candidates =
+
+  const defaultOrder =
     mapped.marketType === 'PERP'
       ? [mapped.pionexSymbol, mapped.pionexSymbol.replace('_PERP', '')]
       : [mapped.pionexSymbol, `${mapped.pionexSymbol}_PERP`];
+
+  // Prioritize symbols known to exist in cached Pionex universe so we skip dead endpoints
+  const candidates: string[] = [];
+  if (cachedPionexPayload) {
+    for (const cand of defaultOrder) {
+      if (cachedPionexPayload.tickers.some((t) => t.symbol === cand)) {
+        candidates.push(cand);
+      }
+    }
+  }
+  for (const cand of defaultOrder) {
+    if (!candidates.includes(cand)) {
+      candidates.push(cand);
+    }
+  }
 
   for (const sym of candidates) {
     const url = `https://api.pionex.com/api/v1/market/klines?symbol=${encodeURIComponent(
@@ -478,17 +649,22 @@ export async function fetchPionexKlines(
       if (rawKlines.length < 20) continue;
 
       const parsed: OHLCVCandle[] = rawKlines
-        .map((k: any) => ({
-          time: Number(k.time),
-          open: parseFloat(k.open),
-          high: parseFloat(k.high),
-          low: parseFloat(k.low),
-          close: parseFloat(k.close),
-          volume: Math.max(0, parseFloat(k.volume || '0')),
-        }))
+        .map((k: any) => {
+          const rawT = Number(k.time);
+          const time = rawT > 0 && rawT < 1e12 ? rawT * 1000 : rawT;
+          return {
+            time,
+            open: parseFloat(k.open),
+            high: parseFloat(k.high),
+            low: parseFloat(k.low),
+            close: parseFloat(k.close),
+            volume: Math.max(0, parseFloat(k.volume || '0')),
+          };
+        })
         .filter(
           (c: OHLCVCandle) =>
             Number.isFinite(c.time) &&
+            c.time > 0 &&
             c.open > 0 &&
             c.high > 0 &&
             c.low > 0 &&
@@ -497,7 +673,17 @@ export async function fetchPionexKlines(
         )
         .sort((a: OHLCVCandle, b: OHLCVCandle) => a.time - b.time);
 
-      if (parsed.length >= 20) {
+      // Deduplicate timestamps cleanly in ascending order
+      const deduped: OHLCVCandle[] = [];
+      for (const bar of parsed) {
+        if (deduped.length === 0 || deduped[deduped.length - 1].time !== bar.time) {
+          deduped.push(bar);
+        } else {
+          deduped[deduped.length - 1] = bar;
+        }
+      }
+
+      if (deduped.length >= 20) {
         const isPerp = sym.endsWith('_USDT_PERP');
         const { canonicalSymbol } = canonicalizePionexSymbol(
           sym,
@@ -507,7 +693,7 @@ export async function fetchPionexKlines(
           pionexSymbol: sym,
           canonicalSymbol,
           endpoint: url,
-          candles: parsed.slice(-clampedLimit),
+          candles: deduped.slice(-clampedLimit),
         };
       }
     } catch {
@@ -704,18 +890,37 @@ export function drainNewExternalChronicleEvents(): ChronicleAnomalyEvent[] {
     }
   }
 
-  // 2. Top Pionex USDT Anomalies (emit top unseen anomaly per cycle so Chronicle stays informative)
+  // 2. Top Pionex USDT Anomalies (prioritize fresh 5-minute spikes & emit up to 3 unseen movers per 60s bucket)
   if (cachedPionexPayload?.tickers?.length) {
     const topAnomalies = cachedPionexPayload.tickers
-      .filter((t) => t.signalTag !== 'NORMAL' && t.amount24hUsd >= 500_000)
-      .sort((a, b) => b.rvolScore - a.rvolScore)
-      .slice(0, 6);
+      .filter(
+        (t) =>
+          t.amount24hUsd >= 200_000 &&
+          (Math.abs(t.change5mPct ?? 0) >= 1.4 || t.signalTag !== 'NORMAL')
+      )
+      .sort((a, b) => {
+        const sA = Math.abs(a.change5mPct ?? 0) * 14 + a.rvolScore * 6 + Math.abs(a.change24hPct);
+        const sB = Math.abs(b.change5mPct ?? 0) * 14 + b.rvolScore * 6 + Math.abs(b.change24hPct);
+        return sB - sA;
+      })
+      .slice(0, 12);
 
-    for (const t of topAnomalies.slice(0, 2)) {
-      const bucket = Math.floor(Date.now() / 120_000);
+    let emittedCount = 0;
+    for (const t of topAnomalies) {
+      if (emittedCount >= 3) break;
+      const bucket = Math.floor(Date.now() / 60_000);
       const chrId = `CHR-PNX-${t.symbol}-${t.signalTag}-${bucket}`;
       if (emittedExternalChronicleIds.has(chrId)) continue;
       emittedExternalChronicleIds.add(chrId);
+      emittedCount++;
+
+      const has5m = typeof t.change5mPct === 'number' && Math.abs(t.change5mPct) >= 0.4;
+      const movePct = has5m ? t.change5mPct! : t.change24hPct;
+      const moveLabel = has5m
+        ? `${t.change5mPct! >= 0 ? '+' : ''}${t.change5mPct!.toFixed(2)}% in 5m (24h: ${
+            t.change24hPct >= 0 ? '+' : ''
+          }${t.change24hPct.toFixed(1)}%)`
+        : `${t.change24hPct >= 0 ? '+' : ''}${t.change24hPct.toFixed(2)}% 24h`;
 
       events.push({
         id: chrId,
@@ -724,15 +929,13 @@ export function drainNewExternalChronicleEvents(): ChronicleAnomalyEvent[] {
         symbol: t.canonicalSymbol,
         provider: 'PIONEX',
         eventType: 'PIONEX_SCAN',
-        headline: `Pionex ${t.marketType}: ${t.canonicalSymbol} ${t.signalTag} (${t.change24hPct >= 0 ? '+' : ''}${t.change24hPct.toFixed(2)}%)`,
+        headline: `Pionex ${t.marketType}: ${t.canonicalSymbol} ${t.signalTag} (${moveLabel})`,
         detail: `24h Vol $${Math.round(t.amount24hUsd / 1e6)}M · RVOL ${t.rvolScore.toFixed(2)}x · Range ${t.rangePct.toFixed(1)}%`,
         price: t.price,
         rvol: t.rvolScore,
-        changePct: t.change24hPct,
-        severity:
-          t.change24hPct > 0.5 ? 'BULLISH' : t.change24hPct < -0.5 ? 'BEARISH' : 'NEUTRAL',
+        changePct: movePct,
+        severity: movePct > 0.5 ? 'BULLISH' : movePct < -0.5 ? 'BEARISH' : 'NEUTRAL',
       });
-      break;
     }
   }
 
@@ -746,6 +949,14 @@ export function drainNewExternalChronicleEvents(): ChronicleAnomalyEvent[] {
   }
 
   return events;
+}
+
+export function startPionexBackgroundLoop(intervalMs = 25_000): void {
+  if (pionexBgLoopTimer) return;
+  void scanPionexUniverse(true).catch(() => {});
+  pionexBgLoopTimer = setInterval(() => {
+    void scanPionexUniverse(true).catch(() => {});
+  }, Math.max(15_000, intervalMs));
 }
 
 export function prunePionexAndNewsCaches(aggressive = false): number {
@@ -777,6 +988,7 @@ export function getPionexMemoryStats() {
   return {
     externalChronicleIdsCount: emittedExternalChronicleIds.size,
     pionexTickersCached: cachedPionexPayload?.tickers?.length ?? 0,
+    pionexTrackedHistoryCount: serverPionexPriceHistory.size,
     newsItemsCached: cachedNewsPayload?.items?.length ?? 0,
   };
 }

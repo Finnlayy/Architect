@@ -1,0 +1,6 @@
+{
+  "summary":  "Plan für kompakte Pattern-Labels (Name + %) gekoppelt an den Patterns-Schalter sowie einen separaten An/Aus-Schalter für die Pattern-Hover-Infokarte direkt neben dem Patterns-Button, mit localStorage-Speicherung und Kollisionsschutz.",
+  "updatedAt":  "2026-12-25T15:23:31.922040035Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

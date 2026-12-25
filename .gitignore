@@ -8,3 +8,5 @@ coverage/
 !.env.example
 .hermes/
 .omega_redis_paper_lake.json*
+# Local secrets written by `elevenlabs onboard`
+/.env
