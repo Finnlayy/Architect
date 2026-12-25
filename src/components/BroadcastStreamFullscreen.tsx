@@ -19,14 +19,26 @@ import {
   Sparkles,
   MessageSquare,
   Bot,
+  RefreshCw,
+  AlertTriangle,
+  Mic,
+  Square,
+  FileText,
+  X,
+  ThumbsUp,
+  ThumbsDown,
+  MessageSquarePlus,
+  Send,
+  ShieldCheck,
 } from 'lucide-react';
 import {
-  AgentConvergenceDecision,
-  AgentConvergenceState,
-  AgentVote,
+  MultiAgentDualLoopConfig,
+  MultiAgentDualLoopState,
+  NewsDebateDecision,
   BacktestResult,
   ChronicleAnomalyEvent,
   CmcIntelligencePayload,
+  CommentaryBroadcastItem,
   DataProviderId,
   FinanceNewsPayload,
   KeyTakeawayReport,
@@ -34,17 +46,26 @@ import {
   OHLCVCandle,
   PionexUniversePayload,
   ScreenerScheduleStatus,
+  StudioChartQaContext,
   StudioChatMessage,
   StudioLiveChatState,
+  StudioQaFocusMode,
 } from '../types/terminal';
 import { OrderbookData } from '../types/trading';
+import { buildRemoteCueSentence } from '../utils/spokenMarketNames';
+import {
+  compute1hPremiumAndSellZones,
+  computeVolumeFootprint,
+  detectActiveOrderBlocks,
+  detectLatestSwingPoints,
+} from '../engine/chartMicrostructure';
 import { TerminalWorkspaceChart } from './TerminalWorkspaceChart';
 import { ArcadeAudioControl } from './ArcadeAudioControl';
 import { AnalogStudioRack } from './AnalogStudioRack';
 import { PropFirmArenaPage } from './PropFirmArenaPage';
 import { StudioKeyTakeawayDeck } from './StudioKeyTakeawayDeck';
 import { StudioLiveChatPanel } from './StudioLiveChatPanel';
-import { AgentConvergencePanel } from './AgentConvergencePanel';
+import { MultiAgentDualLoopPanel } from './MultiAgentDualLoopPanel';
 import {
   connectYoutubeChat,
   disconnectYoutubeChat,
@@ -56,6 +77,7 @@ import {
   toggleStudioAutoAnswer,
 } from '../services/terminalClient';
 import {
+  formatCommentarySourceLabel,
   voiceCommentatorService,
   VoiceCommentatorSnapshot,
 } from '../services/voiceCommentatorService';
@@ -70,6 +92,8 @@ interface BroadcastStreamFullscreenProps {
   symbol: string;
   timeframe: string;
   provider: DataProviderId;
+  dataSource?: import('../types/terminal').DataSourceQuality;
+  isSynthetic?: boolean;
   candles: OHLCVCandle[];
   fastEmaPeriod: number;
   slowEmaPeriod: number;
@@ -79,14 +103,21 @@ interface BroadcastStreamFullscreenProps {
   newsData?: FinanceNewsPayload | null;
   pionexData?: PionexUniversePayload | null;
   backtestResult?: BacktestResult | null;
+  activeStrategy?: import('../types/terminal').StrategyDefinition | null;
+  savedStrategies?: import('../types/terminal').StrategyDefinition[];
   voiceSnap: VoiceCommentatorSnapshot;
   listenerSnap: VoiceListenerSnapshot;
   onSelectSymbol: (symbol: string) => void;
   onOpenTeachModal: () => void;
-  agentConvergenceState?: AgentConvergenceState | null;
-  isEvaluatingConvergence?: boolean;
-  convergenceError?: string | null;
-  onEvaluateConvergenceNow?: () => void;
+  dualLoopState?: MultiAgentDualLoopState | null;
+  isRunningDebate?: boolean;
+  isRunningHindsight?: boolean;
+  dualLoopError?: string | null;
+  onRunDebateNow?: (symbol?: string, customHeadline?: string) => void;
+  onRunHindsightNow?: (symbol?: string) => void;
+  onToggleRuleArmed?: (lessonId: string, armed: boolean) => void;
+  onDeleteRule?: (lessonId: string) => void;
+  onUpdateDualLoopConfig?: (patch: Partial<MultiAgentDualLoopConfig>) => void;
 }
 
 type StreamPage = 'STUDIO' | 'PROP_FIRM';
@@ -105,12 +136,211 @@ function formatUsdCompact(val: number): string {
   return `$${val.toFixed(2)}`;
 }
 
+const StreamCoachFeedbackBar: React.FC<{
+  activeOrLast: CommentaryBroadcastItem | null;
+  voiceSnap: VoiceCommentatorSnapshot;
+  fallbackSymbol: string;
+}> = ({ activeOrLast, voiceSnap, fallbackSymbol }) => {
+  const coach = voiceSnap.coachState;
+  const [tipOpen, setTipOpen] = useState(false);
+  const [tipDraft, setTipDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const canRate = Boolean(
+    activeOrLast &&
+      activeOrLast.eventId &&
+      activeOrLast.spokenText &&
+      !activeOrLast.spokenText.startsWith('Formuliere') &&
+      !activeOrLast.spokenText.startsWith('Still —')
+  );
+  const alreadyRated = Boolean(
+    activeOrLast?.eventId && coach.ratedEventIds.includes(activeOrLast.eventId)
+  );
+  const cadenceLabel =
+    coach.cadenceStatus === 'ZU_ZURUECKHALTEND'
+      ? 'GEDROSSELT!'
+      : coach.cadenceStatus === 'AKTIV'
+      ? 'AKTIV'
+      : 'STABIL';
+  const tierLabel =
+    coach.confidenceTier === 'SOUVERAEN' ? 'SOUVERÄN' : coach.confidenceTier;
+
+  const handleRate = async (rating: 'CORRECT' | 'WRONG') => {
+    if (!activeOrLast || !canRate || alreadyRated || busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await voiceCommentatorService.submitDispatchFeedback({
+        eventId: activeOrLast.eventId,
+        symbol: activeOrLast.symbol,
+        spokenText: activeOrLast.spokenText,
+        rating,
+      });
+      setNotice(
+        rating === 'CORRECT'
+          ? '+5 Credits · Selbstbewusstsein steigt'
+          : '-5 Credits · Lernhinweis aktiv'
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Feedback fehlgeschlagen');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTipSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = tipDraft.trim();
+    if (!clean || busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await voiceCommentatorService.submitDispatchFeedback({
+        eventId: activeOrLast?.eventId,
+        symbol: activeOrLast?.symbol || fallbackSymbol,
+        spokenText: activeOrLast?.spokenText,
+        rating: 'TIP',
+        tipText: clean,
+      });
+      setTipDraft('');
+      setTipOpen(false);
+      setNotice('Coaching-Tipp für Sprecher gespeichert');
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Tipp fehlgeschlagen');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="px-2.5 py-2 bg-[#0C1118] border border-[#263042] space-y-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[10px] font-mono tabular-nums text-[#8B95A5]">
+        <span>
+          Credits <strong className="text-[#089981]">{coach.credits}</strong>
+          <span aria-hidden="true"> · </span>
+          Treffer{' '}
+          <strong className="text-[#E6EDF3]">
+            {coach.verifiedCorrectCount}/{coach.invalidatedCount}
+          </strong>
+          <span aria-hidden="true"> · </span>
+          Selbstbewusstsein{' '}
+          <strong
+            className={
+              coach.confidenceScore >= 66
+                ? 'text-[#00E5FF]'
+                : coach.confidenceScore >= 42
+                ? 'text-[#E6EDF3]'
+                : 'text-[#F59E0B]'
+            }
+          >
+            {coach.confidenceScore}/100 ({tierLabel})
+          </strong>
+        </span>
+        <span
+          className={`font-bold ${
+            coach.cadenceStatus === 'ZU_ZURUECKHALTEND'
+              ? 'text-[#EF4444]'
+              : coach.cadenceStatus === 'AKTIV'
+              ? 'text-[#089981]'
+              : 'text-[#8B95A5]'
+          }`}
+          title="Anti-Reward-Hacking Kadenz-Prüfung: verhindert künstliches Verstummen auf echte Impulse"
+        >
+          Kadenz {cadenceLabel} ({coach.recentCadenceDispatches30m}/30m)
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={!canRate || alreadyRated || busy}
+            onClick={() => void handleRate('CORRECT')}
+            title={
+              alreadyRated
+                ? 'Diese Aussage wurde bereits bewertet'
+                : 'Aussage bestätigen (+5 Credits, erhöht Selbstbewusstsein)'
+            }
+            className="px-2 py-0.5 border border-[#089981]/50 bg-[#089981]/10 hover:bg-[#089981]/20 disabled:opacity-40 disabled:cursor-not-allowed text-[#089981] text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <ThumbsUp className="w-3 h-3 shrink-0" />
+            <span>Richtig (+5)</span>
+          </button>
+          <button
+            type="button"
+            disabled={!canRate || alreadyRated || busy}
+            onClick={() => void handleRate('WRONG')}
+            title={
+              alreadyRated
+                ? 'Diese Aussage wurde bereits bewertet'
+                : 'Aussage als ungenau/invalidiert melden (-5 Credits, passt Formulierung an)'
+            }
+            className="px-2 py-0.5 border border-[#EF4444]/40 bg-[#EF4444]/10 hover:bg-[#EF4444]/20 disabled:opacity-40 disabled:cursor-not-allowed text-[#EF4444] text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <ThumbsDown className="w-3 h-3 shrink-0" />
+            <span>Falsch</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setTipOpen((v) => !v)}
+          title="Eigenen Coaching-Tipp für zukünftige Funksprüche hinterlegen"
+          className={`px-2 py-0.5 border text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+            tipOpen
+              ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+              : 'border-[#263042] bg-[#07090E] text-[#8B95A5] hover:text-[#E6EDF3]'
+          }`}
+        >
+          <MessageSquarePlus className="w-3 h-3 shrink-0" />
+          <span>+ Tipp</span>
+        </button>
+      </div>
+
+      {tipOpen && (
+        <form onSubmit={(e) => void handleTipSubmit(e)} className="flex items-center gap-1.5 pt-0.5">
+          <input
+            type="text"
+            value={tipDraft}
+            onChange={(e) => setTipDraft(e.target.value)}
+            placeholder="Coaching-Tipp (z. B. Gegenwind beim Ausbruch benennen)…"
+            maxLength={180}
+            className="flex-1 min-w-0 px-2 py-1 bg-[#07090E] border border-[#263042] focus:border-[#00E5FF] outline-none text-[11px] text-[#E6EDF3] placeholder:text-[#566173]"
+          />
+          <button
+            type="submit"
+            disabled={!tipDraft.trim() || busy}
+            className="px-2.5 py-1 border border-[#00E5FF]/60 bg-[#00E5FF]/15 hover:bg-[#00E5FF]/25 disabled:opacity-40 text-[#00E5FF] text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+          >
+            <Send className="w-3 h-3" />
+            <span>Senden</span>
+          </button>
+        </form>
+      )}
+
+      {(notice || coach.activeCoachingTips[0]) && (
+        <div
+          className={`text-[10px] font-mono truncate ${
+            notice ? 'text-[#00E5FF]' : 'text-[#8B95A5]'
+          }`}
+          title={notice || coach.activeCoachingTips[0]}
+        >
+          {notice ? notice : `Coaching-Tipp: ${coach.activeCoachingTips[0]}`}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps> = ({
   isOpen,
   onExit,
   symbol,
   timeframe,
   provider,
+  dataSource,
+  isSynthetic,
   candles,
   fastEmaPeriod,
   slowEmaPeriod,
@@ -120,14 +350,21 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
   newsData,
   pionexData,
   backtestResult = null,
+  activeStrategy = null,
+  savedStrategies = [],
   voiceSnap,
   listenerSnap,
   onSelectSymbol,
   onOpenTeachModal,
-  agentConvergenceState = null,
-  isEvaluatingConvergence = false,
-  convergenceError = null,
-  onEvaluateConvergenceNow,
+  dualLoopState = null,
+  isRunningDebate = false,
+  isRunningHindsight = false,
+  dualLoopError = null,
+  onRunDebateNow,
+  onRunHindsightNow,
+  onToggleRuleArmed,
+  onDeleteRule,
+  onUpdateDualLoopConfig,
 }) => {
   const [streamPage, setStreamPage] = useState<StreamPage>('STUDIO');
   const [studioLayout, setStudioLayout] = useState<StudioLayoutMode>('FULL');
@@ -140,10 +377,31 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
   const [keyTakeawayReport, setKeyTakeawayReport] = useState<KeyTakeawayReport | null>(null);
   const [isGeneratingTakeaway, setIsGeneratingTakeaway] = useState<boolean>(false);
   const [takeawayError, setTakeawayError] = useState<string | null>(null);
-  const [autoEvery30m, setAutoEvery30m] = useState<boolean>(true);
+  const [autoEvery30m, setAutoEvery30m] = useState<boolean>(false);
   const [nextTakeawayAt, setNextTakeawayAt] = useState<number>(() => Date.now() + TAKEAWAY_INTERVAL_SEC * 1000);
   const [countdownSec, setCountdownSec] = useState<number>(TAKEAWAY_INTERVAL_SEC);
   const takeawayInflightRef = React.useRef<boolean>(false);
+
+  // 3-Minute Balanced Feed Digest Scheduler (Pionex + Screener + News/Chronicle)
+  const [autoDigestEvery3m, setAutoDigestEvery3m] = useState<boolean>(false);
+  const [digestCountdownSec, setDigestCountdownSec] = useState<number>(180);
+  const feedSnapshotRef = React.useRef({
+    screenerStatus,
+    pionexData,
+    newsData,
+    cmcData,
+  });
+  feedSnapshotRef.current = { screenerStatus, pionexData, newsData, cmcData };
+  const digestStateRef = React.useRef({
+    nextDigestAt: voiceSnap.nextDigestAt,
+    isPaused: voiceSnap.isPaused,
+    isVoiceModeActive: voiceSnap.isVoiceModeActive,
+  });
+  digestStateRef.current = {
+    nextDigestAt: voiceSnap.nextDigestAt,
+    isPaused: voiceSnap.isPaused,
+    isVoiceModeActive: voiceSnap.isVoiceModeActive,
+  };
 
   // Live Chat Reader & Q&A Responder State
   const [chatState, setChatState] = useState<StudioLiveChatState>({
@@ -158,6 +416,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
   });
   const [isChatPolling, setIsChatPolling] = useState<boolean>(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [qaFocusMode, setQaFocusMode] = useState<StudioQaFocusMode>('AUTO');
   const [replyingIds, setReplyingIds] = useState<Record<string, boolean>>({});
   const handledChatIdsRef = React.useRef<Set<string>>(new Set());
   const lastSyncedAnnouncementIdRef = React.useRef<string | null>(null);
@@ -179,7 +438,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, onExit]);
 
-  const handleTriggerKeyTakeaway = React.useCallback(async (speakOnAir: boolean) => {
+  const handleTriggerKeyTakeaway = React.useCallback(async (speakOnAir: boolean, isManual = false) => {
     if (takeawayInflightRef.current) return;
     takeawayInflightRef.current = true;
     setIsGeneratingTakeaway(true);
@@ -189,7 +448,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
       setKeyTakeawayReport(res.report);
       setNextTakeawayAt(res.report.nextScheduledAt || Date.now() + TAKEAWAY_INTERVAL_SEC * 1000);
       if (speakOnAir) {
-        voiceCommentatorService.announceKeyTakeawayReport(res.report, true);
+        voiceCommentatorService.announceKeyTakeawayReport(res.report, isManual);
       }
     } catch (err: any) {
       setTakeawayError(err?.message || '30-Min Key Takeaway Fehler.');
@@ -228,20 +487,32 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
     };
   }, [isOpen, handleTriggerKeyTakeaway]);
 
-  // 1-Second countdown tick + automatic 30-min spoken bulletin trigger
+  // 1-Second countdown tick + automatic 30-min spoken bulletin & 3-min balanced digest triggers
   useEffect(() => {
     if (!isOpen || streamPage !== 'STUDIO') return;
     const tick = () => {
       const remaining = Math.max(0, Math.ceil((nextTakeawayAt - Date.now()) / 1000));
       setCountdownSec(remaining);
       if (autoEvery30m && remaining <= 0 && !takeawayInflightRef.current) {
-        void handleTriggerKeyTakeaway(true);
+        void handleTriggerKeyTakeaway(true, false);
+      }
+
+      const dState = digestStateRef.current;
+      const digestRemaining = Math.max(0, Math.ceil((dState.nextDigestAt - Date.now()) / 1000));
+      setDigestCountdownSec(digestRemaining);
+      if (
+        autoDigestEvery3m &&
+        digestRemaining <= 0 &&
+        dState.isVoiceModeActive &&
+        !dState.isPaused
+      ) {
+        voiceCommentatorService.triggerBalancedFeedDigest(feedSnapshotRef.current, false);
       }
     };
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [isOpen, streamPage, nextTakeawayAt, autoEvery30m, handleTriggerKeyTakeaway]);
+  }, [isOpen, streamPage, nextTakeawayAt, autoEvery30m, autoDigestEvery3m, handleTriggerKeyTakeaway]);
 
   const resolveChartableAnnouncementSymbol = React.useCallback(
     (rawSymbol?: string | null, fallbackText?: string | null): string | null => {
@@ -331,12 +602,16 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
     [screenerStatus?.tickers, pionexData?.tickers, cmcData?.rankedAssets]
   );
 
-  // Auto-switch Studio chart whenever the active announcement changes
+  // Auto-switch Studio chart whenever the active announcement changes (skip Viewer Q&A replies to keep open chart steady)
   useEffect(() => {
     if (!isOpen || streamPage !== 'STUDIO' || !autoSyncChartToAnnouncement) return;
     const item = voiceSnap.currentItem;
     if (!item) return;
     if (lastSyncedAnnouncementIdRef.current === item.id) return;
+    if (item.sourceLabel.startsWith('LIVE CHAT')) {
+      lastSyncedAnnouncementIdRef.current = item.id;
+      return;
+    }
 
     const targetSym = resolveChartableAnnouncementSymbol(
       item.symbol,
@@ -355,18 +630,65 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
     resolveChartableAnnouncementSymbol,
   ]);
 
+  const qaChartContext = React.useMemo<StudioChartQaContext | null>(() => {
+    if (!candles || candles.length < 2) return null;
+    const recent = candles.slice(-140);
+    let minP = Infinity;
+    let maxP = -Infinity;
+    for (const c of recent) {
+      if (c.low < minP) minP = c.low;
+      if (c.high > maxP) maxP = c.high;
+    }
+    const latestC = recent[recent.length - 1];
+    const firstC = recent[0];
+    const fp = computeVolumeFootprint(recent, minP, maxP, 30);
+    const swings = detectLatestSwingPoints(recent, 3);
+    const obs = detectActiveOrderBlocks(recent, 4);
+    const zones1h = compute1hPremiumAndSellZones(recent, obs);
+    const latestHigh = swings.filter((s) => s.type === 'HIGH').slice(-1)[0]?.price;
+    const latestLow = swings.filter((s) => s.type === 'LOW').slice(-1)[0]?.price;
+    const primarySell = zones1h?.sellZones[zones1h.sellZones.length - 1];
+    const chgPct = firstC && firstC.open > 0 ? ((latestC.close - firstC.open) / firstC.open) * 100 : 0;
+
+    return {
+      symbol,
+      timeframe,
+      price: latestC.close,
+      changePct: chgPct,
+      pocPrice: fp.pocBin?.midPrice,
+      swingHigh: latestHigh,
+      swingLow: latestLow,
+      premiumLow: zones1h?.premiumLow,
+      premiumHigh: zones1h?.premiumHigh,
+      discountLow: zones1h?.discountLow,
+      discountHigh: zones1h?.discountHigh,
+      sellObLow: primarySell?.low,
+      sellObHigh: primarySell?.high,
+    };
+  }, [candles, symbol, timeframe]);
+
+  const qaFocusModeRef = React.useRef<StudioQaFocusMode>(qaFocusMode);
+  qaFocusModeRef.current = qaFocusMode;
+  const qaChartContextRef = React.useRef<StudioChartQaContext | null>(qaChartContext);
+  qaChartContextRef.current = qaChartContext;
+
   const handleReplyAndSpeak = React.useCallback(
     async (msg: StudioChatMessage) => {
       handledChatIdsRef.current.add(msg.id);
       setReplyingIds((prev) => ({ ...prev, [msg.id]: true }));
       setChatError(null);
       try {
-        const res = await replyStudioChatQuestion(msg.id, symbolRef.current);
+        const res = await replyStudioChatQuestion(msg.id, symbolRef.current, {
+          focusMode: qaFocusModeRef.current,
+          chartContext: qaChartContextRef.current,
+        });
         setChatState(res.state);
-        const qaSym = resolveChartableAnnouncementSymbol(
-          null,
-          `${res.message.answerText || ''} ${res.message.text || ''}`
-        );
+        const qaSym =
+          res.message.resolvedSymbol ||
+          resolveChartableAnnouncementSymbol(
+            null,
+            `${res.message.answerText || ''} ${res.message.text || ''}`
+          );
         voiceCommentatorService.announceLiveChatQa(res.message, true, qaSym || undefined);
       } catch (err: any) {
         setChatError(err?.message || 'Chat-Antwort fehlgeschlagen.');
@@ -455,8 +777,19 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
   };
 
   const handleSpeakSingleSetup = (rec: KeyTakeawayTradeRecommendation) => {
-    const line = `Trade-Empfehlung Nummer ${rec.rank} für ${rec.symbol}: ${rec.direction}, Entry bei ${rec.entryPrice}, Stop-Loss ${rec.stopLoss}, Ziel ${rec.takeProfit}, Chance-Risiko ${rec.riskRewardRatio}. ${rec.catalyst}`;
-    voiceCommentatorService.speakDirectSentence(line, `SETUP #${rec.rank} · ${rec.symbol}`, rec.symbol);
+    const mover = keyTakeawayReport?.topMoversSummary?.find(
+      (m) => m.symbol.toUpperCase() === rec.symbol.toUpperCase()
+    );
+    const line = buildRemoteCueSentence({
+      symbol: rec.symbol,
+      direction: rec.direction === 'SHORT' ? 'DOWN' : 'UP',
+      venueHint: rec.catalyst,
+      strength: rec.confidence === 'HIGH' ? 'STRONG' : 'MODERATE',
+      variantIndex: rec.rank - 1,
+      changePct: mover?.changePct,
+      windowLabel: 'auf 24-Stunden-Sicht',
+    });
+    voiceCommentatorService.speakDirectSentence(line, `ANSAGE #${rec.rank} · ${rec.symbol}`, rec.symbol);
   };
 
   if (!isOpen) return null;
@@ -471,6 +804,17 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
   const publicChronicle = (screenerStatus?.chronicle || []).filter(
     (ev) => !/paper|backtest|order_fill/i.test(`${ev.eventType} ${ev.headline}`)
   );
+  const coveredIdSet = new Set(voiceSnap.coveredEventIds || []);
+  const isChronicleCovered = (id: string): boolean =>
+    coveredIdSet.has(id) || (id.startsWith('CHR-') && coveredIdSet.has(id.slice(4)));
+  const uncoveredChronicleCount = publicChronicle.filter(
+    (ev) => !isChronicleCovered(ev.id)
+  ).length;
+  const activeCoveredSources = activeOrLast
+    ? activeOrLast.coveredSources && activeOrLast.coveredSources.length > 0
+      ? activeOrLast.coveredSources
+      : [activeOrLast.sourceLabel]
+    : [];
 
   const handleToggleMic = () => {
     if (listenerSnap.isListening) {
@@ -540,9 +884,9 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
           >
             <Bot className="w-3 h-3" />
             <span>
-              AGENTEN-KONVERGENZ
-              {agentConvergenceState?.latest
-                ? ` (${agentConvergenceState.latest.convergencePct}%)`
+              DEBATTE &amp; LEAD-LAG
+              {dualLoopState?.latestDebate
+                ? ` (${dualLoopState.latestDebate.judge.decision === 'NO_TRADE' ? 'NO TRADE' : dualLoopState.latestDebate.judge.decision.replace('EXECUTE_', '')})`
                 : ''}
             </span>
           </button>
@@ -610,7 +954,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
           countdownSec={countdownSec}
           errorMsg={takeawayError}
           onToggleAuto={() => setAutoEvery30m((v) => !v)}
-          onTriggerNow={() => void handleTriggerKeyTakeaway(true)}
+          onTriggerNow={() => void handleTriggerKeyTakeaway(true, true)}
           onSpeakCurrent={() => {
             if (keyTakeawayReport) {
               voiceCommentatorService.announceKeyTakeawayReport(keyTakeawayReport, true);
@@ -620,33 +964,55 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
           onSpeakSingleSetup={handleSpeakSingleSetup}
         />
       ) : deckTab === 'AGENTS' ? (
-        <AgentConvergencePanel
+        <MultiAgentDualLoopPanel
           mode="STUDIO"
           state={
-            agentConvergenceState || {
-              latest: null,
-              history: [],
+            dualLoopState || {
+              latestDebate: null,
+              debateHistory: [],
+              leadLagPairs: [],
+              missedOpportunities: [],
+              lessons: [],
               executions: [],
               config: {
-                autoExecuteEnabled: true,
-                minConvergencePct: 70,
+                autoDebateOnNews: false,
+                autoExecuteJudge: false,
+                fastTrackGlobalArmed: false,
+                minJudgeConfidence: 0.7,
                 maxRiskPctPerTrade: 2,
-                cooldownSecPerSymbol: 300,
-                autoSpeakDebate: true,
+                cooldownSecPerSymbol: 180,
+                leadLagSpikeThresholdPct: 0.35,
+                leadLagWindowSec: 20,
+                maxPionexFollowPct: 0.15,
+                pionexTakerFeePct: 0.1,
+                ccxtTakerFeePct: 0.1,
+                slippageEstPct: 0.06,
+                autoSpeakDebate: false,
               },
-              personas: [],
+              watcherStatus: {
+                running: false,
+                activeVenues: [],
+                venueErrors: {},
+                lastPollAt: null,
+                pollLatencyMs: 0,
+                pollCount: 0,
+                spotCount: 0,
+                perpCount: 0,
+              },
             }
           }
           activeSymbol={symbol}
-          isEvaluating={isEvaluatingConvergence}
-          errorMsg={convergenceError}
-          onEvaluateNow={() => onEvaluateConvergenceNow?.()}
+          isRunningDebate={isRunningDebate}
+          isRunningHindsight={isRunningHindsight}
+          errorMsg={dualLoopError}
+          onRunDebateNow={(sym, headline) => onRunDebateNow?.(sym, headline)}
+          onRunHindsightNow={(sym) => onRunHindsightNow?.(sym)}
+          onToggleRuleArmed={(id, armed) => onToggleRuleArmed?.(id, armed)}
+          onDeleteRule={(id) => onDeleteRule?.(id)}
+          onUpdateConfig={(patch) => onUpdateDualLoopConfig?.(patch)}
           onSelectSymbol={onSelectSymbol}
-          onSpeakDebate={(decision: AgentConvergenceDecision) =>
-            voiceCommentatorService.announceAgentConvergenceDebate(decision, true)
-          }
-          onSpeakVote={(vote: AgentVote, sym: string) =>
-            voiceCommentatorService.speakAgentPersonaVote(vote, sym)
+          onSpeakDebate={(decision: NewsDebateDecision) =>
+            voiceCommentatorService.announceDualLoopDebate(decision, true)
           }
         />
       ) : (
@@ -965,20 +1331,33 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
 
         {activeOrLast ? (
           <div className="p-3 bg-[#0C1118] border border-[#263042] space-y-2">
-            <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[#8B95A5]">
-              <span>
+            <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-[#8B95A5]">
+              <span className="truncate">
                 {activeOrLast.timeFormatted} ·{' '}
                 <strong className="text-[#F59E0B]">{activeOrLast.symbol}</strong> ·{' '}
-                {activeOrLast.eventType}
+                {activeOrLast.mode === 'BALANCED_DIGEST'
+                  ? '3M DIGEST'
+                  : activeOrLast.mode === 'MULTI_FEED_BUNDLE'
+                  ? 'FEED-BÜNDEL'
+                  : activeOrLast.eventType}
               </span>
-              <span>
+              <span className="shrink-0">
                 {activeOrLast.generatedBy === 'gemini'
-                  ? 'Gemini'
+                  ? 'Funkspruch-Agent'
+                  : activeOrLast.generatedBy === 'external_log'
+                  ? 'Input-Log'
+                  : activeOrLast.generatedBy === 'memory_fallback'
+                  ? 'Gedächtnis-Klartext'
                   : activeOrLast.generatedBy === 'custom_clip'
                   ? 'Clip'
                   : 'Anchor'}
               </span>
             </div>
+            {activeCoveredSources.length > 0 && (
+              <div className="text-[10px] font-mono text-[#00E5FF] truncate">
+                Quellen: {activeCoveredSources.join(' · ')}
+              </div>
+            )}
             <p
               className={`leading-relaxed text-[#E6EDF3] font-medium ${
                 expandedTeleprompter ? 'text-[17px]' : 'text-[14px]'
@@ -994,17 +1373,24 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
           </div>
         ) : (
           <div className="p-3 bg-[#0C1118] border border-[#263042] text-xs text-[#8B95A5]">
-            Der Live-Kommentator überträgt automatisch neue Chronicle-Ereignisse, Yahoo/MSN-Schlagzeilen, Pionex-Märkte und DEX-On-Chain-Fakten.
+            Der Live-Kommentator bündelt neue Chronicle-Meldungen, Pionex Spot/Perp Signale, Kraken Screener und Yahoo/MSN-News automatisch mit expliziter Quellenangabe.
           </div>
         )}
 
+        {/* Sprecher-Coach, Credits & Feedback Bar */}
+        <StreamCoachFeedbackBar
+          activeOrLast={activeOrLast}
+          voiceSnap={voiceSnap}
+          fallbackSymbol={symbol}
+        />
+
         {/* Stream Transport Buttons */}
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => voiceCommentatorService.togglePause()}
-              className={`px-2.5 py-1 border text-[10px] font-mono font-bold flex items-center gap-1 ${
+              className={`px-2.5 py-1 border text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
                 voiceSnap.isPaused
                   ? 'border-[#F59E0B] text-[#F59E0B] bg-[#F59E0B]/15'
                   : 'border-[#263042] bg-[#0C1118] text-[#E6EDF3] hover:border-[#F59E0B]'
@@ -1016,7 +1402,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
             <button
               type="button"
               onClick={() => voiceCommentatorService.skipCurrent()}
-              className="px-2 py-1 border border-[#263042] bg-[#0C1118] text-[#8B95A5] hover:text-[#E6EDF3] text-[10px] font-mono flex items-center gap-1"
+              className="px-2 py-1 border border-[#263042] bg-[#0C1118] text-[#8B95A5] hover:text-[#E6EDF3] text-[10px] font-mono flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <SkipForward className="w-3 h-3" />
               <span>SKIP</span>
@@ -1024,25 +1410,246 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
             <button
               type="button"
               onClick={() => voiceCommentatorService.replayLast()}
-              className="px-2 py-1 border border-[#263042] bg-[#0C1118] text-[#8B95A5] hover:text-[#E6EDF3] text-[10px] font-mono flex items-center gap-1"
+              className="px-2 py-1 border border-[#263042] bg-[#0C1118] text-[#8B95A5] hover:text-[#E6EDF3] text-[10px] font-mono flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <RotateCcw className="w-3 h-3" />
               <span>REPLAY</span>
             </button>
           </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                voiceCommentatorService.triggerBalancedFeedDigest(
+                  { screenerStatus, pionexData, newsData, cmcData },
+                  true
+                )
+              }
+              title="Ausgewogenen 3-Säulen-Digest (Pionex · Screener · News) sofort sprechen"
+              className="px-2.5 py-1 border border-[#00E5FF]/60 bg-[#00E5FF]/15 text-[#00E5FF] text-[10px] font-mono font-bold tabular-nums flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <Radar className="w-3 h-3" />
+              <span>
+                DIGEST ({String(Math.floor(digestCountdownSec / 60)).padStart(2, '0')}:
+                {String(digestCountdownSec % 60).padStart(2, '0')})
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAutoDigestEvery3m((v) => !v)}
+              title="Automatischen 3-Minuten Feed-Digest umschalten"
+              className={`px-2 py-1 border text-[10px] font-mono font-bold whitespace-nowrap shrink-0 ${
+                autoDigestEvery3m
+                  ? 'border-[#089981]/60 bg-[#089981]/15 text-[#089981]'
+                  : 'border-[#263042] bg-[#0C1118] text-[#8B95A5]'
+              }`}
+            >
+              3M AUTO: {autoDigestEvery3m ? 'AN' : 'AUS'}
+            </button>
+            <button
+              type="button"
+              onClick={() => voiceCommentatorService.announceCmcMarketPulse(cmcData, symbol)}
+              className="px-2.5 py-1 border border-[#F59E0B]/60 bg-[#F59E0B]/15 text-[#F59E0B] text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <Globe className="w-3 h-3" />
+              <span>MARKT BRIEFING</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 4 Context-Aware Agent Controls */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#1E2634]">
           <button
             type="button"
-            onClick={() => voiceCommentatorService.announceCmcMarketPulse(cmcData, symbol)}
-            className="px-2.5 py-1 border border-[#F59E0B]/60 bg-[#F59E0B]/15 text-[#F59E0B] text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap"
+            onClick={() =>
+              voiceCommentatorService.rebuildDispatchFromMemory({
+                screenerStatus,
+                pionexData,
+                newsData,
+                cmcData,
+              })
+            }
+            title="Aussage sofort aus Gedächtnis und Live-Marktdaten neu bauen"
+            className="px-2.5 py-1 border border-[#00E5FF]/60 bg-[#00E5FF]/15 hover:bg-[#00E5FF]/25 text-[#00E5FF] text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
           >
-            <Globe className="w-3 h-3" />
-            <span>MARKT BRIEFING</span>
+            <RefreshCw className="w-3 h-3" />
+            <span>Aus Gedächtnis neu</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => voiceCommentatorService.toggleCriticalOnlyMode()}
+            title="Nur kritische Warnungen, Brüche und Klartext sprechen"
+            className={`px-2.5 py-1 border text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+              voiceSnap.prefs.criticalOnlyMode
+                ? 'border-[#F59E0B] bg-[#F59E0B]/20 text-[#F59E0B]'
+                : 'border-[#263042] bg-[#0C1118] text-[#E6EDF3] hover:border-[#F59E0B]/60'
+            }`}
+          >
+            <AlertTriangle className="w-3 h-3" />
+            <span>Nur Warnungen</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={listenerSnap.isTranscribingPrompt}
+            onClick={() => void voiceCommandListener.toggleVoicePromptCapture()}
+            title="Mikrofon für freien Sprach-Prompt oder Fokus-Regel aktivieren"
+            className={`px-2.5 py-1 border text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+              listenerSnap.isPromptCaptureActive
+                ? 'border-[#EF4444] bg-[#EF4444]/20 text-[#EF4444]'
+                : listenerSnap.isTranscribingPrompt
+                ? 'border-[#F59E0B] bg-[#F59E0B]/20 text-[#F59E0B]'
+                : 'border-[#089981]/60 bg-[#089981]/15 hover:bg-[#089981]/25 text-[#089981]'
+            }`}
+          >
+            {listenerSnap.isPromptCaptureActive ? (
+              <Square className="w-3 h-3" />
+            ) : (
+              <Mic className="w-3 h-3" />
+            )}
+            <span>
+              {listenerSnap.isTranscribingPrompt
+                ? 'Transkribiere…'
+                : listenerSnap.isPromptCaptureActive
+                ? 'Zuhören… (Stopp)'
+                : 'Sprach-Prompt'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => voiceCommentatorService.toggleExternalLogMode()}
+            title="Modus Externer Input-Log: liest Nachrichten von POST /api/commentary/external-log direkt vor"
+            className={`px-2.5 py-1 border text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+              voiceSnap.prefs.externalLogMode
+                ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
+                : 'border-[#263042] bg-[#0C1118] text-[#E6EDF3] hover:border-[#00E5FF]/60'
+            }`}
+          >
+            <FileText className="w-3 h-3" />
+            <span>Externer Input Log</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => voiceCommentatorService.toggleThreeBarConfirm()}
+            title="3-Bar-Bestätigung (30–60s/Bar): Ansagen werden erst nach 3 validen Bars ans Publikum gegeben"
+            className={`px-2.5 py-1 border text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+              voiceSnap.prefs.threeBarConfirmEnabled
+                ? 'border-[#089981]/60 bg-[#089981]/15 text-[#089981]'
+                : 'border-[#263042] bg-[#0C1118] text-[#8B95A5] hover:border-[#089981]/50'
+            }`}
+          >
+            <ShieldCheck className="w-3 h-3" />
+            <span>3-Bar-Check: {voiceSnap.prefs.threeBarConfirmEnabled ? 'AN' : 'AUS'}</span>
+            {voiceSnap.pendingConfirmations.length > 0 && (
+              <span className="text-[#F59E0B] tabular-nums">
+                ({voiceSnap.pendingConfirmations.length})
+              </span>
+            )}
           </button>
         </div>
 
+        {(voiceSnap.pendingConfirmations.length > 0 || voiceSnap.confirmationHistory.length > 0) && (
+          <div className="px-2.5 py-1.5 bg-[#07090E] border border-[#1E2634] space-y-1 text-[10px] font-mono tabular-nums">
+            {voiceSnap.pendingConfirmations.slice(0, 3).map((item) => {
+              const remSec = Math.max(0, Math.ceil((item.nextCheckDueAt - Date.now()) / 1000));
+              return (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 text-[#E6EDF3]"
+                  title={item.headline}
+                >
+                  <span className="truncate">
+                    <span className="text-[#8B95A5]">Vormerkung:</span>{' '}
+                    <span
+                      className={
+                        item.direction === 'UP'
+                          ? 'text-[#089981] font-bold'
+                          : 'text-[#F23645] font-bold'
+                      }
+                    >
+                      {item.symbol} {item.direction === 'UP' ? '↑' : '↓'}
+                    </span>{' '}
+                    <span className="text-[#F59E0B] font-bold">
+                      {item.validBars}/{item.requiredBars} Bars valide
+                    </span>
+                  </span>
+                  <span className="text-[#8B95A5] shrink-0">
+                    {item.moveFromAnchorPct >= 0 ? '+' : ''}
+                    {item.moveFromAnchorPct.toFixed(2)}% · nächster Check in {remSec}s
+                  </span>
+                </div>
+              );
+            })}
+            {voiceSnap.pendingConfirmations.length === 0 && voiceSnap.confirmationHistory[0] && (
+              <div className="flex items-center justify-between gap-2 text-[#8B95A5]">
+                <span className="truncate">
+                  Letzter 3-Bar-Check:{' '}
+                  <span
+                    className={
+                      voiceSnap.confirmationHistory[0].status === 'CONFIRMED'
+                        ? 'text-[#089981] font-bold'
+                        : 'text-[#F23645] font-bold'
+                    }
+                  >
+                    {voiceSnap.confirmationHistory[0].symbol}{' '}
+                    {voiceSnap.confirmationHistory[0].status === 'CONFIRMED'
+                      ? 'FREIGEGEBEN'
+                      : voiceSnap.confirmationHistory[0].modelDecision === 'BLOCKED_MODEL'
+                      ? 'XGB BLOCKIERT'
+                      : 'STILL VERWORFEN'}
+                  </span>
+                  {voiceSnap.confirmationHistory[0].reason
+                    ? ` · ${voiceSnap.confirmationHistory[0].reason}`
+                    : ''}
+                </span>
+                {typeof voiceSnap.confirmationHistory[0].modelScore === 'number' && (
+                  <span className="text-[#00E5FF] shrink-0">
+                    {voiceSnap.confirmationHistory[0].isShadowMode ? 'Shadow ' : ''}
+                    p={voiceSnap.confirmationHistory[0].modelScore.toFixed(2)}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {voiceSnap.agentMemory?.activeUserDirective && (
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1 bg-[#089981]/10 border border-[#089981]/40 text-[10px] font-mono text-[#E6EDF3]">
+            <span className="truncate">
+              Aktive Direktive:{' '}
+              <span className="text-[#089981] font-bold">
+                {voiceSnap.agentMemory.activeUserDirective}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void voiceCommentatorService.clearUserVoiceDirective()}
+              title="Sprach-Direktive löschen"
+              className="text-[#8B95A5] hover:text-[#EF4444] shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {voiceSnap.prefs.externalLogMode && (
+          <div className="px-2.5 py-1 bg-[#0C1118] border border-[#00E5FF]/40 text-[10px] font-mono text-[#00E5FF] truncate">
+            Modus Externer Input Log aktiv · POST /api/commentary/external-log
+          </div>
+        )}
+
         {listenerSnap.lastMatchedLabel && (
           <div className="text-[10px] font-mono text-[#F59E0B]">
-            Befehl erkannt: {listenerSnap.lastMatchedLabel}
+            {listenerSnap.lastMatchedLabel}
+          </div>
+        )}
+
+        {(listenerSnap.error || voiceSnap.lastError) && (
+          <div className="text-[10px] font-mono text-[#EF4444] truncate">
+            {listenerSnap.error || voiceSnap.lastError}
           </div>
         )}
       </div>
@@ -1077,13 +1684,29 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
               </span>
             </button>
           </div>
-          <span className="text-[10px] font-mono text-[#8B95A5]">
-            {rightDeskTab === 'LIVE_CHAT'
-              ? chatState.youtubeConnected
-                ? 'YT LIVE AKTIV'
-                : 'STUDIO CHAT'
-              : 'LIVE FEED'}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {rightDeskTab === 'CHRONICLE' && publicChronicle.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  voiceCommentatorService.summarizeUnseenChronicleFeed(publicChronicle, cmcData)
+                }
+                title="Alle noch nicht kommentierten Chronicle-Meldungen mit Quellenangabe bündeln & einsprechen"
+                className="px-2 py-0.5 border border-[#00E5FF]/60 bg-[#00E5FF]/15 text-[#00E5FF] text-[9px] font-mono font-bold tabular-nums whitespace-nowrap shrink-0 hover:bg-[#00E5FF]/25"
+              >
+                {uncoveredChronicleCount > 0
+                  ? `ALLE NEUEN BÜNDELN (${uncoveredChronicleCount})`
+                  : 'FEED BÜNDELN'}
+              </button>
+            )}
+            <span className="text-[10px] font-mono text-[#8B95A5] whitespace-nowrap">
+              {rightDeskTab === 'LIVE_CHAT'
+                ? chatState.youtubeConnected
+                  ? 'YT LIVE AKTIV'
+                  : 'STUDIO CHAT'
+                : 'LIVE FEED'}
+            </span>
+          </div>
         </div>
 
         {rightDeskTab === 'LIVE_CHAT' ? (
@@ -1092,6 +1715,8 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
             isPolling={isChatPolling}
             replyingIds={replyingIds}
             errorMsg={chatError}
+            focusMode={qaFocusMode}
+            onChangeFocusMode={setQaFocusMode}
             onConnectYoutube={handleConnectYoutube}
             onDisconnectYoutube={handleDisconnectYoutube}
             onPollNow={() => syncLiveChat(true)}
@@ -1099,55 +1724,71 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
             onToggleAutoAnswer={handleToggleAutoAnswer}
             onReplyAndSpeak={handleReplyAndSpeak}
             onReplayQa={(msg) => {
-              const qaSym = resolveChartableAnnouncementSymbol(
-                null,
-                `${msg.answerText || ''} ${msg.text || ''}`
-              );
+              const qaSym =
+                msg.resolvedSymbol ||
+                resolveChartableAnnouncementSymbol(
+                  null,
+                  `${msg.answerText || ''} ${msg.text || ''}`
+                );
               voiceCommentatorService.announceLiveChatQa(msg, true, qaSym || undefined);
             }}
           />
         ) : (
           <div className="flex-1 overflow-y-auto divide-y divide-[#1E2634] font-mono tabular-nums text-[11px]">
-            {publicChronicle.map((ev: ChronicleAnomalyEvent) => (
-              <div
-                key={ev.id}
-                onClick={() => onSelectSymbol(ev.symbol)}
-                className="px-3 py-2 hover:bg-[#131924] cursor-pointer transition-colors"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[#8B95A5]">{ev.timeFormatted}</span>
-                    <span className="font-bold text-[#F59E0B]">{ev.symbol}</span>
-                    <span className="text-[#566173] text-[10px] truncate">{ev.provider}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      voiceCommentatorService.enqueueChronicleEvent(ev, cmcData, true);
-                    }}
-                    title="Event sofort live kommentieren"
-                    className="p-1 border border-[#263042] hover:border-[#F59E0B] text-[#8B95A5] hover:text-[#F59E0B] shrink-0"
-                  >
-                    <Volume2 className="w-3 h-3" />
-                  </button>
-                </div>
+            {publicChronicle.map((ev: ChronicleAnomalyEvent) => {
+              const covered = isChronicleCovered(ev.id);
+              const cleanSource = formatCommentarySourceLabel(ev.provider, ev.eventType);
+              return (
                 <div
-                  className={`mt-1 leading-snug ${
-                    ev.severity === 'BULLISH'
-                      ? 'text-[#089981]'
-                      : ev.severity === 'BEARISH'
-                      ? 'text-[#F23645]'
-                      : ev.severity === 'WARNING'
-                      ? 'text-[#F59E0B]'
-                      : 'text-[#E6EDF3]'
-                  }`}
+                  key={ev.id}
+                  onClick={() => onSelectSymbol(ev.symbol)}
+                  className="px-3 py-2 hover:bg-[#131924] cursor-pointer transition-colors"
                 >
-                  {ev.headline}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[#8B95A5]">{ev.timeFormatted}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-bold text-[#F59E0B]">{ev.symbol}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#C7D2E0] text-[10px] truncate">{cleanSource}</span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className={`text-[9px] font-bold ${
+                          covered ? 'text-[#089981]' : 'text-[#00E5FF]'
+                        }`}
+                      >
+                        {covered ? 'GESENDET' : 'NEU'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        voiceCommentatorService.enqueueChronicleEvent(ev, cmcData, true);
+                      }}
+                      title="Event sofort live kommentieren"
+                      className="p-1 border border-[#263042] hover:border-[#F59E0B] text-[#8B95A5] hover:text-[#F59E0B] shrink-0"
+                    >
+                      <Volume2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <div
+                    className={`mt-1 leading-snug ${
+                      ev.severity === 'BULLISH'
+                        ? 'text-[#089981]'
+                        : ev.severity === 'BEARISH'
+                        ? 'text-[#F23645]'
+                        : ev.severity === 'WARNING'
+                        ? 'text-[#F59E0B]'
+                        : 'text-[#E6EDF3]'
+                    }`}
+                  >
+                    {ev.headline}
+                  </div>
+                  <div className="text-[10px] text-[#8B95A5] mt-0.5">{ev.detail}</div>
                 </div>
-                <div className="text-[10px] text-[#8B95A5] mt-0.5">{ev.detail}</div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -1241,6 +1882,25 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
           {/* Live Symbol & Macro Readout */}
           <div className="hidden xl:flex items-center gap-2.5 text-xs font-mono tabular-nums text-[#8B95A5] truncate">
             <span className="text-[#F59E0B] font-bold">{symbol}</span>
+            {(() => {
+              const effSrc =
+                isSynthetic || dataSource === 'SYNTHETIC'
+                  ? 'SYNTHETIC'
+                  : dataSource || 'LIVE';
+              return (
+                <span
+                  className={`px-1.5 py-0.5 border text-[9px] font-bold uppercase ${
+                    effSrc === 'LIVE'
+                      ? 'border-[#089981]/60 bg-[#089981]/15 text-[#089981]'
+                      : effSrc === 'FALLBACK'
+                      ? 'border-[#F59E0B]/60 bg-[#F59E0B]/15 text-[#F59E0B]'
+                      : 'border-[#F23645] bg-[#F23645]/20 text-[#F23645]'
+                  }`}
+                >
+                  {effSrc}
+                </span>
+              );
+            })()}
             <span className="text-[#E6EDF3]">
               {latestPrice > 0
                 ? `$${latestPrice >= 100 ? latestPrice.toFixed(2) : latestPrice.toFixed(4)}`
@@ -1347,6 +2007,8 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
                   symbol={symbol}
                   timeframe={timeframe}
                   provider={provider}
+                  dataSource={dataSource}
+                  isSynthetic={isSynthetic}
                   candles={candles}
                   trades={[]}
                   equityCurve={[]}
@@ -1358,6 +2020,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
                   openPaperPositions={[]}
                   liveOrderbook={liveOrderbook}
                   broadcastMode={true}
+                  liveAnkerHostProfile="LIVESTREAM"
                 />
 
                 {studioLayout === 'FULL' ? (
@@ -1368,6 +2031,9 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
                     <div className="max-w-4xl space-y-2">
                       <div className="text-[10px] font-mono uppercase tracking-wider text-[#F59E0B]">
                         FOKUS LIVE-TRANSKRIPT · {activeOrLast?.symbol || symbol}
+                        {activeCoveredSources.length > 0
+                          ? ` · QUELLEN: ${activeCoveredSources.join(' · ')}`
+                          : ''}
                       </div>
                       <p className="text-xl leading-relaxed font-semibold text-[#E6EDF3]">
                         {activeOrLast?.spokenText ||
@@ -1447,8 +2113,12 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
       {streamPage === 'PROP_FIRM' && (
         <PropFirmArenaPage
           backtestResult={backtestResult}
+          activeStrategy={activeStrategy}
+          savedStrategies={savedStrategies}
           activeSymbol={symbol}
           activeTimeframe={timeframe}
+          dataSource={dataSource}
+          isSynthetic={isSynthetic}
           onVoiceBriefing={(firmName, challengeName, passPct, optRisk, evUsd) => {
             voiceCommentatorService.announcePropFirmBriefing(
               firmName,

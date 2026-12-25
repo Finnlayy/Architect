@@ -1,0 +1,6 @@
+{
+  "summary":  "Architektur- und Umsetzungsplan für eine Zwei-Layer Closed Loop mit 1D-Feature-Tensor und internem Gradient-Boosted-Tree-Modell (inkl. CSV/JSON-Export für externes Python-XGBoost) zur lernenden Filterung der 3-Bar-Ausbruchsprüfung und Live-Ansagen.",
+  "updatedAt":  "2026-12-23T17:39:51.056784924Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

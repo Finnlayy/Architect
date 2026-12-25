@@ -14,6 +14,7 @@
  */
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
+  NewsDebateDecision,
   CmcIntelligencePayload,
   FinanceNewsPayload,
   KeyTakeawayHeadline,
@@ -22,10 +23,19 @@ import {
   KeyTakeawayTradeRecommendation,
   PionexUniversePayload,
   ScreenerScheduleStatus,
+  StudioChartQaContext,
   StudioChatMessage,
   StudioChatSource,
   StudioLiveChatState,
+  StudioQaFocusMode,
+  StudioQaIntent,
 } from '../types/terminal.ts';
+import {
+  buildRemoteCueSentence,
+  RemoteCueDirection,
+  toSpokenAssetName,
+  toSpokenVenuePhrase,
+} from '../utils/spokenMarketNames.ts';
 
 const GEMINI_MODEL = 'gemini-4-hydrogen';
 export const KEY_TAKEAWAY_INTERVAL_MS = 30 * 60 * 1000;
@@ -97,7 +107,7 @@ function formatHms(ts: number): string {
 
 function formatPriceStr(price: number): string {
   if (!Number.isFinite(price) || price <= 0) return '$0.00';
-  if (price >= 1000) return `$${price.toFixed(0)}`;
+  if (price >= 10000) return `$${price.toFixed(0)}`;
   if (price >= 10) return `$${price.toFixed(2)}`;
   if (price >= 0.1) return `$${price.toFixed(4)}`;
   return `$${price.toFixed(6)}`;
@@ -113,6 +123,9 @@ export interface StudioMarketSnapshotInput {
   cmc: CmcIntelligencePayload;
   pionex: PionexUniversePayload;
   news: FinanceNewsPayload;
+  focusMode?: StudioQaFocusMode;
+  chartContext?: StudioChartQaContext | null;
+  agentDecision?: NewsDebateDecision | null;
 }
 
 const reportHistory: KeyTakeawayReport[] = [];
@@ -148,8 +161,9 @@ function collectMoversAndHeadlines(input: StudioMarketSnapshotInput): {
     });
   }
 
-  // 2. Pionex USDT high-RVOL & top movers
+  // 2. Pionex USDT liquid high-RVOL & top movers (>= $1.5M 24h volume)
   const sortedPionex = [...(input.pionex.tickers || [])]
+    .filter((p) => p.amount24hUsd >= 1_500_000)
     .sort((a, b) => Math.abs(b.change24hPct) * b.rvolScore - Math.abs(a.change24hPct) * a.rvolScore)
     .slice(0, 12);
 
@@ -331,23 +345,46 @@ function buildDeterministicReport(
       : '') +
     (topHeadline ? ` News-Fokus: ${topHeadline.title}.` : '');
 
-  const setupsSpeech = recommendations
-    .slice(0, 3)
-    .map((r) => `${r.rank}. ${r.symbol} ${r.direction} ab ${r.entryPrice} Ziel ${r.takeProfit}`)
-    .join(', ');
+  const firstRec = recommendations[0];
+  const secondRec = recommendations.find((r) => r.symbol !== firstRec?.symbol) || recommendations[1];
+
+  const extractVenueFromRec = (sym: string, catalyst: string): string => {
+    const mover = topMovers.find((m) => m.symbol === sym);
+    return `${mover?.note || ''} ${catalyst || ''}`;
+  };
+
+  const toDirection = (rec: KeyTakeawayTradeRecommendation | undefined, mover?: KeyTakeawayMover): RemoteCueDirection => {
+    if (rec) return rec.direction === 'SHORT' ? 'DOWN' : 'UP';
+    if (mover && Math.abs(mover.changePct) >= 0.4) return mover.changePct >= 0 ? 'UP' : 'DOWN';
+    return 'FLAT';
+  };
+
+  const primaryCue = buildRemoteCueSentence({
+    symbol: firstRec?.symbol || leader?.symbol || 'BTC/USD',
+    direction: toDirection(firstRec, leader),
+    venueHint: firstRec ? extractVenueFromRec(firstRec.symbol, firstRec.catalyst) : leader?.note,
+    strength: leader && Math.abs(leader.changePct) >= 2.2 ? 'STRONG' : 'MODERATE',
+    variantIndex: Math.floor(now / 60_000) % 3,
+    changePct: topMovers.find((m) => m.symbol === (firstRec?.symbol || leader?.symbol))?.changePct ?? leader?.changePct,
+    windowLabel: 'auf 24-Stunden-Sicht',
+  });
+
+  const secondaryCue = secondRec
+    ? buildRemoteCueSentence({
+        symbol: secondRec.symbol,
+        direction: toDirection(secondRec, second),
+        venueHint: extractVenueFromRec(secondRec.symbol, secondRec.catalyst),
+        strength: 'MODERATE',
+        variantIndex: Math.floor(now / 60_000) % 2,
+        isSecondary: true,
+        changePct: topMovers.find((m) => m.symbol === secondRec.symbol)?.changePct ?? second?.changePct,
+        windowLabel: 'auf 24-Stunden-Sicht',
+      })
+    : '';
 
   const spokenAnnouncement = sanitizeSpeakable(
-    `30-Minuten Key Takeaway: ` +
-      (leader
-        ? `${leader.symbol} bewegt sich um ${leader.changePct >= 0 ? 'plus' : 'minus'} ${Math.abs(leader.changePct).toFixed(1)} Prozent${
-            second ? `, gefolgt von ${second.symbol} mit ${second.changePct >= 0 ? 'plus' : 'minus'} ${Math.abs(second.changePct).toFixed(1)} Prozent` : ''
-          }. `
-        : '') +
-      (topHeadline ? `Wichtigste Schlagzeile: ${topHeadline.title}. ` : '') +
-      `Prognose nächste 30 Minuten: ${
-        bias === 'BULLISH' ? 'leicht bullisches Momentum' : bias === 'BEARISH' ? 'erhöhter Verkaufsdruck' : 'selektive Rotation'
-      } bei Fear & Greed ${fg}. ` +
-      `Top Trade-Vorschläge von fünf Setups: ${setupsSpeech}. Alle 5 Setups im Studio-Deck.`
+    [primaryCue, secondaryCue].filter(Boolean).join(' '),
+    420
   );
 
   return {
@@ -390,14 +427,16 @@ export async function generate30MinKeyTakeaway(
     }
 
     const systemInstruction = [
-      'Du bist der Chef-Analyst und Live-Anchor eines professionellen TV-Börsenstudios.',
-      'Erstelle alle 30 Minuten das strukturierte "30-Minuten Key Takeaway" Briefing auf Basis der gelieferten Live-Marktdaten und News.',
-      'Anforderungen:',
-      '1) Fasse die wichtigsten Symbol-Veränderungen und relevanten News/Headlines präzise zusammen.',
-      '2) Gib eine aus den Daten abgeleitete Prognose für die nächsten 30 Minuten (Regime, Bias, Begründung mit Katalysatoren & Risiken).',
-      '3) Empfiehle EXAKT 5 konkrete Trade-Vorschläge basierend auf den realen Preisen aus den Daten (Symbol, LONG oder SHORT, Entry, Stop-Loss, Take-Profit, R:R, Confidence, kurzer Katalysator).',
-      '4) Schreibe eine sprechbare deutsche Durchsage (`spokenAnnouncement`, ca. 60-90 Wörter, maximal 640 Zeichen, keine Markdown-Sonderzeichen), die mit "30-Minuten Key Takeaway:" beginnt, die wichtigsten Movers, News, die 30-Minuten-Prognose und die Top Trade-Ideen flüssig vorträgt.',
-      '5) Erwähne NIEMALS Paper-Books, Paper-Trades oder Backtest-Ergebnisse.',
+      'Du bist ein hilfreicher Audio-Trading-Assistent für jemanden, der NICHT auf den Bildschirm schaut (Remote-Ansagen per Kopfhörer).',
+      'Erstelle alle 30 Minuten das strukturierte Briefing auf Basis der gelieferten Live-Marktdaten und News:',
+      '1) Fasse in `forecast30mSummary` kompakt für die Bildschirm-Anzeige zusammen, was sich bewegt.',
+      '2) Empfiehle in `recommendations` EXAKT 5 konkrete Trade-Vorschläge basierend auf den realen Preisen aus den Daten (Symbol, LONG oder SHORT, Entry, Stop-Loss, Take-Profit, R:R, Confidence, kurzer Katalysator).',
+      '3) EXTREM WICHTIG für `spokenAnnouncement` (gesprochene Audio-Ansage):',
+      '   - Schreibe 1 bis maximal 2 ganz simple, konkrete Sätze auf Deutsch (max. 240 Zeichen) mit klarer Zahl + Zeitfenster.',
+      '   - Nenne den verständlichen Namen des Symbols (z. B. "Bitcoin", "Ethereum", "Solana", "Porto" — NIEMALS "BTCUSDT.P"), die Börse ("auf Pionex", "auf Kraken"), das Zeitfenster ("auf 24-Stunden-Sicht" oder gelieferte Minuten) und die exakte Prozentänderung.',
+      '   - Beispiel-Tonfall: "Bitcoin ist auf Pionex auf 24-Stunden-Sicht um 3,2 Prozent gestiegen. Außerdem legt Solana auf Kraken um 4,5 Prozent zu."',
+      '   - STRENG VERBOTEN in `spokenAnnouncement`: Keine vagen Floskeln ohne Prozentwert ("zieht nach oben an"), keine Dollarpreise ($76767), kein "Key Takeaway", kein "LONG"/"SHORT", kein "Entry"/"Stop-Loss"/"Take-Profit"/"R:R", kein "RVOL", kein "Z-Score", kein "Fear & Greed", keine "BTC-Dominanz".',
+      '4) Erwähne NIEMALS Paper-Books, Paper-Trades oder Backtest-Ergebnisse.',
     ].join('\n');
 
     try {
@@ -488,8 +527,12 @@ export async function generate30MinKeyTakeaway(
         cleanText(raw.forecast30mSummary, 420) ||
         buildDeterministicReport(input, topMovers, keyHeadlines).forecast30mSummary;
 
-      let spokenAnnouncement = sanitizeSpeakable(cleanText(raw.spokenAnnouncement, 680));
-      if (!spokenAnnouncement || containsBlockedTerm(spokenAnnouncement)) {
+      let spokenAnnouncement = sanitizeSpeakable(cleanText(raw.spokenAnnouncement, 420));
+      const hasForbiddenJargon =
+        /\b(LONG|SHORT|RVOL|Z-?SCORE|FEAR|GREED|DOMINANZ|ENTRY|STOP-?LOSS|TAKE-?PROFIT|KEY TAKEAWAY|R:R|CRV)\b|\$\d/i.test(
+          spokenAnnouncement
+        );
+      if (!spokenAnnouncement || hasForbiddenJargon || containsBlockedTerm(spokenAnnouncement)) {
         spokenAnnouncement = buildDeterministicReport(
           input,
           topMovers,
@@ -592,7 +635,7 @@ export function detectIsQuestion(rawText: string): boolean {
   if (!text) return false;
   if (text.includes('?')) return true;
   if (/(^|\s)@(studio|omega|bot|ki|ai)\b/.test(text)) return true;
-  return /^(wie|was|warum|wieso|wo|wann|welche[rs]?|soll|kann|lohnt|prognose|meinung|einschätzung|long|short|ziel|entry|what|why|how|when|where|which|should|could|target|btc|eth|sol)\b/i.test(
+  return /^(wie|was|warum|wieso|wo|wann|welche[rs]?|preis|kurs|stand|kostet|wert|soll|kann|lohnt|prognose|meinung|einschätzung|long|short|ziel|entry|what|why|how|when|where|which|price|quote|should|could|target|btc|eth|sol|gold|silber|silver|öl|oil|nvidia|dax)\b/i.test(
     text
   );
 }
@@ -862,6 +905,831 @@ export function getStudioChatState(): StudioLiveChatState {
   };
 }
 
+interface AskedAssetCandidate {
+  cacheKey: string;
+  displayName: string;
+  canonicalSymbol: string;
+  assetClass: 'COMMODITY' | 'EQUITY' | 'INDEX' | 'FX' | 'CRYPTO';
+  cryptoBase?: string;
+  yahooSymbols?: string[];
+  krakenPairs?: string[];
+  searchQuery?: string;
+}
+
+interface ResolvedLiveQuote {
+  symbol: string;
+  displayName: string;
+  assetClass: AskedAssetCandidate['assetClass'];
+  price: number;
+  changePct: number;
+  currency: string;
+  source: string;
+}
+
+const LIVE_QUOTE_CACHE_TTL_MS = 60_000;
+const MAX_LIVE_QUOTE_CACHE = 80;
+const LIVE_QUOTE_CACHE = new Map<string, { quote: ResolvedLiveQuote; expiresAt: number }>();
+
+const SYMBOL_STOPWORDS = new Set([
+  'VON', 'UND', 'DER', 'DIE', 'DAS', 'DEM', 'DEN', 'DES', 'EIN', 'EINE', 'EINEN', 'EINEM',
+  'WAS', 'WIE', 'WO', 'WER', 'WANN', 'WARUM', 'WIESO', 'WELCHE', 'WELCHER', 'WELCHES',
+  'MIT', 'BEI', 'FÜR', 'FUR', 'AUF', 'AUS', 'ZUM', 'ZUR', 'ZU', 'IN', 'IM', 'AM', 'AN',
+  'IST', 'SIND', 'BIN', 'BIST', 'HAT', 'HABEN', 'KANN', 'SOLL', 'WIRD', 'NOCH', 'SCHON',
+  'ON', 'AT', 'TO', 'SO', 'OR', 'ES', 'IS', 'NO', 'GO', 'UP', 'BY', 'DO', 'IF', 'OF',
+  'AS', 'IT', 'THE', 'AND', 'FOR', 'YOU', 'ARE', 'CAN', 'NOW', 'ALL', 'NOT', 'TOP', 'LOW',
+  'DIP', 'WHY', 'HOW', 'WHO', 'WHEN', 'WHAT', 'WITH', 'FROM', 'THIS', 'THAT', 'WILL',
+  'PREIS', 'KURS', 'STAND', 'WERT', 'PRICE', 'QUOTE', 'COST', 'KOSTET', 'STEHT', 'LIEGT',
+  'AKTUELL', 'GERADE', 'HEUTE', 'BITTE', 'MAL', 'DENN', 'ODER', 'ABER', 'WEIL',
+  'LONG', 'SHORT', 'CHART', 'POC', 'ZONE', 'ZONEN', 'NEWS', 'AGENT', 'AGENTEN', 'MARKT',
+  'MARKET', 'CRYPTO', 'KRYPTO', 'COIN', 'COINS', 'TOKEN', 'AKTIE', 'AKTIEN', 'AI', 'KI',
+  'BUY', 'SELL', 'HOLD', 'HIGH', 'RISK', 'STOP', 'LOSS', 'ENTRY', 'EXIT', 'USD', 'USDT',
+]);
+
+interface AssetAliasSpec {
+  pattern: RegExp;
+  candidate: AskedAssetCandidate;
+}
+
+const ASSET_ALIAS_SPECS: AssetAliasSpec[] = [
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(goldpreis|gold|xauusd|xau)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:XAUUSD',
+      displayName: 'Gold',
+      canonicalSymbol: 'XAU/USD',
+      assetClass: 'COMMODITY',
+      yahooSymbols: ['GC=F', 'XAUUSD=X'],
+      krakenPairs: ['PAXGUSD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(silberpreis|silber|silver|xagusd|xag)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:XAGUSD',
+      displayName: 'Silber',
+      canonicalSymbol: 'XAG/USD',
+      assetClass: 'COMMODITY',
+      yahooSymbols: ['SI=F', 'XAGUSD=X'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(brent)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:BRENT',
+      displayName: 'Brent Rohöl',
+      canonicalSymbol: 'BRENT/USD',
+      assetClass: 'COMMODITY',
+      yahooSymbols: ['BZ=F'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(rohöl|rohoel|ölpreis|oelpreis|crude\s*oil|wti|oil|öl|oel)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:WTI',
+      displayName: 'WTI Rohöl',
+      canonicalSymbol: 'WTI/USD',
+      assetClass: 'COMMODITY',
+      yahooSymbols: ['CL=F'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(erdgas|natural\s*gas|natgas)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:NATGAS',
+      displayName: 'Erdgas',
+      canonicalSymbol: 'NG/USD',
+      assetClass: 'COMMODITY',
+      yahooSymbols: ['NG=F'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(kupfer|copper)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:COPPER',
+      displayName: 'Kupfer',
+      canonicalSymbol: 'HG/USD',
+      assetClass: 'COMMODITY',
+      yahooSymbols: ['HG=F'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(platin|platinum)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:PLATINUM',
+      displayName: 'Platin',
+      canonicalSymbol: 'XPT/USD',
+      assetClass: 'COMMODITY',
+      yahooSymbols: ['PL=F'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(bitcoin|bitcoins|btc)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:BTC',
+      displayName: 'Bitcoin',
+      canonicalSymbol: 'BTC/USD',
+      assetClass: 'CRYPTO',
+      cryptoBase: 'BTC',
+      krakenPairs: ['XBTUSD'],
+      yahooSymbols: ['BTC-USD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(ethereum|ether|eth)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:ETH',
+      displayName: 'Ethereum',
+      canonicalSymbol: 'ETH/USD',
+      assetClass: 'CRYPTO',
+      cryptoBase: 'ETH',
+      krakenPairs: ['ETHUSD'],
+      yahooSymbols: ['ETH-USD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(solana|sol)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:SOL',
+      displayName: 'Solana',
+      canonicalSymbol: 'SOL/USD',
+      assetClass: 'CRYPTO',
+      cryptoBase: 'SOL',
+      krakenPairs: ['SOLUSD'],
+      yahooSymbols: ['SOL-USD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(ripple|xrp)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:XRP',
+      displayName: 'XRP',
+      canonicalSymbol: 'XRP/USD',
+      assetClass: 'CRYPTO',
+      cryptoBase: 'XRP',
+      krakenPairs: ['XRPUSD'],
+      yahooSymbols: ['XRP-USD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(dogecoin|doge)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:DOGE',
+      displayName: 'Dogecoin',
+      canonicalSymbol: 'DOGE/USD',
+      assetClass: 'CRYPTO',
+      cryptoBase: 'DOGE',
+      krakenPairs: ['XDGUSD'],
+      yahooSymbols: ['DOGE-USD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(cardano|ada)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:ADA',
+      displayName: 'Cardano',
+      canonicalSymbol: 'ADA/USD',
+      assetClass: 'CRYPTO',
+      cryptoBase: 'ADA',
+      krakenPairs: ['ADAUSD'],
+      yahooSymbols: ['ADA-USD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(avalanche|avax)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:AVAX',
+      displayName: 'Avalanche',
+      canonicalSymbol: 'AVAX/USD',
+      assetClass: 'CRYPTO',
+      cryptoBase: 'AVAX',
+      krakenPairs: ['AVAXUSD'],
+      yahooSymbols: ['AVAX-USD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(chainlink|link)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:LINK',
+      displayName: 'Chainlink',
+      canonicalSymbol: 'LINK/USD',
+      assetClass: 'CRYPTO',
+      cryptoBase: 'LINK',
+      krakenPairs: ['LINKUSD'],
+      yahooSymbols: ['LINK-USD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(binance\s*coin|bnb)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:BNB',
+      displayName: 'BNB',
+      canonicalSymbol: 'BNB/USD',
+      assetClass: 'CRYPTO',
+      cryptoBase: 'BNB',
+      yahooSymbols: ['BNB-USD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(sui)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:SUI',
+      displayName: 'Sui',
+      canonicalSymbol: 'SUI/USD',
+      assetClass: 'CRYPTO',
+      cryptoBase: 'SUI',
+      krakenPairs: ['SUIUSD'],
+      yahooSymbols: ['SUI20947-USD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(toncoin)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:TON',
+      displayName: 'Toncoin',
+      canonicalSymbol: 'TON/USD',
+      assetClass: 'CRYPTO',
+      cryptoBase: 'TON',
+      yahooSymbols: ['TON11419-USD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(nvidia|nvda)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:NVDA',
+      displayName: 'NVIDIA',
+      canonicalSymbol: 'NVDA',
+      assetClass: 'EQUITY',
+      yahooSymbols: ['NVDA'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(apple|aapl)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:AAPL',
+      displayName: 'Apple',
+      canonicalSymbol: 'AAPL',
+      assetClass: 'EQUITY',
+      yahooSymbols: ['AAPL'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(tesla|tsla)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:TSLA',
+      displayName: 'Tesla',
+      canonicalSymbol: 'TSLA',
+      assetClass: 'EQUITY',
+      yahooSymbols: ['TSLA'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(microsoft|msft)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:MSFT',
+      displayName: 'Microsoft',
+      canonicalSymbol: 'MSFT',
+      assetClass: 'EQUITY',
+      yahooSymbols: ['MSFT'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(amazon|amzn)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:AMZN',
+      displayName: 'Amazon',
+      canonicalSymbol: 'AMZN',
+      assetClass: 'EQUITY',
+      yahooSymbols: ['AMZN'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(alphabet|google|googl|goog)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:GOOGL',
+      displayName: 'Alphabet',
+      canonicalSymbol: 'GOOGL',
+      assetClass: 'EQUITY',
+      yahooSymbols: ['GOOGL'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(meta|facebook)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:META',
+      displayName: 'Meta',
+      canonicalSymbol: 'META',
+      assetClass: 'EQUITY',
+      yahooSymbols: ['META'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(amd)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:AMD',
+      displayName: 'AMD',
+      canonicalSymbol: 'AMD',
+      assetClass: 'EQUITY',
+      yahooSymbols: ['AMD'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(coinbase|coin)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:COIN',
+      displayName: 'Coinbase',
+      canonicalSymbol: 'COIN',
+      assetClass: 'EQUITY',
+      yahooSymbols: ['COIN'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(microstrategy|mstr)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:MSTR',
+      displayName: 'Strategy (MSTR)',
+      canonicalSymbol: 'MSTR',
+      assetClass: 'EQUITY',
+      yahooSymbols: ['MSTR'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(dax40|dax)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:DAX',
+      displayName: 'DAX 40',
+      canonicalSymbol: 'DAX',
+      assetClass: 'INDEX',
+      yahooSymbols: ['^GDAXI'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(s&p\s*500|sp500|spx|spy)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:SPX',
+      displayName: 'S&P 500',
+      canonicalSymbol: 'SPX',
+      assetClass: 'INDEX',
+      yahooSymbols: ['^GSPC', 'SPY'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(nasdaq\s*100|nasdaq|ndx|qqq)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:NDX',
+      displayName: 'Nasdaq 100',
+      canonicalSymbol: 'NDX',
+      assetClass: 'INDEX',
+      yahooSymbols: ['^NDX', 'QQQ'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(dow\s*jones|dji)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:DJI',
+      displayName: 'Dow Jones',
+      canonicalSymbol: 'DJI',
+      assetClass: 'INDEX',
+      yahooSymbols: ['^DJI'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(eur\/usd|eurusd|euro)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:EURUSD',
+      displayName: 'EUR/USD',
+      canonicalSymbol: 'EUR/USD',
+      assetClass: 'FX',
+      yahooSymbols: ['EURUSD=X'],
+    },
+  },
+  {
+    pattern: /(?:^|[^a-zA-Z0-9äöüÄÖÜß])(usd\/jpy|usdjpy)(?=$|[^a-zA-Z0-9äöüÄÖÜß])/i,
+    candidate: {
+      cacheKey: 'ALIAS:USDJPY',
+      displayName: 'USD/JPY',
+      canonicalSymbol: 'USD/JPY',
+      assetClass: 'FX',
+      yahooSymbols: ['JPY=X'],
+    },
+  },
+];
+
+function normalizeSymbolBase(sym: string): string {
+  return sym
+    .split('/')[0]
+    .replace(/_?USDT\.?P?$/i, '')
+    .replace(/USD$/i, '')
+    .trim()
+    .toUpperCase();
+}
+
+function extractAskedAssetFromQuestion(
+  rawText: string,
+  marketInput: StudioMarketSnapshotInput
+): AskedAssetCandidate | null {
+  for (const spec of ASSET_ALIAS_SPECS) {
+    if (spec.pattern.test(rawText)) {
+      return spec.candidate;
+    }
+  }
+
+  // Explicit pair like BTC/USD, SOLUSDT.P, ON_USDT
+  const explicitPair = rawText.match(
+    /\b([A-Za-z0-9]{2,12})(?:\/(USD|USDT|EUR|USDC)|_?(USDT\.P|USDT))\b/i
+  );
+  if (explicitPair?.[1]) {
+    const base = explicitPair[1].toUpperCase();
+    const quote = (explicitPair[2] || explicitPair[3] || 'USD').toUpperCase();
+    const canonical = quote.startsWith('USDT')
+      ? quote.includes('.P')
+        ? `${base}USDT.P`
+        : `${base}/USDT`
+      : `${base}/${quote}`;
+    return {
+      cacheKey: `PAIR:${canonical}`,
+      displayName: canonical,
+      canonicalSymbol: canonical,
+      assetClass: 'CRYPTO',
+      cryptoBase: base,
+      krakenPairs: [`${base === 'BTC' ? 'XBT' : base}USD`],
+      yahooSymbols: [`${base}-USD`],
+    };
+  }
+
+  // Explicit cashtag like $NVDA, $ON, $PEPE
+  const cashtag = rawText.match(/\$([A-Za-z][A-Za-z0-9.-]{1,10})\b/);
+  if (cashtag?.[1]) {
+    const ticker = cashtag[1].toUpperCase();
+    return {
+      cacheKey: `CASH:${ticker}`,
+      displayName: ticker,
+      canonicalSymbol: ticker,
+      assetClass: 'CRYPTO',
+      cryptoBase: ticker,
+      krakenPairs: [`${ticker === 'BTC' ? 'XBT' : ticker}USD`],
+      yahooSymbols: [ticker, `${ticker}-USD`],
+    };
+  }
+
+  // Exact whole-word token matching (no substrings, no stopwords!)
+  const tokens = (rawText.toUpperCase().match(/[A-Z0-9]+/g) || []).filter(
+    (tok) => tok.length >= 2 && !SYMBOL_STOPWORDS.has(tok)
+  );
+
+  for (const tok of tokens) {
+    const inLocal =
+      (marketInput.screener.tickers || []).some((t) => normalizeSymbolBase(t.symbol) === tok) ||
+      (marketInput.pionex.tickers || []).some(
+        (p) => p.baseAsset.toUpperCase() === tok || normalizeSymbolBase(p.canonicalSymbol) === tok
+      ) ||
+      (marketInput.cmc.rankedAssets || []).some((a) => a.symbol.toUpperCase() === tok);
+
+    if (inLocal) {
+      return {
+        cacheKey: `TOKEN:${tok}`,
+        displayName: tok,
+        canonicalSymbol: `${tok}/USD`,
+        assetClass: 'CRYPTO',
+        cryptoBase: tok,
+        krakenPairs: [`${tok === 'BTC' ? 'XBT' : tok}USD`],
+        yahooSymbols: [`${tok}-USD`],
+      };
+    }
+  }
+
+  // Natural-language quote pattern for unlisted company/commodity/ticker names (e.g., "preis von palantir ?")
+  const namedQuery =
+    rawText.match(
+      /(?:preis|kurs|stand|wert|price|quote)\s+(?:von|zu|für|fuer|des|der|of|for)\s+(?:der\s+|die\s+|das\s+|dem\s+)?([a-zA-Z0-9äöüÄÖÜß^.=/-]{2,24})/i
+    ) ||
+    rawText.match(
+      /(?:was\s+kostet|wie\s+(?:steht|ist|hoch\s+ist))\s+(?:ein[e]?\s+|der\s+|die\s+|das\s+)?([a-zA-Z0-9äöüÄÖÜß^.=/-]{2,24})/i
+    );
+  if (namedQuery?.[1]) {
+    const rawTerm = namedQuery[1].trim();
+    const upperTerm = rawTerm.toUpperCase();
+    if (!SYMBOL_STOPWORDS.has(upperTerm)) {
+      return {
+        cacheKey: `SEARCH:${upperTerm}`,
+        displayName: rawTerm,
+        canonicalSymbol: upperTerm,
+        assetClass: 'EQUITY',
+        yahooSymbols: /^[A-Z0-9^.=/-]{1,8}$/.test(upperTerm) ? [upperTerm, `${upperTerm}-USD`] : undefined,
+        krakenPairs: /^[A-Z0-9]{2,8}$/.test(upperTerm) ? [`${upperTerm}USD`] : undefined,
+        searchQuery: rawTerm,
+      };
+    }
+  }
+
+  return null;
+}
+
+function setCachedQuote(key: string, quote: ResolvedLiveQuote): void {
+  if (LIVE_QUOTE_CACHE.size >= MAX_LIVE_QUOTE_CACHE) {
+    const oldestKey = LIVE_QUOTE_CACHE.keys().next().value;
+    if (oldestKey) LIVE_QUOTE_CACHE.delete(oldestKey);
+  }
+  LIVE_QUOTE_CACHE.set(key, {
+    quote,
+    expiresAt: Date.now() + LIVE_QUOTE_CACHE_TTL_MS,
+  });
+}
+
+async function fetchYahooChartQuote(
+  yahooSymbol: string,
+  fallbackName: string,
+  canonicalSymbol: string,
+  assetClass: AskedAssetCandidate['assetClass']
+): Promise<ResolvedLiveQuote | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+      yahooSymbol
+    )}?interval=1d&range=5d`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; OmegaNioStudio/1.0)',
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as any;
+    const meta = data?.chart?.result?.[0]?.meta;
+    const price = Number(meta?.regularMarketPrice);
+    if (!Number.isFinite(price) || price <= 0) return null;
+    const prev = Number(meta?.chartPreviousClose ?? meta?.previousClose);
+    const changePct =
+      Number.isFinite(prev) && prev > 0 ? Number((((price - prev) / prev) * 100).toFixed(2)) : 0;
+    const currency = typeof meta?.currency === 'string' && meta.currency ? meta.currency : 'USD';
+    return {
+      symbol: canonicalSymbol,
+      displayName:
+        fallbackName ||
+        (typeof meta?.shortName === 'string' && meta.shortName ? meta.shortName : canonicalSymbol),
+      assetClass,
+      price,
+      changePct,
+      currency,
+      source: `Yahoo Finance (${yahooSymbol})`,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchYahooAndQuote(
+  query: string,
+  displayName: string
+): Promise<ResolvedLiveQuote | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(
+      query
+    )}&quotesCount=4&newsCount=0`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; OmegaNioStudio/1.0)',
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as any;
+    const quotes = Array.isArray(data?.quotes) ? data.quotes : [];
+    const hit = quotes.find(
+      (q: any) =>
+        typeof q?.symbol === 'string' &&
+        q.symbol.length > 0 &&
+        ['EQUITY', 'ETF', 'INDEX', 'FUTURE', 'CURRENCY', 'CRYPTOCURRENCY', 'COMMODITY'].includes(
+          String(q?.quoteType || '').toUpperCase()
+        )
+    );
+    if (!hit?.symbol) return null;
+    const quoteType = String(hit.quoteType || '').toUpperCase();
+    const assetClass: AskedAssetCandidate['assetClass'] =
+      quoteType === 'CRYPTOCURRENCY'
+        ? 'CRYPTO'
+        : quoteType === 'INDEX'
+          ? 'INDEX'
+          : quoteType === 'CURRENCY'
+            ? 'FX'
+            : quoteType === 'FUTURE' || quoteType === 'COMMODITY'
+              ? 'COMMODITY'
+              : 'EQUITY';
+    const label = String(hit.shortname || hit.longname || displayName || hit.symbol);
+    return fetchYahooChartQuote(hit.symbol, label, hit.symbol, assetClass);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchKrakenPairQuote(
+  pair: string,
+  displayName: string,
+  canonicalSymbol: string,
+  assetClass: AskedAssetCandidate['assetClass']
+): Promise<ResolvedLiveQuote | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3200);
+  try {
+    const res = await fetch(
+      `https://api.kraken.com/0/public/Ticker?pair=${encodeURIComponent(pair)}`,
+      {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as any;
+    if (Array.isArray(data?.error) && data.error.length > 0) return null;
+    const result = data?.result;
+    if (!result || typeof result !== 'object') return null;
+    const firstKey = Object.keys(result)[0];
+    if (!firstKey) return null;
+    const ticker = result[firstKey];
+    const price = Number(ticker?.c?.[0]);
+    const open = Number(ticker?.o);
+    if (!Number.isFinite(price) || price <= 0) return null;
+    const changePct =
+      Number.isFinite(open) && open > 0 ? Number((((price - open) / open) * 100).toFixed(2)) : 0;
+    return {
+      symbol: canonicalSymbol,
+      displayName,
+      assetClass,
+      price,
+      changePct,
+      currency: 'USD',
+      source: pair === 'PAXGUSD' ? 'Kraken Spot (PAXG Proxy)' : `Kraken (${pair})`,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveLiveQuoteForTarget(
+  candidate: AskedAssetCandidate,
+  marketInput: StudioMarketSnapshotInput
+): Promise<ResolvedLiveQuote | null> {
+  const cached = LIVE_QUOTE_CACHE.get(candidate.cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.quote;
+  }
+
+  // 1. Check live local caches first when matching a crypto base or symbol
+  if (candidate.cryptoBase) {
+    const base = candidate.cryptoBase.toUpperCase();
+    const scr = (marketInput.screener.tickers || []).find(
+      (t) => normalizeSymbolBase(t.symbol) === base
+    );
+    if (scr && scr.price > 0) {
+      const q: ResolvedLiveQuote = {
+        symbol: scr.symbol,
+        displayName: candidate.displayName,
+        assetClass: 'CRYPTO',
+        price: scr.price,
+        changePct: Number((scr.change24hPct || 0).toFixed(2)),
+        currency: 'USD',
+        source: `${scr.provider || 'Screener'} · RVOL ${(scr.rvol || 1).toFixed(1)}x`,
+      };
+      setCachedQuote(candidate.cacheKey, q);
+      return q;
+    }
+
+    const px = (marketInput.pionex.tickers || []).find(
+      (p) => p.baseAsset.toUpperCase() === base || normalizeSymbolBase(p.canonicalSymbol) === base
+    );
+    if (px && px.price > 0) {
+      const q: ResolvedLiveQuote = {
+        symbol: px.canonicalSymbol,
+        displayName: candidate.displayName,
+        assetClass: 'CRYPTO',
+        price: px.price,
+        changePct: Number(px.change24hPct.toFixed(2)),
+        currency: 'USD',
+        source: `Pionex ${px.marketType}`,
+      };
+      setCachedQuote(candidate.cacheKey, q);
+      return q;
+    }
+
+    const cmcAsset = (marketInput.cmc.rankedAssets || []).find(
+      (a) => a.symbol.toUpperCase() === base
+    );
+    if (cmcAsset && cmcAsset.price > 0) {
+      const q: ResolvedLiveQuote = {
+        symbol: `${cmcAsset.symbol}/USD`,
+        displayName: candidate.displayName || cmcAsset.name,
+        assetClass: 'CRYPTO',
+        price: cmcAsset.price,
+        changePct: Number(cmcAsset.change24hPct.toFixed(2)),
+        currency: 'USD',
+        source: `CoinMarketCap #${cmcAsset.cmcRank}`,
+      };
+      setCachedQuote(candidate.cacheKey, q);
+      return q;
+    }
+  }
+
+  // 2. Live Yahoo Finance quote (commodities, equities, indices, FX, crypto)
+  for (const ySym of candidate.yahooSymbols || []) {
+    const yQuote = await fetchYahooChartQuote(
+      ySym,
+      candidate.displayName,
+      candidate.canonicalSymbol,
+      candidate.assetClass
+    );
+    if (yQuote) {
+      setCachedQuote(candidate.cacheKey, yQuote);
+      return yQuote;
+    }
+  }
+
+  // 3. Live Kraken Spot Ticker fallback (also covers PAXGUSD as Gold spot proxy)
+  for (const kPair of candidate.krakenPairs || []) {
+    const kQuote = await fetchKrakenPairQuote(
+      kPair,
+      candidate.displayName,
+      candidate.canonicalSymbol,
+      candidate.assetClass
+    );
+    if (kQuote) {
+      setCachedQuote(candidate.cacheKey, kQuote);
+      return kQuote;
+    }
+  }
+
+  // 4. Yahoo Finance free-text symbol search fallback (e.g. "Palantir" -> PLTR)
+  if (candidate.searchQuery) {
+    const searchQuote = await searchYahooAndQuote(candidate.searchQuery, candidate.displayName);
+    if (searchQuote) {
+      setCachedQuote(candidate.cacheKey, searchQuote);
+      return searchQuote;
+    }
+  }
+
+  return null;
+}
+
+function normalizeFocusMode(raw: unknown): StudioQaFocusMode {
+  const upper = String(raw || '').toUpperCase();
+  if (upper === 'CHART' || upper === 'AGENTS' || upper === 'NEWS') return upper;
+  return 'AUTO';
+}
+
+export function classifyViewerQuestionIntent(rawText: string): StudioQaIntent {
+  const lower = rawText.toLowerCase();
+  if (
+    /(poc|support|widerstand|resistance|zone|premium|discount|orderblock|ob\b|sell\s*zone|einstieg|entry|wo kaufen|level|marke|swing)/.test(
+      lower
+    )
+  ) {
+    return 'ENTRY_LEVELS';
+  }
+  if (
+    /(stop|sl\b|tp\b|take\s*profit|risiko|risk|absichern|hebel|leverage|drawdown|liquidat)/.test(
+      lower
+    )
+  ) {
+    return 'RISK_MANAGEMENT';
+  }
+  if (
+    /(agent|konvergenz|convergence|veto|skeptiker|strateg|trendfolger|mean.?reversion|news.?trader|team|votes?)/.test(
+      lower
+    )
+  ) {
+    return 'AGENT_CONSENSUS';
+  }
+  if (
+    /(news|nachricht|macro|makro|fed|zins|etf|sec|headline|warum.*(steigt|fällt|pump|dump)|grund|catalyst|yahoo|msn)/.test(
+      lower
+    )
+  ) {
+    return 'NEWS_MACRO';
+  }
+  if (
+    /(prognose|ausblick|forecast|richtung|bias|bullish|bearish|ziel|target|weiter|steigt|fällt|long|short)/.test(
+      lower
+    )
+  ) {
+    return 'TREND_FORECAST';
+  }
+  if (
+    /(preis|kurs|stand|wert|kostet|wie\s+(?:hoch|steht)|price|quote)/.test(lower)
+  ) {
+    return 'PRICE_QUOTE';
+  }
+  return 'GENERAL';
+}
+
 export async function generateLiveChatQaReply(
   messageId: string,
   marketInput: StudioMarketSnapshotInput
@@ -874,129 +1742,283 @@ export async function generateLiveChatQaReply(
     return target;
   }
 
+  const focusMode = normalizeFocusMode(marketInput.focusMode);
+  const detectedIntent = classifyViewerQuestionIntent(target.text);
   const { topMovers, keyHeadlines } = collectMoversAndHeadlines(marketInput);
   const latestReport = reportHistory[0] || null;
+  const chartCtx = marketInput.chartContext || null;
+  const agentDec = marketInput.agentDecision || null;
   const ai = getGeminiClient();
+
+  const askedAsset = extractAskedAssetFromQuestion(target.text, marketInput);
+  const resolvedQuote = askedAsset ? await resolveLiveQuoteForTarget(askedAsset, marketInput) : null;
+
+  const chartBase = chartCtx ? normalizeSymbolBase(chartCtx.symbol) : '';
+  const askedBase = askedAsset
+    ? askedAsset.cryptoBase?.toUpperCase() || normalizeSymbolBase(askedAsset.canonicalSymbol)
+    : '';
+  const chartContextMatchesAskedAsset = Boolean(
+    chartCtx &&
+      (!askedAsset ||
+        (askedAsset.assetClass === 'CRYPTO' && askedBase && chartBase && askedBase === chartBase))
+  );
+  const scopedChartCtx = chartContextMatchesAskedAsset ? chartCtx : null;
+
+  const matchesExactSymbol = (sym: string, targetBase: string): boolean =>
+    Boolean(targetBase) && normalizeSymbolBase(sym) === targetBase;
 
   let answerText = '';
   let answeredBy: 'gemini' | 'deterministic' = 'deterministic';
 
+  const activeSym = scopedChartCtx?.symbol || marketInput.activeSymbol || 'BTC/USD';
+  const fmtOptPx = (v?: number): string | undefined =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? formatPriceStr(v) : undefined;
+
   if (ai) {
     try {
+      const debateSummaryPayload = agentDec
+        ? {
+            symbol: agentDec.symbol,
+            headline: cleanText(agentDec.headline, 120),
+            bullStrength: agentDec.bull.catalystStrength,
+            bullDirection: agentDec.bull.suggestedDirection,
+            bullThesis: agentDec.bull.thesis.slice(0, 2),
+            bearRiskScore: agentDec.bear.riskScore,
+            bearVeto: agentDec.bear.vetoRecommendation,
+            bearCounter: agentDec.bear.counterThesis.slice(0, 2),
+            judgeDecision: agentDec.judge.decision,
+            judgeVenue: agentDec.judge.target_exchange,
+            judgeConfidencePct: Math.round(agentDec.judge.confidence * 100),
+            judgeReason: agentDec.judge.reasoning_summary,
+            setup: agentDec.tradeSetup || undefined,
+          }
+        : undefined;
+
       const contextPayload = JSON.stringify({
         viewerName: target.author,
         viewerSource: target.source,
         viewerQuestion: target.text,
-        activeSymbol: marketInput.activeSymbol || 'BTC/USD',
-        fearAndGreed: marketInput.cmc.globalMetrics?.fearAndGreedIndex,
-        btcDominancePct: marketInput.cmc.globalMetrics?.btcDominancePct,
+        detectedIntent,
+        focusMode,
+        askedAsset: askedAsset
+          ? {
+              displayName: askedAsset.displayName,
+              canonicalSymbol: askedAsset.canonicalSymbol,
+              assetClass: askedAsset.assetClass,
+            }
+          : undefined,
+        resolvedLiveQuote: resolvedQuote
+          ? {
+              symbol: resolvedQuote.symbol,
+              displayName: resolvedQuote.displayName,
+              price: formatPriceStr(resolvedQuote.price),
+              changePct: resolvedQuote.changePct,
+              currency: resolvedQuote.currency,
+              source: resolvedQuote.source,
+            }
+          : undefined,
+        activeChart: scopedChartCtx
+          ? {
+              symbol: scopedChartCtx.symbol,
+              timeframe: scopedChartCtx.timeframe,
+              price: fmtOptPx(scopedChartCtx.price),
+              changePct: Number(scopedChartCtx.changePct.toFixed(2)),
+              pocLevel: fmtOptPx(scopedChartCtx.pocPrice),
+              swingHigh: fmtOptPx(scopedChartCtx.swingHigh),
+              swingLow: fmtOptPx(scopedChartCtx.swingLow),
+              oneHourPremiumZone:
+                scopedChartCtx.premiumLow && scopedChartCtx.premiumHigh
+                  ? `${formatPriceStr(scopedChartCtx.premiumLow)} - ${formatPriceStr(scopedChartCtx.premiumHigh)}`
+                  : undefined,
+              oneHourDiscountZone:
+                scopedChartCtx.discountLow && scopedChartCtx.discountHigh
+                  ? `${formatPriceStr(scopedChartCtx.discountLow)} - ${formatPriceStr(scopedChartCtx.discountHigh)}`
+                  : undefined,
+              oneHourSellObZone:
+                scopedChartCtx.sellObLow && scopedChartCtx.sellObHigh
+                  ? `${formatPriceStr(scopedChartCtx.sellObLow)} - ${formatPriceStr(scopedChartCtx.sellObHigh)}`
+                  : undefined,
+            }
+          : askedAsset
+            ? { note: `Zuschauer fragt nach ${askedAsset.displayName} (separat vom offenen Chart ${chartCtx?.symbol || activeSym}).` }
+            : { symbol: activeSym },
+        newsDebateConsensus:
+          debateSummaryPayload && (!askedAsset || normalizeSymbolBase(agentDec!.symbol) === askedBase)
+            ? debateSummaryPayload
+            : undefined,
+        macroSentiment: {
+          fearAndGreedIndex: marketInput.cmc.globalMetrics?.fearAndGreedIndex,
+          fearAndGreedLabel: marketInput.cmc.globalMetrics?.fearAndGreedLabel,
+          btcDominancePct: marketInput.cmc.globalMetrics?.btcDominancePct,
+        },
         topMovers: topMovers.slice(0, 6),
         latestHeadlines: keyHeadlines.slice(0, 4),
         latest30mForecast: latestReport?.forecast30mSummary,
         topTradeIdeas: latestReport?.recommendations.slice(0, 3),
       });
 
+      const focusInstruction =
+        focusMode === 'CHART'
+          ? 'GEWICHTUNG: Priorisiere eindeutig activeChart (nur wenn activeChart zum gefragten Asset passt; niemals Chart-POC eines anderen Assets übertragen).'
+          : focusMode === 'AGENTS'
+            ? 'GEWICHTUNG: Priorisiere eindeutig fiveAgentConsensus (5-Agenten Konvergenz %, Veto-Status, Setup & Einzelstimmen).'
+            : focusMode === 'NEWS'
+              ? 'GEWICHTUNG: Priorisiere eindeutig latestHeadlines, macroSentiment (Fear & Greed, BTC-Dominanz) und Katalysatoren.'
+              : 'GEWICHTUNG (AUTO): Wenn resolvedLiveQuote vorhanden ist, nenne exakt diesen Kurs zuerst. Nutze activeChart NUR wenn es dasselbe Asset ist.';
+
       const systemInstruction = [
-        'Du bist der Live-Moderator im Vintage TV-Börsenstudio und beantwortest gerade eine Zuschauerfrage aus dem Live-Chat.',
+        'Du bist der freundliche Audio-Sprecher für Trader, die gerade nicht auf den Bildschirm schauen.',
         'Regeln:',
+        '- Gehe KONKRET auf das tatsächlich gefragte Asset und die exakte Frage ein.',
+        '- Nutze verständliche deutsche Asset-Namen (z. B. Bitcoin statt BTCUSDT) und klare Richtungshinweise (nach oben, nach unten, ruhig/abwarten) ohne unnötigen Fachjargon (kein RVOL, kein Z-Score, kein Fear & Greed, kein 1h Sell-OB).',
+        '- Wenn der Zuschauer explizit nach einem Preis fragt und resolvedLiveQuote gesetzt ist, nenne den ungefähren Kurs und ob es steigt oder fällt.',
+        '- Wenn askedAsset gesetzt ist, aber resolvedLiveQuote fehlt, sage ehrlich, dass für dieses Asset aktuell kein Live-Kurs verfügbar ist.',
         '- Sprich den Zuschauer kurz mit Namen an.',
-        '- Antworte präzise, fundiert und direkt auf die Frage in 2 bis maximal 3 kurzen, flüssig sprechbaren Sätzen (max 320 Zeichen) auf Deutsch mit gängigen Trading-Begriffen.',
-        '- Nutze ausschließlich die realen Live-Kurse, Headlines und das aktuelle 30-Minuten-Briefing aus dem Kontext.',
-        '- Gib keine Garantie-Versprechen und erwähne NIEMALS Paper-Books oder Backtest-Daten.',
+        `- ${focusInstruction}`,
+        '- Maximal 1 bis 2 klare, einfach verständliche Sätze auf Deutsch (max. 240 Zeichen).',
+        '- Gib keine Gewinnversprechen und erwähne NIEMALS Paper-Books, Cash-Salden oder Backtest-Daten.',
         '- Kein Markdown, keine Emojis, keine Hashtags.',
       ].join('\n');
 
       const resp = await ai.models.generateContent({
         model: GEMINI_MODEL,
-        contents: `Beantworte diese Live-Chat-Frage direkt für die On-Air-Durchsage:\n${contextPayload}`,
+        contents: `Frage-Intent: ${detectedIntent} | Fokus: ${focusMode}\nBeantworte die Zuschauerfrage direkt und präzise für On-Air:\n${contextPayload}`,
         config: {
           systemInstruction,
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
 
-      const candidate = sanitizeSpeakable(resp.text || '', 360);
+      const candidate = sanitizeSpeakable(resp.text || '', 380);
       if (candidate && !containsBlockedTerm(candidate)) {
         answerText = candidate;
         answeredBy = 'gemini';
       }
     } catch {
-      // fall back to deterministic market-grounded answer below
+      // fall back to intent-aware deterministic market-grounded answer below
     }
   }
 
   if (!answerText) {
     const qUpper = target.text.toUpperCase();
-    const matchesBase = (sym: string): boolean => {
-      const base = sym.split('/')[0].replace(/USDT\.?P?$/i, '').toUpperCase();
-      return base.length >= 2 && qUpper.includes(base);
-    };
-
-    const exactRec = latestReport?.recommendations.find((r) => matchesBase(r.symbol));
-    let exactMover = topMovers.find((m) => matchesBase(m.symbol));
-
-    if (!exactMover) {
-      const scr = (marketInput.screener.tickers || []).find((t) => matchesBase(t.symbol));
-      if (scr) {
-        exactMover = {
-          symbol: scr.symbol,
-          price: scr.price,
-          changePct: Number((scr.change24hPct || 0).toFixed(2)),
-          note: `RVOL ${(scr.rvol || 1).toFixed(1)}x`,
-        };
-      }
-    }
-    if (!exactMover) {
-      const px = (marketInput.pionex.tickers || []).find((p) => matchesBase(p.canonicalSymbol));
-      if (px) {
-        exactMover = {
-          symbol: px.canonicalSymbol,
-          price: px.price,
-          changePct: Number(px.change24hPct.toFixed(2)),
-          note: `Pionex ${px.marketType}`,
-        };
-      }
-    }
-    if (!exactMover) {
-      const cmcAsset = (marketInput.cmc.rankedAssets || []).find((a) => matchesBase(`${a.symbol}/USD`));
-      if (cmcAsset) {
-        exactMover = {
-          symbol: `${cmcAsset.symbol}/USD`,
-          price: cmcAsset.price,
-          changePct: Number(cmcAsset.change24hPct.toFixed(2)),
-          note: `CMC #${cmcAsset.cmcRank}`,
-        };
-      }
-    }
-
     const fg = marketInput.cmc.globalMetrics?.fearAndGreedIndex ?? 50;
+    const fgLabel = marketInput.cmc.globalMetrics?.fearAndGreedLabel || 'NEUTRAL';
 
-    if (exactRec) {
+    const exactRec = askedBase
+      ? latestReport?.recommendations.find((r) => matchesExactSymbol(r.symbol, askedBase))
+      : undefined;
+
+    const matchingHeadline =
+      (askedBase
+        ? keyHeadlines.find(
+            (h) =>
+              matchesExactSymbol(h.symbol, askedBase) ||
+              h.title.toUpperCase().includes(askedAsset?.displayName.toUpperCase() || askedBase)
+          )
+        : undefined) ||
+      keyHeadlines.find((h) => qUpper.includes(h.source.toUpperCase())) ||
+      keyHeadlines[0];
+
+    const chartLevelsSummary = scopedChartCtx
+      ? [
+          `${scopedChartCtx.symbol} (${scopedChartCtx.timeframe}) bei ${formatPriceStr(scopedChartCtx.price)}`,
+          scopedChartCtx.pocPrice ? `POC ${formatPriceStr(scopedChartCtx.pocPrice)}` : '',
+          scopedChartCtx.sellObLow && scopedChartCtx.sellObHigh
+            ? `1h Sell-OB ${formatPriceStr(scopedChartCtx.sellObLow)}–${formatPriceStr(scopedChartCtx.sellObHigh)}`
+            : scopedChartCtx.premiumLow && scopedChartCtx.premiumHigh
+              ? `1h Premium ${formatPriceStr(scopedChartCtx.premiumLow)}–${formatPriceStr(scopedChartCtx.premiumHigh)}`
+              : '',
+          scopedChartCtx.swingLow ? `Swing-Low ${formatPriceStr(scopedChartCtx.swingLow)}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ')
+      : '';
+
+    const effectiveLens: StudioQaFocusMode =
+      focusMode !== 'AUTO'
+        ? focusMode
+        : detectedIntent === 'AGENT_CONSENSUS'
+          ? 'AGENTS'
+          : detectedIntent === 'NEWS_MACRO'
+            ? 'NEWS'
+            : detectedIntent === 'ENTRY_LEVELS' || detectedIntent === 'RISK_MANAGEMENT'
+              ? 'CHART'
+              : 'AUTO';
+
+    // Priority 1: Explicit named asset asked in question (e.g., "preis von gold ?", "wie steht nvidia?")
+    if (askedAsset && !resolvedQuote) {
       answerText = sanitizeSpeakable(
-        `${target.author}, aktuell beobachten wir bei ${exactRec.symbol} ein ${exactRec.direction}-Setup um ${exactRec.entryPrice} mit Stop ${exactRec.stopLoss} und Ziel ${exactRec.takeProfit}. Fear & Greed liegt bei ${fg}.`,
-        340
+        `${target.author}, für ${askedAsset.displayName} habe ich im Moment leider keinen Live-Kurs.`,
+        260
       );
-    } else if (exactMover) {
+    } else if (
+      effectiveLens === 'AGENTS' &&
+      agentDec &&
+      (!askedBase || normalizeSymbolBase(agentDec.symbol) === askedBase)
+    ) {
+      const spokenSym = toSpokenAssetName(agentDec.symbol);
+      const dir: RemoteCueDirection =
+        agentDec.judge.decision === 'EXECUTE_LONG'
+          ? 'UP'
+          : agentDec.judge.decision === 'EXECUTE_SHORT'
+            ? 'DOWN'
+            : 'FLAT';
+      const dirText =
+        dir === 'UP'
+          ? `sieht es ${toSpokenVenuePhrase(agentDec.judge.target_exchange)} eher nach oben aus.`
+          : dir === 'DOWN'
+            ? `sieht es ${toSpokenVenuePhrase(agentDec.judge.target_exchange)} eher nach unten aus.`
+            : 'ist aktuell noch kein klares Signal da, also lieber abwarten.';
+      answerText = sanitizeSpeakable(`${target.author}, bei ${spokenSym} ${dirText}`, 260);
+    } else if (
+      resolvedQuote &&
+      (!chartContextMatchesAskedAsset ||
+        detectedIntent === 'PRICE_QUOTE' ||
+        effectiveLens === 'AUTO')
+    ) {
+      const dirPhrase =
+        resolvedQuote.changePct >= 0.4
+          ? 'zieht aktuell nach oben'
+          : resolvedQuote.changePct <= -0.4
+            ? 'gibt aktuell nach unten nach'
+            : 'läuft aktuell eher ruhig seitwärts';
+      const venue = toSpokenVenuePhrase(resolvedQuote.source);
       answerText = sanitizeSpeakable(
-        `${target.author}, ${exactMover.symbol} notiert bei ${formatPriceStr(exactMover.price)} (${exactMover.changePct >= 0 ? '+' : ''}${exactMover.changePct.toFixed(2)}% in 24h, ${exactMover.note}) bei Fear & Greed ${fg}.`,
-        340
+        `${target.author}, ${resolvedQuote.displayName} liegt bei rund ${formatPriceStr(resolvedQuote.price)} und ${dirPhrase} ${venue}.`,
+        260
       );
-    } else if (latestReport?.recommendations[0]) {
-      const topRec = latestReport.recommendations[0];
+    } else if (effectiveLens === 'CHART' && scopedChartCtx) {
+      const spokenSym = toSpokenAssetName(scopedChartCtx.symbol);
+      const dir: RemoteCueDirection =
+        scopedChartCtx.changePct >= 0.4 ? 'UP' : scopedChartCtx.changePct <= -0.4 ? 'DOWN' : 'FLAT';
       answerText = sanitizeSpeakable(
-        `${target.author}, im aktuellen 30-Minuten-Fokus steht ${topRec.symbol} (${topRec.direction} um ${topRec.entryPrice}, Ziel ${topRec.takeProfit}). Fear & Greed liegt bei ${fg}.`,
-        340
+        `${target.author}, ${buildRemoteCueSentence({
+          symbol: spokenSym,
+          direction: dir,
+          venueHint: 'KRAKEN',
+          changePct: scopedChartCtx.changePct,
+          windowLabel: 'auf 24-Stunden-Sicht',
+        })}`,
+        260
       );
-    } else if (topMovers[0]) {
-      const m0 = topMovers[0];
+    } else if (exactRec || latestReport?.recommendations[0]) {
+      const rec = exactRec || latestReport!.recommendations[0];
+      const dir: RemoteCueDirection = rec.direction === 'SHORT' ? 'DOWN' : 'UP';
+      const mover = latestReport?.topMoversSummary?.find((m) => m.symbol === rec.symbol);
       answerText = sanitizeSpeakable(
-        `${target.author}, ${m0.symbol} notiert bei ${formatPriceStr(m0.price)} (${m0.changePct >= 0 ? '+' : ''}${m0.changePct.toFixed(1)}% in 24h) bei Fear & Greed ${fg}.`,
-        340
+        `${target.author}, ${buildRemoteCueSentence({
+          symbol: rec.symbol,
+          direction: dir,
+          venueHint: rec.catalyst,
+          changePct: mover?.changePct,
+          windowLabel: 'auf 24-Stunden-Sicht',
+        })}`,
+        260
       );
     } else {
       answerText = sanitizeSpeakable(
-        `${target.author}, der Gesamtmarkt zeigt aktuell Fear & Greed bei ${fg}; wir fokussieren auf saubere RVOL-Ausbrüche und enges Risiko-Management.`,
-        340
+        `${target.author}, aktuell ist noch keine ganz klare Richtung zu erkennen, lieber kurz abwarten.`,
+        260
       );
     }
   }
@@ -1005,6 +2027,10 @@ export async function generateLiveChatQaReply(
   target.answerText = answerText;
   target.answeredAt = Date.now();
   target.answeredBy = answeredBy;
+  target.focusMode = focusMode;
+  target.detectedIntent = detectedIntent;
+  target.resolvedSymbol = resolvedQuote?.symbol || askedAsset?.canonicalSymbol;
+  target.resolvedPrice = resolvedQuote?.price;
 
   return target;
 }
@@ -1026,6 +2052,13 @@ export function pruneStudioBroadcastMemory(aggressive = false): number {
     if (!oldest) break;
     seenYoutubeMsgIds.delete(oldest);
     removed++;
+  }
+  const now = Date.now();
+  for (const [k, entry] of LIVE_QUOTE_CACHE.entries()) {
+    if (aggressive || entry.expiresAt <= now) {
+      LIVE_QUOTE_CACHE.delete(k);
+      removed++;
+    }
   }
   return removed;
 }

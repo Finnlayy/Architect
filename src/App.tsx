@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   DataProviderId,
+  DataSourceQuality,
   TimeframeId,
   TradeDirectionMode,
   ExitModeId,
@@ -15,11 +16,10 @@ import {
   VoiceCommandBinding,
   PionexUniversePayload,
   FinanceNewsPayload,
-  AgentConvergenceDecision,
-  AgentConvergenceState,
-  AgentConvergenceTrigger,
-  AgentExecutionConfig,
-  AgentVote,
+  DualLoopTrigger,
+  MultiAgentDualLoopConfig,
+  MultiAgentDualLoopState,
+  NewsDebateDecision,
 } from './types/terminal';
 import {
   INITIAL_CLIENT_STRATEGIES,
@@ -44,9 +44,12 @@ import {
   fetchSystemMemoryStatus,
   triggerSystemGcSweep,
   SystemMemoryTelemetry,
-  fetchAgentConvergenceState,
-  updateAgentConvergenceConfig,
-  evaluateAgentConvergenceNow,
+  fetchMultiAgentDualLoopState,
+  updateMultiAgentDualLoopConfig,
+  runDualLoopDebateNow,
+  runDualLoopHindsightAuditNow,
+  toggleDualLoopLessonArmed,
+  deleteDualLoopLessonRule,
 } from './services/terminalClient';
 import {
   fetchPaperBridgeStatus,
@@ -58,18 +61,63 @@ import {
   PaperBookBracketDto,
 } from './services/krakenCliProxyRegistry';
 import { useKrakenStream } from './hooks/useKrakenStream';
-import { TerminalPipelineStrip } from './components/TerminalPipelineStrip';
 import { TerminalWorkspaceChart, ChartOpenPaperPosition } from './components/TerminalWorkspaceChart';
-import { TerminalDiagnosticsDrawer } from './components/TerminalDiagnosticsDrawer';
-import { TerminalCmcIntelligenceTab } from './components/TerminalCmcIntelligenceTab';
-import { TerminalPionexUniverseTab } from './components/TerminalPionexUniverseTab';
-import { EquityDrawdownHeatmap } from './components/EquityDrawdownHeatmap';
-import { DriveBlueprintModal } from './components/DriveBlueprintModal';
+import {
+  MTF_LAYER_PALETTE,
+  type MtfShadowLayerConfig,
+  type MtfTimeframeId,
+} from './features/lwc-chart/proChartContracts';
+import { MicroFrontendBoundary } from './components/MicroFrontendBoundary';
+import { isDocumentVisible } from './services/microFrontendTransport';
+import type { StudioPaperPositionItem } from './components/BacktestStudioWindow';
+import { ThemeSwitcherMenu } from './components/ThemeSwitcherMenu';
+import {
+  AppThemeId,
+  applyAppTheme,
+  loadSavedThemeId,
+} from './theme/themeStore';
+import { SymbolQuickSearch } from './components/SymbolQuickSearch';
 import { ArcadeAudioControl } from './components/ArcadeAudioControl';
-import { LiveCommentatorDesk } from './components/LiveCommentatorDesk';
-import { VoiceTeachModal } from './components/VoiceTeachModal';
-import { BroadcastStreamFullscreen } from './components/BroadcastStreamFullscreen';
-import { AgentConvergencePanel } from './components/AgentConvergencePanel';
+import { ShadingOpacityPopover } from './components/ShadingOpacityPopover';
+import { loadOverlayOpacity } from './theme/overlayOpacityStore';
+
+// Isolated lazy-loaded micro-frontend chunks (downloaded only when opened)
+const TerminalDiagnosticsDrawer = React.lazy(() =>
+  import('./components/TerminalDiagnosticsDrawer').then((m) => ({ default: m.TerminalDiagnosticsDrawer }))
+);
+const PaperLedgersDrawer = React.lazy(() =>
+  import('./components/PaperLedgersDrawer').then((m) => ({ default: m.PaperLedgersDrawer }))
+);
+const TerminalCmcIntelligenceTab = React.lazy(() =>
+  import('./components/TerminalCmcIntelligenceTab').then((m) => ({ default: m.TerminalCmcIntelligenceTab }))
+);
+const TerminalPionexUniverseTab = React.lazy(() =>
+  import('./components/TerminalPionexUniverseTab').then((m) => ({ default: m.TerminalPionexUniverseTab }))
+);
+const EquityDrawdownHeatmap = React.lazy(() =>
+  import('./components/EquityDrawdownHeatmap').then((m) => ({ default: m.EquityDrawdownHeatmap }))
+);
+const DriveBlueprintModal = React.lazy(() =>
+  import('./components/DriveBlueprintModal').then((m) => ({ default: m.DriveBlueprintModal }))
+);
+const LiveCommentatorDesk = React.lazy(() =>
+  import('./components/LiveCommentatorDesk').then((m) => ({ default: m.LiveCommentatorDesk }))
+);
+const VoiceTeachModal = React.lazy(() =>
+  import('./components/VoiceTeachModal').then((m) => ({ default: m.VoiceTeachModal }))
+);
+const BroadcastStreamFullscreen = React.lazy(() =>
+  import('./components/BroadcastStreamFullscreen').then((m) => ({ default: m.BroadcastStreamFullscreen }))
+);
+const BacktestStudioWindow = React.lazy(() =>
+  import('./components/BacktestStudioWindow').then((m) => ({ default: m.BacktestStudioWindow }))
+);
+const OptimizerBenchmarkWindow = React.lazy(() =>
+  import('./components/OptimizerBenchmarkWindow').then((m) => ({ default: m.OptimizerBenchmarkWindow }))
+);
+const MultiAgentDualLoopPanel = React.lazy(() =>
+  import('./components/MultiAgentDualLoopPanel').then((m) => ({ default: m.MultiAgentDualLoopPanel }))
+);
 import {
   TerminalNotificationBell,
   LiveEventToastStack,
@@ -90,6 +138,8 @@ import { searchDriveFiles, fetchFileContent } from './services/googleDrive';
 import { User } from 'firebase/auth';
 import { DriveBlueprintItem } from './types/trading';
 import {
+  Activity,
+  Cpu,
   Play,
   Square,
   Save,
@@ -101,6 +151,7 @@ import {
   ShieldAlert,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   Check,
   AlertTriangle,
@@ -118,7 +169,12 @@ import {
   Flame,
   Volume2,
   Radar,
+  Radio,
   Bot,
+  Layers,
+  PanelLeft,
+  PanelRight,
+  X,
 } from 'lucide-react';
 
 const PROVIDER_BADGE_STYLES: Record<DataProviderId, string> = {
@@ -138,7 +194,28 @@ const PROVIDER_BADGE_STYLES: Record<DataProviderId, string> = {
 const TIMEFRAMES: TimeframeId[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
 
 type BottomDockTab = 'TRADES' | 'AGENTS' | 'CMC' | 'PIONEX' | 'METRICS' | 'EXECUTION' | 'PINE';
-type LeftPaneMode = 'CONFIG' | 'SCREENER';
+type WorkspaceMode = 'TERMINAL' | 'BACKTEST' | 'OPTIMIZER' | 'LIVESTREAM';
+
+function deriveDataQualityFromBacktest(
+  res: BacktestResult | null | undefined
+): { dataSource: DataSourceQuality; isSynthetic: boolean } {
+  if (!res) return { dataSource: 'LIVE', isSynthetic: false };
+  if (typeof res.isSynthetic === 'boolean') {
+    const src: DataSourceQuality = res.isSynthetic
+      ? 'SYNTHETIC'
+      : res.dataSource || 'LIVE';
+    return { dataSource: src, isSynthetic: res.isSynthetic };
+  }
+  const trace = res.cascadeTrace || [];
+  if (trace.some((t) => t.status === 'SYNTHETIC')) {
+    return { dataSource: 'SYNTHETIC', isSynthetic: true };
+  }
+  const hasRealFallback = trace.some((t) => t.status === 'FALLBACK_NEXT');
+  return {
+    dataSource: res.dataSource || (hasRealFallback ? 'FALLBACK' : 'LIVE'),
+    isSynthetic: false,
+  };
+}
 
 export function App() {
   // 1. Persistent Store Initialization
@@ -163,6 +240,12 @@ export function App() {
   );
   const [activeProvider, setActiveProvider] = useState<DataProviderId>(
     initialLocal?.lastResults?.[activeStrategy.id]?.activeProvider || 'KRAKEN'
+  );
+  const [chartDataSource, setChartDataSource] = useState<DataSourceQuality>(
+    () => deriveDataQualityFromBacktest(initialLocal?.lastResults?.[activeStrategy.id]).dataSource
+  );
+  const [chartIsSynthetic, setChartIsSynthetic] = useState<boolean>(
+    () => deriveDataQualityFromBacktest(initialLocal?.lastResults?.[activeStrategy.id]).isSynthetic
   );
   const [cascadeTrace, setCascadeTrace] = useState<ProviderAttemptTrace[]>(
     initialLocal?.lastResults?.[activeStrategy.id]?.cascadeTrace || []
@@ -202,8 +285,62 @@ export function App() {
   const wsConnected = streamStatus === 'LIVE';
 
   // 6. UI Workspace Navigation State
-  const [leftPaneMode, setLeftPaneMode] = useState<LeftPaneMode>('CONFIG');
-  const [showAdvancedParams, setShowAdvancedParams] = useState<boolean>(false);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('TERMINAL');
+  const [mtfEnabled, setMtfEnabled] = useState<boolean>(false);
+  const [mtfLayers, setMtfLayers] = useState<MtfShadowLayerConfig[]>([]);
+  const mtfResetTo15mRef = useRef<(() => void) | null>(null);
+
+  const handleToggleMtfEnabled = useCallback(() => {
+    const turningOff = mtfEnabled;
+    setMtfEnabled(!turningOff);
+    if (turningOff && mtfResetTo15mRef.current) {
+      mtfResetTo15mRef.current();
+    }
+  }, [mtfEnabled]);
+
+  const handleToggleMtfShadowTimeframe = useCallback((tf: MtfTimeframeId) => {
+    setMtfLayers((prev) => {
+      const exists = prev.some((l) => l.timeframe === tf);
+      if (exists) {
+        return prev.filter((l) => l.timeframe !== tf);
+      }
+      const defaultOpacity = loadOverlayOpacity().defaultMtfOpacity;
+      return [...prev, { timeframe: tf, visible: true, opacity: defaultOpacity }];
+    });
+  }, []);
+
+  const handleToggleMtfLayerVisible = useCallback((tf: MtfTimeframeId) => {
+    setMtfLayers((prev) =>
+      prev.map((l) => (l.timeframe === tf ? { ...l, visible: !l.visible } : l))
+    );
+  }, []);
+
+  const handleSetMtfLayerOpacity = useCallback((tf: MtfTimeframeId, opacity: number) => {
+    const clamped = Math.round(Math.max(0, Math.min(1, opacity)) * 100) / 100;
+    setMtfLayers((prev) =>
+      prev.map((l) => (l.timeframe === tf ? { ...l, opacity: clamped } : l))
+    );
+  }, []);
+
+  const handleSetMtfLayerCandleStyle = useCallback(
+    (tf: MtfTimeframeId, candleStyle: MtfShadowLayerConfig['candleStyle']) => {
+      setMtfLayers((prev) =>
+        prev.map((l) => (l.timeframe === tf ? { ...l, candleStyle } : l))
+      );
+    },
+    []
+  );
+
+  const handleRemoveMtfLayer = useCallback((tf: MtfTimeframeId) => {
+    setMtfLayers((prev) => prev.filter((l) => l.timeframe !== tf));
+  }, []);
+
+  const [customCsvCandles, setCustomCsvCandles] = useState<{
+    fileName: string;
+    candles: OHLCVCandle[];
+  } | null>(null);
+  const customCsvCandlesRef = useRef<{ fileName: string; candles: OHLCVCandle[] } | null>(null);
+  customCsvCandlesRef.current = customCsvCandles;
   const [bottomTab, setBottomTab] = useState<BottomDockTab>('TRADES');
   const [selectedTradeId, setSelectedTradeId] = useState<string | null>(null);
   const [tradeFilter, setTradeFilter] = useState<'ALL' | 'LONG' | 'SHORT' | 'WIN' | 'LOSS'>('ALL');
@@ -212,6 +349,46 @@ export function App() {
   );
   const [pineCopied, setPineCopied] = useState<boolean>(false);
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState<boolean>(false);
+  const [isPaperLedgersOpen, setIsPaperLedgersOpen] = useState<boolean>(false);
+  const [appTheme, setAppTheme] = useState<AppThemeId>(() => loadSavedThemeId());
+
+  useEffect(() => {
+    applyAppTheme(appTheme);
+  }, [appTheme]);
+
+  // Persistent calm layout toggles (default collapsed for TradingView-style chart focus)
+  const [layoutPrefs, setLayoutPrefs] = useState<{
+    leftSidebarOpen: boolean;
+    rightSidebarOpen: boolean;
+    bottomDockOpen: boolean;
+  }>(() => {
+    try {
+      const raw = localStorage.getItem('omega_terminal_layout_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          leftSidebarOpen: Boolean(parsed?.leftSidebarOpen),
+          rightSidebarOpen: Boolean(parsed?.rightSidebarOpen),
+          bottomDockOpen: Boolean(parsed?.bottomDockOpen),
+        };
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return {
+      leftSidebarOpen: false,
+      rightSidebarOpen: false,
+      bottomDockOpen: false,
+    };
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('omega_terminal_layout_v1', JSON.stringify(layoutPrefs));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [layoutPrefs]);
   const [memoryTelemetry, setMemoryTelemetry] = useState<SystemMemoryTelemetry | null>(null);
   const [isDriveModalOpen, setIsDriveModalOpen] = useState<boolean>(false);
   const [driveUser, setDriveUser] = useState<User | null>(null);
@@ -222,7 +399,6 @@ export function App() {
     `[${new Date().toLocaleTimeString('de-DE')}] OMEGA NIO Terminal initialisiert · Isolierte Paper Books ($100.00 Basis / Strategie · Redis Data Lake) · Max Concurrent Trades Cap: 20`,
   ]);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeStrategyRef = useRef<StrategyDefinition>(activeStrategy);
   activeStrategyRef.current = activeStrategy;
   const knownAnomaliesRef = useRef<Set<string>>(new Set());
@@ -239,7 +415,17 @@ export function App() {
   const [activeToasts, setActiveToasts] = useState<TerminalNotificationItem[]>([]);
 
   // 7b. Live Voice-Out Commentator, Teachable Voice Commands & Fullscreen Stream State
-  const [isBroadcastFullscreen, setIsBroadcastFullscreen] = useState<boolean>(false);
+  const isBroadcastFullscreen = workspaceMode === 'LIVESTREAM';
+  const setIsBroadcastFullscreen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setWorkspaceMode((prev) => {
+        const cur = prev === 'LIVESTREAM';
+        const resolved = typeof next === 'function' ? next(cur) : next;
+        return resolved ? 'LIVESTREAM' : 'TERMINAL';
+      });
+    },
+    []
+  );
   const [isVoiceTeachModalOpen, setIsVoiceTeachModalOpen] = useState<boolean>(false);
   const [voiceSnap, setVoiceSnap] = useState<VoiceCommentatorSnapshot>(() =>
     voiceCommentatorService.getSnapshot()
@@ -256,16 +442,23 @@ export function App() {
   cmcDataRef.current = cmcData;
   const screenerStatusRef = useRef<ScreenerScheduleStatus | null>(null);
   screenerStatusRef.current = screenerStatus;
+  const pionexDataRef = useRef<PionexUniversePayload | null>(null);
+  pionexDataRef.current = pionexData;
+  const newsDataRef = useRef<FinanceNewsPayload | null>(null);
+  newsDataRef.current = newsData;
 
-  // 7c. Hybrid 5-Agent Market Convergence & Auto-Execution State
-  const [agentConvergenceState, setAgentConvergenceState] =
-    useState<AgentConvergenceState | null>(null);
-  const [isEvaluatingConvergence, setIsEvaluatingConvergence] = useState<boolean>(false);
-  const [convergenceError, setConvergenceError] = useState<string | null>(null);
-  const agentEvalInflightRef = useRef<boolean>(false);
-  const lastAgentEvalAtRef = useRef<number>(0);
-  const lastAgentTriggerKeyRef = useRef<string>('');
-  const agentSeededRef = useRef<boolean>(false);
+  // 7c. Dual-Loop Multi-Agent News Debate & CCXT-vs-Pionex Lead-Lag State
+  const [dualLoopState, setDualLoopState] =
+    useState<MultiAgentDualLoopState | null>(null);
+  const [isRunningDebate, setIsRunningDebate] = useState<boolean>(false);
+  const [isRunningHindsight, setIsRunningHindsight] = useState<boolean>(false);
+  const [dualLoopError, setDualLoopError] = useState<string | null>(null);
+  const debateInflightRef = useRef<boolean>(false);
+  const lastDebateAtRef = useRef<number>(0);
+  const debatedContentMapRef = useRef<Map<string, number>>(new Map());
+  const lastSpokenDebateIdRef = useRef<string>('');
+  const newsSeededRef = useRef<boolean>(false);
+  const chronicleSeededRef = useRef<boolean>(false);
 
   // 8. Auto-SL/TP Risk Brackets scoped per Strategy Book (`strategyId::PAIR`)
   const [paperBrackets, setPaperBrackets] = useState<Record<string, PaperBookBracketDto>>(() => {
@@ -323,6 +516,10 @@ export function App() {
       voiceCommandListener.stop();
     };
   }, []);
+
+  useEffect(() => {
+    voiceCommentatorService.setStreamingModeActive(isBroadcastFullscreen);
+  }, [isBroadcastFullscreen]);
 
   useEffect(() => {
     voiceCommandListener.setCommands(voiceCommands);
@@ -463,7 +660,7 @@ export function App() {
             fetchSystemMemoryStatus().catch(() => null),
             fetchPionexUniverse().catch(() => null),
             fetchFinanceNews().catch(() => null),
-            fetchAgentConvergenceState().catch(() => null),
+            fetchMultiAgentDualLoopState().catch(() => null),
           ]);
         if (!mounted) return;
 
@@ -504,8 +701,30 @@ export function App() {
           setNewsData(newsPayload);
         }
         if (convPayload) {
-          setAgentConvergenceState(convPayload);
+          setDualLoopState(convPayload);
+          const nowTs = Date.now();
+          for (const d of convPayload.debateHistory || []) {
+            if (nowTs - d.timestamp <= 15 * 60 * 1000) {
+              const maskNumeric = d.trigger === 'RVOL_SPIKE' || d.trigger === 'TELEPROMPTER';
+              const rawHead = (d.headline || '').toLowerCase();
+              const clean = (maskNumeric ? rawHead.replace(/[$€£+-]?\d+(?:[.,]\d+)?%?/g, '#') : rawHead)
+                .replace(/[^a-z0-9äöüß#/ ]+/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 140);
+              debatedContentMapRef.current.set(`SIG:${d.symbol.toUpperCase()}::${clean}`, d.timestamp);
+            }
+          }
+          if (convPayload.latestDebate?.id) {
+            lastSpokenDebateIdRef.current = convPayload.latestDebate.id;
+          }
         }
+        voiceCommentatorService.ingestLiveFeedSnapshot({
+          screenerStatus: screenerData || null,
+          pionexData: pionexPayload || null,
+          newsData: newsPayload || null,
+          cmcData: cmcPayload || null,
+        });
       } catch (err: any) {
         appendLog(`Bootstrap-Hinweis: ${err.message}`);
       }
@@ -539,9 +758,10 @@ export function App() {
   // Guarded with an in-flight lock (isPollingRef) so overlapping requests never accumulate over 24/7 operation.
   useEffect(() => {
     const timer = setInterval(async () => {
-      if (isPollingRef.current) return;
+      if (!isDocumentVisible() || isPollingRef.current) return;
       isPollingRef.current = true;
       pollCycleCountRef.current += 1;
+      const shouldPollPionex = pollCycleCountRef.current % 2 === 0;
       const shouldPollCmc = pollCycleCountRef.current % 3 === 0;
       const currentStrat = activeStrategyRef.current;
 
@@ -552,7 +772,7 @@ export function App() {
             fetchPaperBridgeStatus(currentStrat.id, currentStrat.initialCapital).catch(() => null),
             fetchSystemMemoryStatus().catch(() => null),
             shouldPollCmc ? fetchCmcIntelligence().catch(() => null) : Promise.resolve(null),
-            shouldPollCmc ? fetchPionexUniverse().catch(() => null) : Promise.resolve(null),
+            shouldPollPionex ? fetchPionexUniverse().catch(() => null) : Promise.resolve(null),
             shouldPollCmc ? fetchFinanceNews().catch(() => null) : Promise.resolve(null),
           ]);
         if (screenerData) {
@@ -590,20 +810,6 @@ export function App() {
                 firstNewAnomalyTicker.symbol
               );
             }
-          }
-
-          // Feed new Chronicle of Events into Live Voice Commentator (strictly excludes Paper Fills & Backtests)
-          if (
-            voiceCommentatorService.isVoiceModeEnabled() &&
-            screenerData.chronicle &&
-            screenerData.chronicle.length > 0
-          ) {
-            const latestChronicle = screenerData.chronicle[0];
-            voiceCommentatorService.enqueueChronicleEvent(
-              latestChronicle,
-              cmcDataRef.current,
-              false
-            );
           }
         }
         if (bridgeData && (!bridgeData.strategyId || bridgeData.strategyId === activeStrategyRef.current.id || bridgeData.strategyId === activeStrategyRef.current.id.replace(/[^a-zA-Z0-9_-]/g, '_'))) {
@@ -650,26 +856,20 @@ export function App() {
         }
         if (cmcPayload) {
           setCmcData(cmcPayload);
-          if (voiceCommentatorService.isVoiceModeEnabled() && cmcPayload.signals.length > 0) {
-            voiceCommentatorService.enqueueCommunitySignal(
-              cmcPayload.signals[0],
-              cmcPayload,
-              false
-            );
-          }
         }
         if (pionexPayload) {
           setPionexData(pionexPayload);
         }
         if (newsPayload) {
           setNewsData(newsPayload);
-          if (voiceCommentatorService.isVoiceModeEnabled() && newsPayload.items.length > 0) {
-            voiceCommentatorService.enqueueFinanceNews(
-              newsPayload.items[0],
-              cmcDataRef.current,
-              false
-            );
-          }
+        }
+        if (screenerData || cmcPayload || pionexPayload || newsPayload) {
+          voiceCommentatorService.ingestLiveFeedSnapshot({
+            screenerStatus: screenerData || screenerStatusRef.current,
+            pionexData: pionexPayload || pionexDataRef.current,
+            newsData: newsPayload || newsDataRef.current,
+            cmcData: cmcPayload || cmcDataRef.current,
+          });
         }
       } catch {
         // Silent background refresh
@@ -695,184 +895,297 @@ export function App() {
     }
   }, [appendLog]);
 
-  // Evaluate 5-Agent Convergence over Pure Teleprompter Feed + Risk-Capped Paper Auto-Execution
-  const handleRunAgentConvergence = useCallback(
+  // Loop 1 Polarized News Debate (<3s) + Isolated Paper-Book Auto-Execution
+  const handleRunDualLoopDebate = useCallback(
     async (
-      trigger: AgentConvergenceTrigger,
-      scriptOverride?: string,
-      symbolOverride?: string
+      trigger: DualLoopTrigger,
+      headlineOverride?: string,
+      symbolOverride?: string,
+      newsSourceOverride?: string
     ) => {
-      if (agentEvalInflightRef.current) return;
-      agentEvalInflightRef.current = true;
-      setIsEvaluatingConvergence(true);
-      setConvergenceError(null);
+      if (debateInflightRef.current) return;
+      debateInflightRef.current = true;
+      setIsRunningDebate(true);
+      setDualLoopError(null);
 
       const currentStrat = activeStrategyRef.current;
       const targetSym = (symbolOverride || currentStrat.symbol || 'BTC/USD').trim();
       const latestVoice = voiceCommentatorService.getSnapshot();
-      const fallbackScript =
-        scriptOverride ||
-        latestVoice.currentItem?.spokenText ||
+      const fallbackHeadline =
+        headlineOverride ||
+        newsDataRef.current?.items?.[0]?.title ||
         latestVoice.currentItem?.headline ||
         screenerStatusRef.current?.chronicle?.[0]?.headline ||
-        `Echtzeit-Überwachung auf ${targetSym}`;
+        `Echtzeit-News & Orderflow Check für ${targetSym}`;
 
       try {
-        const res = await evaluateAgentConvergenceNow({
+        const res = await runDualLoopDebateNow({
           activeSymbol: targetSym,
-          teleprompterScript: fallbackScript,
+          headline: fallbackHeadline,
+          newsSource: newsSourceOverride || newsDataRef.current?.items?.[0]?.sourceLabel,
           trigger,
           strategyId: currentStrat.id,
           initialCapital: currentStrat.initialCapital,
         });
-        lastAgentEvalAtRef.current = Date.now();
-        setAgentConvergenceState(res.state);
+        lastDebateAtRef.current = Date.now();
+        setDualLoopState(res.state);
 
         const dec = res.decision;
-        if (dec.executionRecord?.status === 'EXECUTED') {
-          arcadeSoundEngine.play('ORDER_FILL', { isBackground: true });
-          const ex = dec.executionRecord;
-          setPaperBrackets((prev) => ({
-            ...prev,
-            [`${currentStrat.id}::${ex.symbol}`]: {
-              strategyId: currentStrat.id,
-              pair: ex.symbol,
-              stopLossPrice: ex.stopLoss,
-              takeProfitPrice: ex.takeProfit,
-              isBreakEven: false,
-              updatedAt: Date.now(),
-            },
-          }));
-          const refreshedBridge = await fetchPaperBridgeStatus(
-            currentStrat.id,
-            currentStrat.initialCapital
-          ).catch(() => null);
-          if (refreshedBridge) {
-            setPaperBridge(refreshedBridge);
-            lastExecutionTxidRef.current = refreshedBridge.lastExecution?.txid ?? null;
+        const maskNumeric = dec.trigger === 'RVOL_SPIKE' || dec.trigger === 'TELEPROMPTER';
+        const rawDecHead = (dec.headline || '').toLowerCase();
+        const decClean = (
+          maskNumeric ? rawDecHead.replace(/[$€£+-]?\d+(?:[.,]\d+)?%?/g, '#') : rawDecHead
+        )
+          .replace(/[^a-z0-9äöüß#/ ]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 140);
+        debatedContentMapRef.current.set(
+          `SIG:${dec.symbol.toUpperCase()}::${decClean}`,
+          Date.now()
+        );
+
+        if (!res.deduplicated) {
+          if (dec.executionRecord?.status === 'EXECUTED') {
+            arcadeSoundEngine.play('ORDER_FILL', { isBackground: true });
+            const ex = dec.executionRecord;
+            setPaperBrackets((prev) => ({
+              ...prev,
+              [`${currentStrat.id}::${ex.symbol}`]: {
+                strategyId: currentStrat.id,
+                pair: ex.symbol,
+                stopLossPrice: ex.stopLoss,
+                takeProfitPrice: ex.takeProfit,
+                isBreakEven: false,
+                updatedAt: Date.now(),
+              },
+            }));
+            const refreshedBridge = await fetchPaperBridgeStatus(
+              currentStrat.id,
+              currentStrat.initialCapital
+            ).catch(() => null);
+            if (refreshedBridge) {
+              setPaperBridge(refreshedBridge);
+              lastExecutionTxidRef.current = refreshedBridge.lastExecution?.txid ?? null;
+            }
+            pushNotification(
+              'ORDER_FILL',
+              `Loop-1 Paper Fill: ${ex.direction} ${ex.symbol}`,
+              `Judge ${Math.round(dec.judge.confidence * 100)}% (${ex.targetExchange}) · Fee $${ex.feeUsd.toFixed(2)} + Slip $${ex.slippageUsd.toFixed(2)}`,
+              ex.symbol
+            );
+            appendLog(
+              `[LOOP-1 JUDGE EXEC] ${ex.direction} ${ex.symbol} @ $${ex.price.toFixed(2)} auf ${ex.targetExchange} (Fee $${ex.feeUsd.toFixed(2)}, ${dec.totalLatencyMs}ms)`
+            );
+          } else if (dec.bear.vetoRecommendation || dec.judge.decision === 'NO_TRADE') {
+            arcadeSoundEngine.play('STOP_LOSS', { isBackground: true });
+            appendLog(
+              `[LOOP-1 NO_TRADE] ${dec.symbol}: ${dec.judge.reasoning_summary} (${dec.totalLatencyMs}ms)`
+            );
           }
-          pushNotification(
-            'ORDER_FILL',
-            `5-Agent Auto-Paper Fill: ${ex.direction} ${ex.symbol}`,
-            `Konvergenz ${dec.convergencePct}% · Entry $${ex.price.toFixed(2)} · SL $${ex.stopLoss.toFixed(2)} · TP $${ex.takeProfit.toFixed(2)}`,
-            ex.symbol
-          );
-          appendLog(
-            `[5-AGENTEN AUTO-EXECUTION] ${ex.direction} ${ex.symbol} @ $${ex.price.toFixed(2)} ($${ex.costUsd.toFixed(2)}) · Konvergenz ${dec.convergencePct}%`
-          );
-        } else if (dec.riskCorsetVetoed) {
-          arcadeSoundEngine.play('STOP_LOSS', { isBackground: true });
-          appendLog(
-            `[5-AGENTEN VETO] ${dec.context.symbol}: ${dec.vetoReason || 'Risiko-Korsett blockiert.'}`
-          );
-        } else if (dec.tradeSetup) {
-          arcadeSoundEngine.play('TAKE_PROFIT', { isBackground: true });
-          appendLog(
-            `[5-AGENTEN KONVERGENZ ${dec.convergencePct}%] ${dec.tradeSetup.symbol} ${dec.tradeSetup.direction} · Entry ${dec.tradeSetup.entryStr} · SL ${dec.tradeSetup.stopLossStr} · TP ${dec.tradeSetup.takeProfitStr}`
-          );
         }
 
-        if (
+        const shouldSpeak =
           res.state.config.autoSpeakDebate &&
-          (isBroadcastFullscreenRef.current || voiceCommentatorService.isVoiceModeEnabled())
-        ) {
-          voiceCommentatorService.announceAgentConvergenceDebate(
-            dec,
-            trigger === 'MANUAL'
-          );
+          (isBroadcastFullscreenRef.current || voiceCommentatorService.isVoiceModeEnabled()) &&
+          (trigger === 'MANUAL' || (!res.deduplicated && dec.id !== lastSpokenDebateIdRef.current));
+
+        if (shouldSpeak) {
+          lastSpokenDebateIdRef.current = dec.id;
+          voiceCommentatorService.announceDualLoopDebate(dec, trigger === 'MANUAL');
         }
       } catch (err: any) {
-        setConvergenceError(err?.message || '5-Agenten Konvergenz-Fehler.');
+        setDualLoopError(err?.message || 'Loop-1 News-Debatte fehlgeschlagen.');
       } finally {
-        agentEvalInflightRef.current = false;
-        setIsEvaluatingConvergence(false);
+        debateInflightRef.current = false;
+        setIsRunningDebate(false);
       }
     },
     [appendLog, pushNotification]
   );
 
-  const handleUpdateAgentConfig = useCallback(
-    async (patch: Partial<AgentExecutionConfig>) => {
+  const handleRunHindsightAudit = useCallback(
+    async (symbolOverride?: string) => {
+      if (isRunningHindsight) return;
+      setIsRunningHindsight(true);
+      setDualLoopError(null);
       try {
-        const res = await updateAgentConvergenceConfig(patch);
-        setAgentConvergenceState(res.state);
+        const targetSym = symbolOverride || activeStrategyRef.current.symbol || 'BTC/USD';
+        const res = await runDualLoopHindsightAuditNow(targetSym);
+        setDualLoopState(res.state);
+        arcadeSoundEngine.play('UI_FEEDBACK');
+        appendLog(
+          `[LOOP-2 HINDSIGHT] ${res.audit.symbol}: ${res.audit.was_profitable_opportunity ? 'PROFITABEL' : 'GEBÜHREN-FALLE'} (${res.audit.net_edge_percent.toFixed(2)}%) — Regel gespeichert (Disarmed)`
+        );
+      } catch (err: any) {
+        setDualLoopError(err?.message || 'Hindsight-Audit fehlgeschlagen.');
+      } finally {
+        setIsRunningHindsight(false);
+      }
+    },
+    [appendLog, isRunningHindsight]
+  );
+
+  const handleToggleRuleArmed = useCallback(async (lessonId: string, armed: boolean) => {
+    try {
+      const res = await toggleDualLoopLessonArmed(lessonId, armed);
+      setDualLoopState(res.state);
+      arcadeSoundEngine.play('UI_FEEDBACK');
+    } catch (err: any) {
+      setDualLoopError(err?.message || 'Regel-Status konnte nicht geändert werden.');
+    }
+  }, []);
+
+  const handleDeleteRule = useCallback(async (lessonId: string) => {
+    try {
+      const res = await deleteDualLoopLessonRule(lessonId);
+      setDualLoopState(res.state);
+    } catch (err: any) {
+      setDualLoopError(err?.message || 'Regel konnte nicht gelöscht werden.');
+    }
+  }, []);
+
+  const handleUpdateDualLoopConfig = useCallback(
+    async (patch: Partial<MultiAgentDualLoopConfig>) => {
+      try {
+        const res = await updateMultiAgentDualLoopConfig(patch);
+        setDualLoopState(res.state);
         arcadeSoundEngine.play('UI_FEEDBACK');
       } catch (err: any) {
-        setConvergenceError(err?.message || 'Konfiguration konnte nicht gespeichert werden.');
+        setDualLoopError(err?.message || 'Konfiguration konnte nicht gespeichert werden.');
       }
     },
     []
   );
 
-  // Event-triggered pipeline watcher: fires when Teleprompter script updates or RVOL/Macro event arrives
-  // Strictly ignores AGENT_CONVERGENCE / AGENT_PERSONA / CUSTOM_SPEAK items to prevent feedback loops.
+  // Background poll for live CCXT vs. Pionex Lead-Lag matrix & Loop-2 Hindsight audits
   useEffect(() => {
-    const activeVoiceItem = voiceSnap.currentItem;
+    const intervalMs = bottomTab === 'AGENTS' || isBroadcastFullscreen ? 5000 : 15000;
+    const timer = window.setInterval(() => {
+      if (!isDocumentVisible()) return;
+      fetchMultiAgentDualLoopState()
+        .then((s) => setDualLoopState(s))
+        .catch(() => {});
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [bottomTab, isBroadcastFullscreen]);
+
+  // Event-triggered Loop-1 News Debate watcher on genuine breaking headlines / RVOL anomalies
+  useEffect(() => {
     const latestChronicle = screenerStatus?.chronicle?.[0];
     const latestNews = newsData?.items?.[0];
+    const now = Date.now();
+    const DEDUPE_TTL_MS = 15 * 60 * 1000;
 
-    let candidateKey = '';
-    let trigger: AgentConvergenceTrigger | null = null;
-    let scriptText = '';
-    let sym: string | undefined;
-
-    if (
-      activeVoiceItem &&
-      activeVoiceItem.eventType !== 'AGENT_CONVERGENCE' &&
-      activeVoiceItem.eventType !== 'AGENT_PERSONA' &&
-      activeVoiceItem.eventType !== 'CUSTOM_SPEAK'
-    ) {
-      candidateKey = `TP:${activeVoiceItem.id}`;
-      trigger = 'TELEPROMPTER';
-      scriptText = activeVoiceItem.spokenText || activeVoiceItem.headline;
-      if (
-        activeVoiceItem.symbol &&
-        !['DESK', 'LIVE Q&A', 'GLOBAL', 'MACRO', 'CRYPTO'].includes(
-          activeVoiceItem.symbol.toUpperCase()
-        )
-      ) {
-        sym = activeVoiceItem.symbol;
-      }
-    } else if (
-      latestChronicle &&
-      /RVOL|BREAKOUT|SPIKE|ANOMAL|SURGE|WHALE/i.test(
-        `${latestChronicle.headline} ${latestChronicle.detail}`
+    const toSig = (sym: string, text: string, maskNumeric: boolean) => {
+      const rawText = (text || '').toLowerCase();
+      const normalized = (
+        maskNumeric ? rawText.replace(/[$€£+-]?\d+(?:[.,]\d+)?%?/g, '#') : rawText
       )
-    ) {
-      candidateKey = `CHR:${latestChronicle.id}`;
-      trigger = 'RVOL_SPIKE';
-      scriptText = `${latestChronicle.symbol}: ${latestChronicle.headline} — ${latestChronicle.detail}`;
-      sym = latestChronicle.symbol;
-    } else if (latestNews) {
-      candidateKey = `NWS:${latestNews.id}`;
-      trigger = 'MACRO_EVENT';
-      scriptText = `${latestNews.symbol}: ${latestNews.title}. ${latestNews.summary}`;
+        .replace(/[^a-z0-9äöüß#/ ]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 140);
+      return `SIG:${sym.toUpperCase()}::${normalized}`;
+    };
+
+    const chronicleIsAnomaly = Boolean(
+      latestChronicle &&
+        /RVOL|BREAKOUT|SPIKE|ANOMAL|SURGE|WHALE/i.test(
+          `${latestChronicle.headline} ${latestChronicle.detail}`
+        )
+    );
+    const chronicleHeadline = latestChronicle
+      ? `${latestChronicle.headline} — ${latestChronicle.detail}`
+      : '';
+    const chronicleKeys =
+      latestChronicle && chronicleIsAnomaly
+        ? [
+            `CHR:${latestChronicle.symbol.toUpperCase()}:${latestChronicle.eventType}`,
+            toSig(latestChronicle.symbol, chronicleHeadline, true),
+          ]
+        : [];
+
+    const newsSym =
+      latestNews?.symbol &&
+      !['MACRO', 'GLOBAL', 'MARKET', 'CRYPTO'].includes(latestNews.symbol.toUpperCase())
+        ? latestNews.symbol.toUpperCase()
+        : (activeStrategyRef.current.symbol || 'BTC/USD').toUpperCase();
+    const newsKeys = latestNews
+      ? [`NWS:${latestNews.id}`, toSig(newsSym, latestNews.title, false)]
+      : [];
+
+    // Seed each feed independently on first arrival so existing feed items do not trigger startup debates
+    let seededAny = false;
+    if (!newsSeededRef.current && newsKeys.length > 0) {
+      newsSeededRef.current = true;
+      for (const k of newsKeys) {
+        debatedContentMapRef.current.set(k, now);
+      }
+      seededAny = true;
+    }
+    if (!chronicleSeededRef.current && latestChronicle) {
+      chronicleSeededRef.current = true;
+      for (const k of chronicleKeys) {
+        debatedContentMapRef.current.set(k, now);
+      }
+      seededAny = true;
+    }
+    if (seededAny && newsKeys.length + chronicleKeys.length === 0) return;
+    if (seededAny && !latestNews && !chronicleIsAnomaly) return;
+
+    if (dualLoopState?.config && !dualLoopState.config.autoDebateOnNews) return;
+    if (now - lastDebateAtRef.current < 60_000) return;
+
+    const isFresh = (keys: string[]) =>
+      keys.length > 0 &&
+      keys.every((k) => {
+        const prevAt = debatedContentMapRef.current.get(k);
+        return !prevAt || now - prevAt > DEDUPE_TTL_MS;
+      });
+
+    let chosenTrigger: DualLoopTrigger | null = null;
+    let chosenHeadline = '';
+    let chosenSource = '';
+    let chosenSym: string | undefined;
+    let chosenKeys: string[] = [];
+
+    if (latestNews && isFresh(newsKeys)) {
+      chosenTrigger = 'NEWS';
+      chosenHeadline = latestNews.title;
+      chosenSource = latestNews.sourceLabel;
       if (
         latestNews.symbol &&
         !['MACRO', 'GLOBAL', 'MARKET', 'CRYPTO'].includes(latestNews.symbol.toUpperCase())
       ) {
-        sym = latestNews.symbol;
+        chosenSym = latestNews.symbol;
       }
+      chosenKeys = newsKeys;
+    } else if (latestChronicle && chronicleIsAnomaly && isFresh(chronicleKeys)) {
+      chosenTrigger = 'RVOL_SPIKE';
+      chosenHeadline = chronicleHeadline;
+      chosenSource = 'Chronicle Feed';
+      chosenSym = latestChronicle.symbol;
+      chosenKeys = chronicleKeys;
     }
 
-    if (!candidateKey || !trigger) return;
+    if (!chosenTrigger || chosenKeys.length === 0) return;
 
-    if (!agentSeededRef.current) {
-      agentSeededRef.current = true;
-      lastAgentTriggerKeyRef.current = candidateKey;
-      return;
+    for (const k of chosenKeys) {
+      debatedContentMapRef.current.set(k, now);
+    }
+    while (debatedContentMapRef.current.size > 120) {
+      const oldest = debatedContentMapRef.current.keys().next().value;
+      if (!oldest) break;
+      debatedContentMapRef.current.delete(oldest);
     }
 
-    if (candidateKey === lastAgentTriggerKeyRef.current) return;
-    if (Date.now() - lastAgentEvalAtRef.current < 20_000) return;
-
-    lastAgentTriggerKeyRef.current = candidateKey;
-    void handleRunAgentConvergence(trigger, scriptText, sym);
+    void handleRunDualLoopDebate(chosenTrigger, chosenHeadline, chosenSym, chosenSource);
   }, [
-    voiceSnap.currentItem,
     screenerStatus?.chronicle,
     newsData?.items,
-    handleRunAgentConvergence,
+    dualLoopState?.config,
+    handleRunDualLoopDebate,
   ]);
 
   const handleRefreshCmc = async () => {
@@ -992,22 +1305,45 @@ export function App() {
       appendLog(
         `Starte Backtest "${targetStrat.name}" auf ${targetStrat.symbol} (${targetStrat.timeframe}) · Kapital: $${targetStrat.initialCapital.toFixed(2)} · Max Trades: ${targetStrat.maxConcurrentTrades}/20`
       );
-      const result = await executeBacktestJob(targetStrat, controller.signal);
+      const result = await executeBacktestJob(
+        targetStrat,
+        controller.signal,
+        customCsvCandlesRef.current?.candles
+      );
       if (abortControllerRef.current !== controller) return;
+
+      const resolvedStrat =
+        result.symbol && result.symbol !== targetStrat.symbol
+          ? { ...targetStrat, symbol: result.symbol }
+          : targetStrat;
+
+      const quality = customCsvCandlesRef.current
+        ? { dataSource: 'LIVE' as DataSourceQuality, isSynthetic: false }
+        : deriveDataQualityFromBacktest(result);
 
       setBacktestResult(result);
       setCandles(result.candles);
       setActiveProvider(result.activeProvider);
+      setChartDataSource(quality.dataSource);
+      setChartIsSynthetic(quality.isSynthetic);
+      voiceCommentatorService.setActiveChartDataQuality(
+        resolvedStrat.symbol,
+        quality.dataSource,
+        quality.isSynthetic
+      );
       setCascadeTrace(result.cascadeTrace);
       setLastDataTimestamp(result.executedAt);
       setEditablePineScript(result.pineScriptV6);
       setSelectedTradeId(null);
+      if (resolvedStrat !== targetStrat) {
+        setActiveStrategy(resolvedStrat);
+      }
 
       setStrategies((prev) => {
-        const exists = prev.some((s) => s.id === targetStrat.id);
+        const exists = prev.some((s) => s.id === resolvedStrat.id);
         return exists
-          ? prev.map((s) => (s.id === targetStrat.id ? targetStrat : s))
-          : [targetStrat, ...prev];
+          ? prev.map((s) => (s.id === resolvedStrat.id ? resolvedStrat : s))
+          : [resolvedStrat, ...prev];
       });
 
       if (!options?.silent) {
@@ -1031,7 +1367,7 @@ export function App() {
       }
 
       appendLog(
-        `Backtest abgeschlossen [${result.activeProvider}]: ${result.metrics.totalTrades} Trades · Net PnL: $${result.metrics.netProfitUsd.toFixed(2)} (${result.metrics.netReturnPct.toFixed(2)}%) · Gefiltert (Max 20 Cap): ${result.metrics.filteredByMax20Cap}`
+        `Backtest abgeschlossen [${result.activeProvider} · ${quality.dataSource}]: ${result.metrics.totalTrades} Trades · Net PnL: $${result.metrics.netProfitUsd.toFixed(2)} (${result.metrics.netReturnPct.toFixed(2)}%) · Gefiltert (Max 20 Cap): ${result.metrics.filteredByMax20Cap}`
       );
     } catch (err: any) {
       if (err.name === 'AbortError') {
@@ -1076,6 +1412,10 @@ export function App() {
     const baseStrat = activeStrategyRef.current;
     const normalizedSym = newSymbol.toUpperCase().trim();
     if (!normalizedSym) return;
+    if (normalizedSym !== baseStrat.symbol.toUpperCase() && customCsvCandlesRef.current) {
+      setCustomCsvCandles(null);
+      customCsvCandlesRef.current = null;
+    }
     const updated: StrategyDefinition = {
       ...baseStrat,
       symbol: normalizedSym,
@@ -1083,7 +1423,17 @@ export function App() {
       updatedAt: Date.now(),
     };
     setActiveStrategy(updated);
-    await handleRunBacktest(updated, options);
+    await handleRunBacktest(updated, {
+      ...options,
+      forceRestart: options?.forceRestart ?? true,
+    });
+  };
+
+  mtfResetTo15mRef.current = () => {
+    const current = activeStrategyRef.current;
+    if (current.timeframe !== '15m') {
+      void handleSymbolOrTimeframeChange(current.symbol, '15m');
+    }
   };
 
   // Voice Command Action Dispatcher (Teachable Commands via STT or Audio Signature Fallback)
@@ -1131,8 +1481,12 @@ export function App() {
     voiceCommandListener.setOnMatch((cmd) => {
       executeVoiceCommandAction(cmd);
     });
+    voiceCommandListener.setOnPromptTranscript((transcript) => {
+      voiceCommentatorService.submitUserVoicePrompt(transcript);
+    });
     return () => {
       voiceCommandListener.setOnMatch(null);
+      voiceCommandListener.setOnPromptTranscript(null);
     };
   }, [executeVoiceCommandAction]);
 
@@ -1265,6 +1619,25 @@ export function App() {
     e.target.value = '';
   };
 
+  const handleApplyOptimizedStrategy = (
+    updatedStrategy: StrategyDefinition,
+    generatedPineV6: string,
+    noticeMsg: string
+  ) => {
+    setActiveStrategy(updatedStrategy);
+    setEditablePineScript(generatedPineV6);
+    setStrategies((prev) =>
+      prev.some((s) => s.id === updatedStrategy.id)
+        ? prev.map((s) => (s.id === updatedStrategy.id ? updatedStrategy : s))
+        : [updatedStrategy, ...prev]
+    );
+    void persistStrategyToBackend(updatedStrategy);
+    arcadeSoundEngine.play('SUCCESS_FANFARE');
+    setStatusNotice(noticeMsg);
+    appendLog(`[OPTIMIZER TRANSFER] ${noticeMsg}`);
+    void handleRunBacktest(updatedStrategy, { forceRestart: true });
+  };
+
   // Screener Manual Scan & Schedule Toggle
   const handleManualScreenerRefresh = async () => {
     if (isScreenerRefreshing) return;
@@ -1321,6 +1694,11 @@ export function App() {
       );
       return;
     }
+    const prevPositionSnapshot =
+      side === 'sell'
+        ? paperOpenPositions.find((p) => p.pair.toUpperCase() === targetSymbol.toUpperCase())
+        : undefined;
+
     setIsSubmittingOrder(true);
     setErrorBanner(null);
     try {
@@ -1369,6 +1747,24 @@ export function App() {
           [`${currentStratId}::${targetPair}`]: nextBracket,
         }));
         void saveStrategyPaperBracket(currentStratId, targetPair, nextBracket);
+      } else if (side === 'sell' && prevPositionSnapshot && prevPositionSnapshot.entry_price > 0) {
+        const entryPx = Number(prevPositionSnapshot.entry_price);
+        const closedQty = Number(prevPositionSnapshot.vol ?? prevPositionSnapshot.volume ?? dispVol ?? 0);
+        const pnlUsd = (execPrice - entryPx) * closedQty;
+        const pnlPct = entryPx > 0 ? ((execPrice - entryPx) / entryPx) * 100 : 0;
+        voiceCommentatorService.announceClosedTradeFazit({
+          closeId: res.txid || `MANUAL-${Date.now()}`,
+          symbol: res.symbol || targetSymbol,
+          side: 'LONG',
+          entryPrice: entryPx,
+          exitPrice: execPrice,
+          qty: closedQty,
+          pnlUsd,
+          pnlPct,
+          closeReason: 'MANUAL_EXIT',
+          strategyName: activeStrategy.name,
+          timeframe: activeStrategy.timeframe,
+        });
       }
 
       arcadeSoundEngine.play('ORDER_FILL');
@@ -1394,6 +1790,7 @@ export function App() {
   // Emergency Kill Switch (Flatten Open Trades on Active Strategy Paper Book)
   const handleEmergencyFlattenAll = async () => {
     arcadeSoundEngine.play('CRITICAL_ALARM', { force: true });
+    const preFlattenPositions = [...paperOpenPositions];
     try {
       const res = await triggerEmergencyFlatten(activeStrategy.id);
       const updatedBridge = await fetchPaperBridgeStatus(
@@ -1409,6 +1806,28 @@ export function App() {
         }
         return next;
       });
+      for (const pos of preFlattenPositions.slice(0, 3)) {
+        const entryPx = Number(pos.entry_price || 0);
+        const exitPx = Number(wsMarkets[pos.pair]?.lastPrice || pos.current_price || entryPx);
+        const qty = Number(pos.vol ?? pos.volume ?? 0);
+        if (entryPx > 0 && exitPx > 0) {
+          const pnlUsd = (exitPx - entryPx) * qty;
+          const pnlPct = ((exitPx - entryPx) / entryPx) * 100;
+          voiceCommentatorService.announceClosedTradeFazit({
+            closeId: `FLATTEN-${pos.pair}-${Date.now()}`,
+            symbol: pos.pair,
+            side: 'LONG',
+            entryPrice: entryPx,
+            exitPrice: exitPx,
+            qty,
+            pnlUsd,
+            pnlPct,
+            closeReason: 'EMERGENCY_FLATTEN',
+            strategyName: activeStrategy.name,
+            timeframe: activeStrategy.timeframe,
+          });
+        }
+      }
       pushNotification(
         'CRITICAL_ALARM',
         'EMERGENCY KILL SWITCH AUSGEFÜHRT',
@@ -1478,6 +1897,55 @@ export function App() {
       rows.find((r) => r.symbol.toUpperCase() === activeStrategy.symbol.toUpperCase()) || null
     );
   }, [screenerStatus, activeStrategy.symbol]);
+
+  const compactRailSymbols = useMemo(() => {
+    const seen = new Set<string>();
+    const items: Array<{
+      symbol: string;
+      price: number | null;
+      change24hPct: number | null;
+      provider: string;
+    }> = [];
+
+    for (const row of screenerStatus?.tickers || []) {
+      const key = row.symbol.toUpperCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        symbol: row.symbol,
+        price: row.price,
+        change24hPct: row.change24hPct,
+        provider: row.provider,
+      });
+    }
+
+    const fallbackSymbols = [
+      activeStrategy.symbol,
+      ...strategies.map((s) => s.symbol),
+      'BTC/USD',
+      'ETH/USD',
+      'SOL/USD',
+      'XRP/USD',
+      'NVDA',
+      'AAPL',
+      'EUR/USD',
+    ];
+    for (const sym of fallbackSymbols) {
+      const clean = (sym || '').trim();
+      if (!clean) continue;
+      const key = clean.toUpperCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        symbol: clean,
+        price: null,
+        change24hPct: null,
+        provider: activeProvider,
+      });
+    }
+
+    return items;
+  }, [screenerStatus, activeStrategy.symbol, strategies, activeProvider]);
 
   const filteredTrades = useMemo(() => {
     const list = backtestResult?.trades || [];
@@ -1549,18 +2017,36 @@ export function App() {
   const chartLiveOrderbook = useMemo(() => {
     if (!isRealKrakenData) return null;
     const rawSym = (activeStrategy.symbol || '').toUpperCase().trim();
-    let candidate = wsMarkets[activeStrategy.symbol] || wsMarkets[rawSym];
+    const cleaned = rawSym.replace(/[-_:\s]+/g, '/').replace(/^XBT(?=\/|$)/, 'BTC');
+    const normalizedUsd = cleaned.includes('/')
+      ? cleaned.replace(/\/USDT$/, '/USD')
+      : cleaned.endsWith('USDT')
+      ? `${cleaned.slice(0, -4)}/USD`
+      : cleaned.endsWith('USD')
+      ? `${cleaned.slice(0, -3)}/USD`
+      : cleaned;
+    const normalizedUsdt = normalizedUsd.replace(/\/USD$/, '/USDT');
+
+    let candidate =
+      wsMarkets[activeStrategy.symbol] ||
+      wsMarkets[rawSym] ||
+      wsMarkets[cleaned] ||
+      wsMarkets[normalizedUsd] ||
+      wsMarkets[normalizedUsdt];
+
     if (!candidate) {
-      const normalized = rawSym
-        .replace('-', '/')
-        .replace(/^XBT/, 'BTC')
-        .replace(/USDT$/, '/USD');
-      candidate = wsMarkets[normalized];
-      if (!candidate && !normalized.includes('/') && normalized.endsWith('USD')) {
-        const base = normalized.slice(0, -3);
-        candidate = wsMarkets[`${base}/USD`];
-      }
+      const targetCompact = normalizedUsd.replace(/[^A-Z0-9]/g, '');
+      const matchKey = Object.keys(wsMarkets).find((k) => {
+        const keyNorm = k
+          .toUpperCase()
+          .replace(/^XBT/, 'BTC')
+          .replace(/USDT$/, 'USD')
+          .replace(/[^A-Z0-9]/g, '');
+        return keyNorm === targetCompact;
+      });
+      if (matchKey) candidate = wsMarkets[matchKey];
     }
+
     if (!candidate || !candidate.bids?.length || !candidate.asks?.length) {
       return null;
     }
@@ -1582,7 +2068,7 @@ export function App() {
 
   const formatPrice = (val: number) => {
     if (val < 0.01) return val.toFixed(6);
-    if (val < 1) return val.toFixed(4);
+    if (val < 2) return val.toFixed(4);
     if (val < 100) return val.toFixed(3);
     return val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   };
@@ -1668,6 +2154,34 @@ export function App() {
       });
   }, [paperOpenPositions, activeStrategy.symbol, resolvePaperBracket]);
 
+  // All open Paper Positions mapped cleanly for the centralized Backtest-Studio Paper & Account tab
+  const studioPaperPositions = useMemo<StudioPaperPositionItem[]>(() => {
+    return paperOpenPositions.map((pos) => {
+      const bracket = resolvePaperBracket(pos);
+      const qty = Number(pos.vol ?? pos.volume ?? 0);
+      const timeLabel =
+        pos.opened_at_formatted ||
+        (pos.opened_at
+          ? new Date(pos.opened_at).toLocaleTimeString('de-DE', { hour12: false })
+          : new Date().toLocaleTimeString('de-DE', { hour12: false }));
+      return {
+        pair: pos.pair,
+        side: pos.side || (pos.type === 'sell' ? 'SHORT' : 'LONG'),
+        qty,
+        costUsd: Number(pos.cost || qty * pos.entry_price || 0),
+        entryPrice: Number(pos.entry_price || bracket.entryPrice),
+        currentPrice: Number(pos.current_price || pos.entry_price || 0),
+        stopLossPrice: bracket.stopLossPrice,
+        takeProfitPrice: bracket.takeProfitPrice,
+        isBreakEven: Boolean(bracket.isBreakEven),
+        unrealizedPnl: Number(pos.unrealized_pnl || 0),
+        unrealizedPnlPct: Number(pos.unrealized_pnl_pct || 0),
+        timeLabel,
+        txid: pos.txid,
+      };
+    });
+  }, [paperOpenPositions, resolvePaperBracket]);
+
   // Background Auto-SL/TP Execution Watcher for Open Paper Positions
   useEffect(() => {
     if (!paperOpenPositions.length) return;
@@ -1706,13 +2220,32 @@ export function App() {
           strategyName: activeStrategy.name,
           initialCapital: activeStrategy.initialCapital,
         })
-          .then(async () => {
+          .then(async (execRes) => {
             const updatedBridge = await fetchPaperBridgeStatus(
               activeStrategy.id,
               activeStrategy.initialCapital
             ).catch(() => null);
             if (updatedBridge) setPaperBridge(updatedBridge);
             arcadeSoundEngine.play(eventType);
+
+            const entryPx = Number(pos.entry_price || bracket.entryPrice || currentPrice);
+            const rawDiff = isLong ? currentPrice - entryPx : entryPx - currentPrice;
+            const pnlUsd = rawDiff * qty;
+            const pnlPct = entryPx > 0 ? (rawDiff / entryPx) * 100 : 0;
+            voiceCommentatorService.announceClosedTradeFazit({
+              closeId: execRes?.txid || `${hitTp ? 'TP' : 'SL'}-${pair}-${Date.now()}`,
+              symbol: pair,
+              side: bracket.side,
+              entryPrice: entryPx,
+              exitPrice: currentPrice,
+              qty,
+              pnlUsd,
+              pnlPct,
+              closeReason: hitTp ? 'TAKE_PROFIT' : 'STOP_LOSS',
+              strategyName: activeStrategy.name,
+              timeframe: activeStrategy.timeframe,
+            });
+
             pushNotification(
               eventType,
               `Auto-${hitTp ? 'Take-Profit' : 'Stop-Loss'} ausgelöst: ${pair}`,
@@ -1745,226 +2278,242 @@ export function App() {
     appendLog,
   ]);
 
+  // Closed-Candle Breakout Voice Evaluation (ONLY fires on non-synthetic real data after candle close)
+  useEffect(() => {
+    const effDataSource: DataSourceQuality = customCsvCandles ? 'LIVE' : chartDataSource;
+    const effIsSynthetic = customCsvCandles ? false : chartIsSynthetic;
+    voiceCommentatorService.setActiveChartDataQuality(
+      activeStrategy.symbol,
+      effDataSource,
+      effIsSynthetic
+    );
+    if (!candles || candles.length < 22) return;
+    voiceCommentatorService.evaluateClosedCandleBreakout({
+      symbol: activeStrategy.symbol,
+      timeframe: activeStrategy.timeframe,
+      candles,
+      provider: activeProvider,
+      dataSource: effDataSource,
+      isSynthetic: effIsSynthetic,
+      cmcData,
+    });
+  }, [
+    candles,
+    activeStrategy.symbol,
+    activeStrategy.timeframe,
+    activeProvider,
+    chartDataSource,
+    chartIsSynthetic,
+    customCsvCandles,
+    cmcData,
+  ]);
+
   return (
     <div className="h-screen w-screen overflow-hidden bg-[#07090E] text-[#E6EDF3] flex flex-col select-none">
       {/* ===================================================================
-          A. TOP COMMAND, TELEMETRY & HARD-LIMIT BAR (44px)
+          A. MINIMAL TRADINGVIEW-STYLE TOP BAR (44px, 3 zones, chart-focused)
          =================================================================== */}
-      <header className="h-11 bg-[#0C1017] border-b border-[#1B2230] px-2.5 flex items-center justify-between gap-2 shrink-0">
-        {/* Left: Brand, Symbol Quick-Select, Timeframe Pills, Active 6-Stage Provider Badge */}
+      <header className="h-11 bg-[#0C1017] border-b border-[#1B2230] px-3 flex items-center justify-between gap-3 shrink-0 overflow-x-auto">
+        {/* Left Zone: Brand dot, Symbol Quick-Search, Timeframes & Minimal Source Status */}
         <div className="flex items-center gap-2 min-w-0">
-          <div className="flex items-center gap-1.5 pr-2 border-r border-[#1B2230]">
+          <div className="flex items-center gap-1.5 pr-2 border-r border-[#1B2230] shrink-0">
             <div className="w-2 h-2 bg-[#00E5FF]" />
-            <span className="text-xs font-bold tracking-wider text-[#E6EDF3]">OMEGA NIO</span>
-            <span className="text-[9px] font-mono px-1 py-0.2 bg-[#131924] border border-[#263042] text-[#00E5FF]">
-              QUANT v5.2
+            <span className="text-xs font-bold tracking-wider text-[#E6EDF3] whitespace-nowrap">
+              OMEGA NIO
             </span>
           </div>
 
-          {/* Quick Symbol Selector */}
-          <select
-            aria-label="Symbol Schnellauswahl"
-            value={activeStrategy.symbol}
-            onChange={(e) => handleSymbolOrTimeframeChange(e.target.value, activeStrategy.timeframe)}
-            disabled={isJobRunning}
-            className="bg-[#07090E] border border-[#1B2230] text-[#E6EDF3] text-xs font-mono font-semibold px-2 py-1 focus:outline-none focus:border-[#00E5FF]"
-          >
-            {(screenerStatus?.tickers || []).map((t) => (
-              <option key={t.symbol} value={t.symbol}>
-                {t.symbol} [{t.provider}]
-              </option>
-            ))}
-            {!(screenerStatus?.tickers || []).some(
-              (t) => t.symbol.toUpperCase() === activeStrategy.symbol.toUpperCase()
-            ) && <option value={activeStrategy.symbol}>{activeStrategy.symbol}</option>}
-          </select>
+          <SymbolQuickSearch
+            activeSymbol={activeStrategy.symbol}
+            activeProvider={activeProvider}
+            screenerStatus={screenerStatus}
+            pionexData={pionexData}
+            cmcData={cmcData}
+            strategies={strategies}
+            isJobRunning={isJobRunning}
+            onSelectSymbol={(sym) =>
+              void handleSymbolOrTimeframeChange(sym, activeStrategy.timeframe, {
+                forceRestart: true,
+              })
+            }
+          />
 
-          {/* Timeframe Bar */}
-          <div className="flex items-center bg-[#07090E] border border-[#1B2230] p-0.5">
-            {TIMEFRAMES.map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                disabled={isJobRunning}
-                onClick={() => handleSymbolOrTimeframeChange(activeStrategy.symbol, tf)}
-                className={`px-1.5 py-0.5 text-[10px] font-mono tabular-nums transition-colors ${
-                  activeStrategy.timeframe === tf
-                    ? 'bg-[#00E5FF]/20 text-[#00E5FF] font-bold'
-                    : 'text-[#8B95A5] hover:text-[#E6EDF3]'
-                }`}
-              >
-                {tf}
-              </button>
-            ))}
+          <div className="hidden sm:flex items-center gap-1 shrink-0">
+            <div
+              className={`flex items-center bg-[#07090E] border p-0.5 shrink-0 transition-colors ${
+                mtfEnabled ? 'border-[#A855F7]/60' : 'border-[#1B2230]'
+              }`}
+            >
+              {TIMEFRAMES.map((tf) => {
+                const isFront = activeStrategy.timeframe === tf;
+                const shadowLayer = mtfLayers.find((l) => l.timeframe === tf);
+                const pal = MTF_LAYER_PALETTE[tf as MtfTimeframeId];
+                return (
+                  <button
+                    key={tf}
+                    type="button"
+                    disabled={isJobRunning && !mtfEnabled}
+                    onClick={() => {
+                      if (mtfEnabled && !isFront) {
+                        handleToggleMtfShadowTimeframe(tf as MtfTimeframeId);
+                      } else {
+                        handleSymbolOrTimeframeChange(activeStrategy.symbol, tf);
+                      }
+                    }}
+                    title={
+                      mtfEnabled
+                        ? isFront
+                          ? `Front-Timeframe (${tf})`
+                          : shadowLayer
+                            ? `${tf} Schatten-Layer entfernen`
+                            : `${tf} als MTF-Schattenkerzen hinzuladen`
+                        : `Timeframe auf ${tf} wechseln`
+                    }
+                    className={`relative px-1.5 py-0.5 text-[10px] font-mono tabular-nums transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer ${
+                      isFront
+                        ? 'bg-[#00E5FF]/20 text-[#00E5FF] font-bold'
+                        : shadowLayer
+                          ? shadowLayer.visible
+                            ? 'bg-[#131A26] text-[#E6EDF3] font-semibold'
+                            : 'bg-[#0C1017] text-[#64748B] line-through'
+                          : 'text-[#8B95A5] hover:text-[#E6EDF3]'
+                    }`}
+                  >
+                    {shadowLayer && !isFront && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: shadowLayer.visible ? pal.accent : '#475569',
+                        }}
+                      />
+                    )}
+                    <span>{tf}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleToggleMtfEnabled}
+              aria-pressed={mtfEnabled}
+              title={
+                mtfEnabled
+                  ? 'MTF-Mehrfachauswahl aktiv: Klicke beliebige Timeframes für Schattenkerzen im Chart (Ausschalten springt zurück auf 15m)'
+                  : 'MTF aktivieren, um mehrere Timeframes gleichzeitig als Schattenkerzen zu laden'
+              }
+              className={`px-2 py-1 text-[10px] font-mono font-bold tracking-wider uppercase border flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                mtfEnabled
+                  ? 'border-[#A855F7]/80 bg-[#A855F7]/20 text-[#E9D5FF]'
+                  : mtfLayers.length > 0
+                    ? 'border-[#A855F7]/45 bg-[#07090E] text-[#C084FC] hover:border-[#A855F7]/75'
+                    : 'border-[#1B2230] bg-[#07090E] text-[#8B95A5] hover:text-[#E6EDF3] hover:border-[#00E5FF]/45'
+              }`}
+            >
+              <span>MTF</span>
+              {mtfLayers.length > 0 && (
+                <span className="px-1 text-[9px] tabular-nums bg-[#A855F7]/25 text-[#E9D5FF]">
+                  {mtfLayers.filter((l) => l.visible).length}
+                </span>
+              )}
+            </button>
+
+            <ShadingOpacityPopover
+              mtfLayers={mtfLayers}
+              onSetMtfLayerOpacity={handleSetMtfLayerOpacity}
+            />
           </div>
 
-          {/* Active Data Source Badge from 6-Provider Cascade + Timestamp */}
           <button
             type="button"
             onClick={() => setIsDiagnosticsOpen(true)}
-            title="Klicken für 6-Stufen Marktdaten-Kaskade (Kraken → CCXT → Gainium → Binance → Alpaca → Alpha Vantage)"
-            className={`flex items-center gap-1.5 px-2 py-0.5 border text-[10px] font-mono tabular-nums ${
-              PROVIDER_BADGE_STYLES[activeProvider] || PROVIDER_BADGE_STYLES.KRAKEN
-            }`}
+            title="Datenquellen-Diagnose & RAM-Watchdog öffnen"
+            className="hidden lg:flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-mono text-[#8B95A5] hover:text-[#E6EDF3] whitespace-nowrap shrink-0"
           >
-            <span className="font-bold">QUELLE: {activeProvider}</span>
-            <span className="text-[#8B95A5]">|</span>
-            <span>
-              {new Date(lastDataTimestamp).toLocaleTimeString('de-DE', {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-              })}
-            </span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                (customCsvCandles ? 'LIVE' : chartDataSource) === 'LIVE'
+                  ? 'bg-[#089981]'
+                  : (customCsvCandles ? 'LIVE' : chartDataSource) === 'FALLBACK'
+                  ? 'bg-[#F59E0B]'
+                  : 'bg-[#F23645]'
+              }`}
+            />
+            <span>{customCsvCandles ? 'CSV' : activeProvider}</span>
           </button>
         </div>
 
-        {/* Center: Strategy-Isolated Paper Book Equity ($100 Default), Win/Loss & Concurrent Trades Cap (X / 20) */}
-        <div className="flex items-center gap-3 font-mono tabular-nums text-xs">
-          <div
-            className="flex items-center gap-1.5 bg-[#07090E] border border-[#1B2230] px-2.5 py-1"
-            title={`Isoliertes Paper Book für "${activeStrategy.name}" (${paperBridge?.redisKey || `omega:paper_book:${activeStrategy.id}`})`}
-          >
-            <span className="text-[10px] text-[#8B95A5] uppercase">PAPER BOOK:</span>
-            <span className="font-bold text-[#089981]">
-              ${paperNav.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-            <span className="text-[10px] text-[#566173]">
-              (Basis: ${paperInitialBalance.toFixed(0)})
-            </span>
-          </div>
-
-          {backtestResult && (
-            <div className="hidden xl:flex items-center gap-1.5 bg-[#07090E] border border-[#1B2230] px-2.5 py-1">
-              <span className="text-[10px] text-[#8B95A5] uppercase">BT EQUITY:</span>
-              <span
-                className={`font-bold ${
-                  backtestResult.metrics.netProfitUsd >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
-                }`}
-              >
-                ${backtestResult.metrics.finalEquity.toFixed(2)} (
-                {backtestResult.metrics.netProfitUsd >= 0 ? '+' : ''}
-                {backtestResult.metrics.netReturnPct.toFixed(2)}%)
-              </span>
-              <span className="text-[10px] text-[#8B95A5] ml-1">
-                {backtestResult.metrics.winningTrades}W / {backtestResult.metrics.losingTrades}L
-              </span>
-            </div>
-          )}
-
-          {/* Hard-Cap 20 Concurrent Trades Counter */}
-          <div
-            className={`flex items-center gap-1.5 px-2.5 py-1 border ${
-              currentConcurrentCount >= 20
-                ? 'bg-[#F23645]/15 border-[#F23645] text-[#F23645]'
-                : 'bg-[#07090E] border-[#1B2230] text-[#E6EDF3]'
+        {/* Center Zone: Persistent Workspace Switcher (Always Visible) */}
+        <nav className="flex items-center bg-[#07090E] border border-[#1B2230] p-0.5 text-[10px] font-mono shrink-0">
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('TERMINAL')}
+            className={`px-2 sm:px-2.5 py-0.5 uppercase font-bold whitespace-nowrap shrink-0 transition-colors ${
+              workspaceMode === 'TERMINAL'
+                ? 'bg-[#131924] text-[#E6EDF3]'
+                : 'text-[#8B95A5] hover:text-[#E6EDF3]'
             }`}
-            title="Hard-Limit: Maximal 20 gleichzeitige aktive Trades erlaubt"
           >
-            <span className="text-[10px] text-[#8B95A5] uppercase">AKTIVE TRADES:</span>
-            <span className="font-bold text-[#00E5FF]">{currentConcurrentCount} / 20</span>
-            <span className="text-[9px] text-[#8B95A5]">(Peak BT: {backtestActivePeak}/20)</span>
-          </div>
+            TERMINAL
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('BACKTEST')}
+            className={`px-2 sm:px-2.5 py-0.5 uppercase font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+              workspaceMode === 'BACKTEST'
+                ? 'bg-[#089981]/20 text-[#089981]'
+                : 'text-[#8B95A5] hover:text-[#089981]'
+            }`}
+          >
+            <Activity className="w-3 h-3 shrink-0" />
+            <span>BACKTEST-STUDIO</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('OPTIMIZER')}
+            className={`px-2 sm:px-2.5 py-0.5 uppercase font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+              workspaceMode === 'OPTIMIZER'
+                ? 'bg-[#00E5FF]/20 text-[#00E5FF]'
+                : 'text-[#8B95A5] hover:text-[#00E5FF]'
+            }`}
+          >
+            <Cpu className="w-3 h-3 shrink-0" />
+            <span>OPTIMIZER-LAB</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('LIVESTREAM')}
+            title="Fullscreen Live-Stream-Ansicht öffnen"
+            className={`px-2 sm:px-2.5 py-0.5 uppercase font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+              isBroadcastFullscreen
+                ? 'bg-[#F23645]/25 text-[#F23645]'
+                : 'text-[#F23645]/85 hover:text-[#F23645] hover:bg-[#F23645]/10'
+            }`}
+          >
+            <Radio className="w-3 h-3 shrink-0" />
+            <span>STREAM</span>
+          </button>
+        </nav>
 
-          {/* CoinMarketCap Global Fear & Greed + BTC Dominance Telemetry Badge */}
-          {cmcData && (
-            <button
-              type="button"
-              onClick={() => setBottomTab('CMC')}
-              title="Klicken für CoinMarketCap Ranked Screener, DEX On-Chain Pools & Exchange Liquidity"
-              className="hidden 2xl:flex items-center gap-1.5 bg-[#07090E] border border-[#3861FB]/50 hover:border-[#60A5FA] px-2 py-1 text-[10px]"
-            >
-              <Flame className="w-3 h-3 text-[#60A5FA]" />
-              <span className="text-[#60A5FA] font-bold">
-                CMC F&G: {cmcData.globalMetrics.fearAndGreedIndex}
-              </span>
-              <span className="text-[#8B95A5]">|</span>
-              <span className="text-[#F59E0B]">
-                BTC {cmcData.globalMetrics.btcDominancePct}%
-              </span>
-            </button>
-          )}
-        </div>
-
-        {/* Right: Job Status + Cancel Button, Environment Switch, Diagnostics & Emergency Kill Switch */}
-        <div className="flex items-center gap-1.5">
-          {isJobRunning ? (
+        {/* Right Zone: Active Job Notice (only while running), Compact Icons & Kill Switch */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isJobRunning && (
             <div className="flex items-center gap-1.5 bg-[#00E5FF]/15 border border-[#00E5FF]/50 px-2 py-1 text-[10px] font-mono">
               <RefreshCw className="w-3 h-3 text-[#00E5FF] animate-spin" />
-              <span className="text-[#00E5FF] font-semibold">{jobStageLabel}</span>
+              <span className="text-[#00E5FF] font-semibold hidden sm:inline">{jobStageLabel}</span>
               <button
                 type="button"
                 onClick={handleCancelJob}
-                className="ml-1 px-1.5 py-0.2 bg-[#F23645] text-white font-bold uppercase hover:bg-[#F23645]/80 flex items-center gap-0.5"
+                className="px-1.5 py-0.2 bg-[#F23645] text-white font-bold uppercase hover:bg-[#F23645]/80 flex items-center gap-0.5"
               >
                 <Square className="w-2.5 h-2.5" />
-                ABBRECHEN
-              </button>
-            </div>
-          ) : (
-            <div className="hidden lg:flex items-center gap-1 px-2 py-1 bg-[#07090E] border border-[#1B2230] text-[10px] font-mono text-[#089981]">
-              <span>JOB: BEREIT</span>
-            </div>
-          )}
-
-          {/* Two-Stage Environment Switch: PAPER [Strategy Book] vs LIVE EXECUTION */}
-          {!liveConfirmStep ? (
-            <button
-              type="button"
-              onClick={() => {
-                if (executionEnvironment === 'PAPER') {
-                  arcadeSoundEngine.play('WARNING_MEME');
-                  setLiveConfirmStep(true);
-                } else {
-                  arcadeSoundEngine.play('UI_FEEDBACK');
-                  setExecutionEnvironment('PAPER');
-                  appendLog(
-                    `Modus gewechselt auf PAPER BOOK ("${activeStrategy.name}" · $${paperInitialBalance.toFixed(2)}).`
-                  );
-                }
-              }}
-              className={`px-2 py-1 text-[10px] font-mono font-bold border uppercase whitespace-nowrap ${
-                executionEnvironment === 'PAPER'
-                  ? 'bg-[#089981]/15 border-[#089981]/50 text-[#089981]'
-                  : 'bg-[#F59E0B]/20 border-[#F59E0B] text-[#F59E0B]'
-              }`}
-            >
-              {executionEnvironment === 'PAPER'
-                ? `MODUS: PAPER ($${paperInitialBalance.toFixed(0)})`
-                : 'MODUS: LIVE ARMED'}
-            </button>
-          ) : (
-            <div className="flex items-center gap-1 bg-[#F59E0B]/20 border border-[#F59E0B] px-1.5 py-0.5 text-[10px] font-mono">
-              <span className="text-[#F59E0B] font-bold">LIVE FREIGEBEN?</span>
-              <button
-                type="button"
-                onClick={() => {
-                  arcadeSoundEngine.play('CRITICAL_ALARM');
-                  setExecutionEnvironment('LIVE_ARMED');
-                  setLiveConfirmStep(false);
-                  appendLog('WARNUNG: Modus auf LIVE EXECUTION geschaltet (M8 Gate aktiv).');
-                }}
-                className="px-1 bg-[#F23645] text-white font-bold"
-              >
-                JA
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  arcadeSoundEngine.play('UI_FEEDBACK');
-                  setLiveConfirmStep(false);
-                }}
-                className="px-1 bg-[#1B2230] text-[#E6EDF3]"
-              >
-                NEIN
+                <span>Stop</span>
               </button>
             </div>
           )}
 
-          {/* Terminal-Synth-Chimes & Mute Toggle */}
           <ArcadeAudioControl />
 
-          {/* Header Notification Bell (Live Audio- & Market-Event History) */}
           <TerminalNotificationBell
             notifications={notifications}
             onMarkAllRead={() =>
@@ -1984,7 +2533,6 @@ export function App() {
             }}
           />
 
-          {/* Google Drive Blueprint Sync */}
           <button
             type="button"
             onClick={() => {
@@ -1997,45 +2545,28 @@ export function App() {
             <HardDrive className="w-3.5 h-3.5" />
           </button>
 
-          {/* 24/7 Memory Watchdog Telemetry Badge */}
-          {memoryTelemetry && (
-            <button
-              type="button"
-              onClick={() => setIsDiagnosticsOpen(true)}
-              title={`24/7 Memory Watchdog · Server Heap: ${memoryTelemetry.heapUsedMb} MB · RSS: ${memoryTelemetry.rssMb} MB · Auto-Sweeps: ${memoryTelemetry.autoSweepsCount}`}
-              className={`hidden xl:flex items-center gap-1 px-2 py-1 border text-[10px] font-mono tabular-nums ${
-                memoryTelemetry.status === 'OPTIMAL'
-                  ? 'bg-[#07090E] border-[#089981]/50 text-[#089981]'
-                  : memoryTelemetry.status === 'ELEVATED'
-                  ? 'bg-[#F59E0B]/15 border-[#F59E0B]/60 text-[#F59E0B]'
-                  : 'bg-[#F23645]/15 border-[#F23645] text-[#F23645]'
-              }`}
-            >
-              <span>RAM {memoryTelemetry.heapUsedMb}MB</span>
-              <span className="text-[9px] opacity-80">24/7</span>
-            </button>
-          )}
+          <ThemeSwitcherMenu
+            activeTheme={appTheme}
+            onSelectTheme={setAppTheme}
+          />
 
-          {/* Diagnostics Drawer Trigger */}
           <button
             type="button"
             onClick={() => setIsDiagnosticsOpen(true)}
-            title="System-Diagnose, 24/7 RAM-Watchdog & 8-Provider-Kaskade öffnen"
-            className="px-2 py-1 bg-[#07090E] border border-[#1B2230] text-[10px] font-mono text-[#8B95A5] hover:text-[#E6EDF3] flex items-center gap-1"
+            title="System-Diagnose, 24/7 RAM-Watchdog & Provider-Kaskade öffnen"
+            className="p-1.5 bg-[#07090E] border border-[#1B2230] text-[#8B95A5] hover:text-[#00E5FF] hover:border-[#00E5FF]/40"
           >
-            <Terminal className="w-3 h-3 text-[#00E5FF]" />
-            <span>DIAGNOSE</span>
+            <Terminal className="w-3.5 h-3.5" />
           </button>
 
-          {/* EMERGENCY KILL SWITCH */}
           <button
             type="button"
             onClick={handleEmergencyFlattenAll}
-            title="Sofort alle offenen Orders stornieren und alle 20 Positionen glattstellen"
-            className="px-2.5 py-1 bg-[#F23645] hover:bg-[#F23645]/85 text-white text-[10px] font-mono font-bold tracking-wider uppercase flex items-center gap-1"
+            title="Sofort alle offenen Orders stornieren und Positionen glattstellen"
+            className="px-2 py-1 bg-[#F23645] hover:bg-[#F23645]/85 text-white text-[10px] font-mono font-bold tracking-wider uppercase flex items-center gap-1 whitespace-nowrap shrink-0"
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            <span>KILL / FLATTEN</span>
+            <span className="hidden sm:inline">KILL</span>
           </button>
         </div>
       </header>
@@ -2086,619 +2617,57 @@ export function App() {
          =================================================================== */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* -----------------------------------------------------------------
-            B. LEFT WORKSPACE ZONE (335px): STRATEGY CONFIGURATOR & 6-SOURCE SCREENER
+            B. COLLAPSIBLE LEFT SIDEBAR (310px): STRATEGY + SCREENER (Default Closed)
            ----------------------------------------------------------------- */}
-        <aside className="w-[335px] bg-[#0C1017] border-r border-[#1B2230] flex flex-col min-h-0 shrink-0">
-          {/* Mode Switcher */}
-          <div className="grid grid-cols-2 border-b border-[#1B2230] bg-[#07090E]">
-            <button
-              type="button"
-              onClick={() => setLeftPaneMode('CONFIG')}
-              className={`py-2 text-[11px] font-bold tracking-wider uppercase border-b-2 flex items-center justify-center gap-1.5 ${
-                leftPaneMode === 'CONFIG'
-                  ? 'border-[#00E5FF] text-[#00E5FF] bg-[#0C1017]'
-                  : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
-              }`}
+        {layoutPrefs.leftSidebarOpen && (
+        <aside className="w-[310px] bg-[#0C1017] border-r border-[#1B2230] flex flex-col min-h-0 shrink-0">
+          {/* Compact Active Strategy Selector (no duplicate studio launchers or paper counters) */}
+          <div className="p-2.5 border-b border-[#1B2230] bg-[#07090E] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#8B95A5]">
+                AKTIVE STRATEGIE
+              </span>
+              <button
+                type="button"
+                onClick={() => setLayoutPrefs((p) => ({ ...p, leftSidebarOpen: false }))}
+                title="Seitenleiste einklappen"
+                className="p-0.5 text-[#8B95A5] hover:text-[#E6EDF3]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <select
+              aria-label="Gespeicherte Strategie auswählen"
+              value={activeStrategy.id}
+              onChange={(e) => {
+                const found = strategies.find((s) => s.id === e.target.value);
+                if (found) {
+                  setActiveStrategy(found);
+                  handleRunBacktest(found);
+                }
+              }}
+              className="w-full bg-[#0C1017] border border-[#1B2230] text-[#E6EDF3] px-2 py-1 text-xs font-semibold focus:outline-none focus:border-[#00E5FF]"
             >
-              <Sliders className="w-3.5 h-3.5" />
-              <span>1. STRATEGIE & SETUP</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setLeftPaneMode('SCREENER')}
-              className={`py-2 text-[11px] font-bold tracking-wider uppercase border-b-2 flex items-center justify-center gap-1.5 ${
-                leftPaneMode === 'SCREENER'
-                  ? 'border-[#00E5FF] text-[#00E5FF] bg-[#0C1017]'
-                  : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
-              }`}
-            >
-              <Search className="w-3.5 h-3.5" />
-              <span>2. SCREENER ({screenerStatus?.tickers.length || 16})</span>
-            </button>
+              {strategies.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.symbol} · {s.timeframe})
+                </option>
+              ))}
+            </select>
           </div>
 
-          {/* LEFT MODE 1: STRATEGY CONFIGURATION & PARAMETER CONTROL */}
-          {leftPaneMode === 'CONFIG' && (
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
-              {/* 1. Strategy Management */}
-              <div className="bg-[#07090E] border border-[#1B2230] p-2 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#8B95A5]">
-                    STRATEGIE-VORLAGE / SPEICHER
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={handleCreateNewStrategy}
-                      title="Neue Strategie erstellen"
-                      className="p-1 bg-[#0C1017] border border-[#1B2230] text-[#00E5FF] hover:border-[#00E5FF]"
-                    >
-                      <Plus className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSaveStrategy}
-                      title="Aktuelle Strategie persistent speichern"
-                      className="p-1 bg-[#0C1017] border border-[#1B2230] text-[#089981] hover:border-[#089981]"
-                    >
-                      <Save className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      title="Strategie aus JSON-Datei importieren"
-                      className="p-1 bg-[#0C1017] border border-[#1B2230] text-[#8B95A5] hover:text-[#E6EDF3]"
-                    >
-                      <Upload className="w-3 h-3" />
-                    </button>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".json"
-                      onChange={handleImportJsonFile}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => exportStrategyAndResultToJson(activeStrategy, backtestResult)}
-                      title="Strategie & Ergebnisse als JSON exportieren"
-                      className="p-1 bg-[#0C1017] border border-[#1B2230] text-[#8B95A5] hover:text-[#E6EDF3]"
-                    >
-                      <Download className="w-3 h-3" />
-                    </button>
-                    {strategies.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={handleDeleteStrategy}
-                        title="Strategie löschen"
-                        className="p-1 bg-[#0C1017] border border-[#1B2230] text-[#F23645] hover:border-[#F23645]"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Template Selector */}
-                <select
-                  aria-label="Gespeicherte Strategie auswählen"
-                  value={activeStrategy.id}
-                  onChange={(e) => {
-                    const found = strategies.find((s) => s.id === e.target.value);
-                    if (found) {
-                      setActiveStrategy(found);
-                      handleRunBacktest(found);
-                    }
-                  }}
-                  className="w-full bg-[#0C1017] border border-[#1B2230] text-[#E6EDF3] px-2 py-1.5 text-xs font-semibold focus:outline-none focus:border-[#00E5FF]"
-                >
-                  {strategies.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.symbol} · {s.timeframe})
-                    </option>
-                  ))}
-                </select>
-
-                {/* Strategy Name & Trading Idea */}
-                <div className="space-y-1.5">
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">Strategiename</label>
-                    <input
-                      type="text"
-                      value={activeStrategy.name}
-                      onChange={(e) =>
-                        setActiveStrategy({ ...activeStrategy, name: e.target.value })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs text-[#E6EDF3] focus:outline-none focus:border-[#00E5FF]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                      Handelsidee / Setup-Logik
-                    </label>
-                    <input
-                      type="text"
-                      value={activeStrategy.idea}
-                      onChange={(e) =>
-                        setActiveStrategy({ ...activeStrategy, idea: e.target.value })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-[11px] text-[#8B95A5] focus:text-[#E6EDF3] focus:outline-none focus:border-[#00E5FF]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* 2. Market, Symbol, Timeframe, Direction & Data Period */}
-              <div className="bg-[#07090E] border border-[#1B2230] p-2 space-y-2">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-[#8B95A5]">
-                  MARKT, SYMBOL & ZEITRAHMEN
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                      Symbol (6-Quellen)
-                    </label>
-                    <input
-                      type="text"
-                      value={activeStrategy.symbol}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          symbol: e.target.value.toUpperCase(),
-                        })
-                      }
-                      placeholder="z.B. BTC/USD, PEPEUSDT.P"
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono font-bold text-[#00E5FF] focus:outline-none focus:border-[#00E5FF]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">Zeitrahmen</label>
-                    <select
-                      value={activeStrategy.timeframe}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          timeframe: e.target.value as TimeframeId,
-                        })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono text-[#E6EDF3] focus:outline-none focus:border-[#00E5FF]"
-                    >
-                      {TIMEFRAMES.map((tf) => (
-                        <option key={tf} value={tf}>
-                          {tf}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">Handelsrichtung</label>
-                    <select
-                      value={activeStrategy.direction}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          direction: e.target.value as TradeDirectionMode,
-                        })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono text-[#E6EDF3]"
-                    >
-                      <option value="BOTH">LONG & SHORT</option>
-                      <option value="LONG">LONG ONLY</option>
-                      <option value="SHORT">SHORT ONLY</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                      Datenzeitraum (Bars)
-                    </label>
-                    <input
-                      type="number"
-                      min={60}
-                      max={500}
-                      value={activeStrategy.lookbackBars}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          lookbackBars: Number(e.target.value),
-                        })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums text-[#E6EDF3]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* 3. Core Parameters (Directly Visible): Strategy Capital ($100 Default), Max 20 Trades, Risk, Costs, ATR & Exit Mode */}
-              <div className="bg-[#07090E] border border-[#1B2230] p-2 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#8B95A5]">
-                    KERN-PARAMETER & PAPER BOOK
-                  </span>
-                  <span className="text-[9px] font-mono text-[#089981]">CAP ≤ 20 TRADES</span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                      Startkapital ($ USD)
-                    </label>
-                    <input
-                      type="number"
-                      min={10}
-                      step="10"
-                      value={activeStrategy.initialCapital}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          initialCapital: Number(e.target.value),
-                        })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums font-bold text-[#089981] focus:outline-none focus:border-[#00E5FF]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                      Max. Trades parallel (≤20)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={activeStrategy.maxConcurrentTrades}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          maxConcurrentTrades: Number(e.target.value),
-                        })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums font-bold text-[#00E5FF]"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-[10px] font-mono tabular-nums">
-                  <span className="text-[#8B95A5] truncate">
-                    Book Cash: <span className="text-[#089981] font-bold">${paperCash.toFixed(2)}</span>
-                    {' · '}
-                    Basis: ${paperInitialBalance.toFixed(0)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleApplyCapitalToBook}
-                    title="Startkapital direkt auf das isolierte Paper Book dieser Strategie im Redis Data Lake anwenden"
-                    className="px-1.5 py-0.5 bg-[#089981]/15 hover:bg-[#089981]/30 border border-[#089981]/50 text-[#089981] text-[9px] font-bold uppercase whitespace-nowrap shrink-0"
-                  >
-                    AUF BOOK ANWENDEN
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                      Risiko / Trade (%)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.25"
-                      value={activeStrategy.riskPerTradePct}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          riskPerTradePct: Number(e.target.value),
-                        })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums text-[#E6EDF3]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                      Stop-Loss ATR-Mult
-                    </label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={activeStrategy.slAtrMult}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          slAtrMult: Number(e.target.value),
-                        })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums text-[#E6EDF3]"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                      Gebühren / Fee (%)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={activeStrategy.feePct}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          feePct: Number(e.target.value),
-                        })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums text-[#E6EDF3]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                      Slippage (bps)
-                    </label>
-                    <input
-                      type="number"
-                      step="1"
-                      value={activeStrategy.slippageBps}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          slippageBps: Number(e.target.value),
-                        })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums text-[#E6EDF3]"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">Exit-Modus</label>
-                    <select
-                      value={activeStrategy.exitMode}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          exitMode: e.target.value as ExitModeId,
-                        })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-1.5 py-1 text-[11px] font-mono text-[#E6EDF3]"
-                    >
-                      <option value="TP_LADDER">TP Ladder</option>
-                      <option value="AUTO_TP_MFE">Auto TP [MFE-Quantil]</option>
-                      <option value="FRACTAL_TP">Fraktal TP</option>
-                      <option value="TRAILING_STOP">Trailing from Top</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                      Ziel Take-Profit (R)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.2"
-                      value={activeStrategy.tpRMultiple}
-                      onChange={(e) =>
-                        setActiveStrategy({
-                          ...activeStrategy,
-                          tpRMultiple: Number(e.target.value),
-                        })
-                      }
-                      className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums text-[#E6EDF3]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* 4. Collapsible Section "Erweitert" */}
-              <div className="bg-[#07090E] border border-[#1B2230]">
-                <button
-                  type="button"
-                  onClick={() => setShowAdvancedParams((v) => !v)}
-                  className="w-full px-2.5 py-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#8B95A5] hover:text-[#E6EDF3]"
-                >
-                  <span>ERWEITERTE PARAMETER (COS-PHI, SHADOW ENGINE, EMA)</span>
-                  {showAdvancedParams ? (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  )}
-                </button>
-
-                {showAdvancedParams && (
-                  <div className="p-2 border-t border-[#1B2230] space-y-2">
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                          Fast EMA Periode
-                        </label>
-                        <input
-                          type="number"
-                          value={activeStrategy.advanced.fastPeriod}
-                          onChange={(e) =>
-                            setActiveStrategy({
-                              ...activeStrategy,
-                              advanced: {
-                                ...activeStrategy.advanced,
-                                fastPeriod: Number(e.target.value),
-                              },
-                            })
-                          }
-                          className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                          Slow EMA Periode
-                        </label>
-                        <input
-                          type="number"
-                          value={activeStrategy.advanced.slowPeriod}
-                          onChange={(e) =>
-                            setActiveStrategy({
-                              ...activeStrategy,
-                              advanced: {
-                                ...activeStrategy.advanced,
-                                slowPeriod: Number(e.target.value),
-                              },
-                            })
-                          }
-                          className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                          Z-Score Schwelle
-                        </label>
-                        <input
-                          type="number"
-                          step="0.05"
-                          value={activeStrategy.advanced.zScoreThreshold}
-                          onChange={(e) =>
-                            setActiveStrategy({
-                              ...activeStrategy,
-                              advanced: {
-                                ...activeStrategy.advanced,
-                                zScoreThreshold: Number(e.target.value),
-                              },
-                            })
-                          }
-                          className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                          Min. cos(φ) Wirkleistung
-                        </label>
-                        <input
-                          type="number"
-                          step="0.05"
-                          min={0}
-                          max={0.95}
-                          value={activeStrategy.advanced.cosPhiThreshold}
-                          onChange={(e) =>
-                            setActiveStrategy({
-                              ...activeStrategy,
-                              advanced: {
-                                ...activeStrategy.advanced,
-                                cosPhiThreshold: Number(e.target.value),
-                              },
-                            })
-                          }
-                          className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                          Profit-Lock Giveback R
-                        </label>
-                        <input
-                          type="number"
-                          step="0.05"
-                          value={activeStrategy.advanced.profitLockGivebackR}
-                          onChange={(e) =>
-                            setActiveStrategy({
-                              ...activeStrategy,
-                              advanced: {
-                                ...activeStrategy.advanced,
-                                profitLockGivebackR: Number(e.target.value),
-                              },
-                            })
-                          }
-                          className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-[#8B95A5] block mb-0.5">
-                          Hebel / Leverage (x)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={25}
-                          value={activeStrategy.leverage}
-                          onChange={(e) =>
-                            setActiveStrategy({
-                              ...activeStrategy,
-                              leverage: Number(e.target.value),
-                            })
-                          }
-                          className="w-full bg-[#0C1017] border border-[#1B2230] px-2 py-1 text-xs font-mono tabular-nums"
-                        />
-                      </div>
-                    </div>
-
-                    <label className="flex items-center justify-between pt-1 cursor-pointer">
-                      <span className="text-[11px] text-[#A855F7] font-semibold">
-                        Shadow Engine (Inverse Gegenstrategie parallel berechnen)
-                      </span>
-                      <input
-                        type="checkbox"
-                        checked={activeStrategy.advanced.enableShadowEngine}
-                        onChange={(e) =>
-                          setActiveStrategy({
-                            ...activeStrategy,
-                            advanced: {
-                              ...activeStrategy.advanced,
-                              enableShadowEngine: e.target.checked,
-                            },
-                          })
-                        }
-                        className="accent-[#A855F7]"
-                      />
-                    </label>
-                  </div>
-                )}
-              </div>
-
-              {/* Validation Error Box */}
-              {validationError && (
-                <div className="p-2 bg-[#F23645]/15 border border-[#F23645] text-[11px] text-[#F23645] font-mono">
-                  {validationError}
-                </div>
-              )}
-
-              {/* 5. Primary Action Button */}
-              <div className="space-y-1.5 pt-1">
-                <button
-                  type="button"
-                  disabled={isJobRunning}
-                  onClick={() => handleRunBacktest(activeStrategy)}
-                  className={`w-full py-2.5 px-3 font-bold text-xs tracking-wider uppercase flex items-center justify-center gap-2 border transition-colors ${
-                    isJobRunning
-                      ? 'bg-[#1B2230] border-[#263042] text-[#8B95A5] cursor-not-allowed'
-                      : 'bg-[#089981] hover:bg-[#089981]/90 border-[#089981] text-white'
-                  }`}
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>
-                    {isJobRunning
-                      ? 'BERECHNUNG LÄUFT...'
-                      : 'STRATEGIE GENERIEREN / BACKTEST STARTEN'}
-                  </span>
-                </button>
-
-                {isJobRunning && (
-                  <button
-                    type="button"
-                    onClick={handleCancelJob}
-                    className="w-full py-1.5 bg-[#F23645]/20 border border-[#F23645] text-[#F23645] text-[11px] font-mono font-bold uppercase"
-                  >
-                    AKTUELLEN JOB ABBRECHEN
-                  </button>
-                )}
-              </div>
+          {/* MULTI-SOURCE SCREENER (PRIMARY LEFT SIDEBAR) */}
+          <div className="flex-1 flex flex-col min-h-0">
+            <div className="px-2.5 py-1.5 border-b border-[#1B2230] bg-[#0C1017] flex items-center justify-between">
+              <span className="text-[10px] font-bold tracking-wider uppercase text-[#00E5FF] flex items-center gap-1.5">
+                <Search className="w-3 h-3" />
+                <span>MULTI-SOURCE SCREENER ({screenerStatus?.tickers.length || 16})</span>
+              </span>
+              <span className="text-[9px] font-mono text-[#8B95A5]">
+                {customCsvCandles ? `CSV: ${customCsvCandles.candles.length} Bars` : 'LIVE FEED'}
+              </span>
             </div>
-          )}
-
-          {/* LEFT MODE 2: AUTOMATED SCHEDULED MULTI-SOURCE SCREENER (6 PROVIDERS) */}
-          {leftPaneMode === 'SCREENER' && (
-            <div className="flex-1 flex flex-col min-h-0">
               {/* Screener Schedule & Provider Controls */}
               <div className="p-2 border-b border-[#1B2230] bg-[#07090E] space-y-2">
                 <div className="flex items-center justify-between">
@@ -2852,338 +2821,192 @@ export function App() {
                 </table>
               </div>
             </div>
-          )}
         </aside>
+        )}
 
         {/* -----------------------------------------------------------------
-            C. CENTER WORKSPACE ZONE (Flex-1): ASSET DOSSIER, PIPELINE, CHART & TABS
+            C. CENTER WORKSPACE ZONE (Flex-1): FULL-WIDTH CHART + COLLAPSIBLE DOCK
            ----------------------------------------------------------------- */}
-        <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#07090E]">
-          {/* 1. Active Asset & Cosinus-Phi Dossier Header */}
-          <div className="bg-[#0C1017] border-b border-[#1B2230] px-3 py-1.5 flex items-center justify-between gap-4 flex-wrap">
-            <div className="flex items-center gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold font-mono text-[#00E5FF]">
-                    {activeStrategy.symbol}
-                  </span>
-                  <span className="text-xs font-mono text-[#8B95A5]">
-                    {activeTickerDossier?.name || activeStrategy.name}
-                  </span>
-                  <span
-                    className={`text-[9px] font-mono px-1.5 py-0.2 border ${
-                      PROVIDER_BADGE_STYLES[activeProvider]
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-y-auto overflow-x-hidden bg-[#07090E]">
+          {/* Full-Width TradingView Lightweight Chart (Pipeline strip & 20% dossier rail removed for chart focus) */}
+          <div className="shrink-0 w-full min-w-0 flex flex-col bg-[#07090E]">
+            <TerminalWorkspaceChart
+              symbol={activeStrategy.symbol}
+              timeframe={activeStrategy.timeframe}
+              provider={activeProvider}
+              dataSource={customCsvCandles ? 'LIVE' : chartDataSource}
+              isSynthetic={customCsvCandles ? false : chartIsSynthetic}
+              candles={candles}
+              trades={backtestResult?.trades || []}
+              equityCurve={backtestResult?.equityCurve || []}
+              initialCapital={activeStrategy.initialCapital}
+              selectedTradeId={selectedTradeId}
+              onSelectTrade={setSelectedTradeId}
+              fastEmaPeriod={activeStrategy.advanced.fastPeriod}
+              slowEmaPeriod={activeStrategy.advanced.slowPeriod}
+              openPaperPositions={chartOpenPaperPositions}
+              liveOrderbook={chartLiveOrderbook}
+              liveAnkerHostProfile="TERMINAL"
+              mtfEnabled={mtfEnabled}
+              mtfLayers={mtfLayers}
+              onToggleMtfEnabled={handleToggleMtfEnabled}
+              onToggleMtfLayerVisible={handleToggleMtfLayerVisible}
+              onRemoveMtfLayer={handleRemoveMtfLayer}
+              onSetMtfLayerCandleStyle={handleSetMtfLayerCandleStyle}
+              toolbarRightSlot={
+                <div className="flex items-center gap-1 pl-1 ml-0.5 border-l border-[#1B2230]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLayoutPrefs((p) => ({ ...p, leftSidebarOpen: !p.leftSidebarOpen }))
+                    }
+                    title={
+                      layoutPrefs.leftSidebarOpen
+                        ? 'Strategie & Screener einklappen'
+                        : 'Strategie & Screener einblenden'
+                    }
+                    className={`p-1 border transition-colors ${
+                      layoutPrefs.leftSidebarOpen
+                        ? 'border-[#00E5FF]/60 bg-[#00E5FF]/15 text-[#00E5FF]'
+                        : 'border-[#1B2230] bg-[#07090E] text-[#8B95A5] hover:text-[#E6EDF3]'
                     }`}
                   >
-                    {activeProvider}
-                  </span>
-                </div>
-                <div className="text-[10px] text-[#8B95A5] truncate max-w-md">
-                  {activeStrategy.idea}
-                </div>
-              </div>
-
-              {/* Live Price & 24h Range Progress Bar */}
-              <div className="flex items-center gap-3 pl-3 border-l border-[#1B2230] font-mono tabular-nums">
-                <div>
-                  <div className="text-sm font-bold text-[#E6EDF3]">
-                    $
-                    {formatPrice(
-                      candles[candles.length - 1]?.close || activeTickerDossier?.price || 0
-                    )}
-                  </div>
-                  <div
-                    className={`text-[10px] font-semibold ${
-                      (activeTickerDossier?.change24hPct ?? 0) >= 0
-                        ? 'text-[#089981]'
-                        : 'text-[#F23645]'
+                    <PanelLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLayoutPrefs((p) => ({ ...p, rightSidebarOpen: !p.rightSidebarOpen }))
+                    }
+                    title={
+                      layoutPrefs.rightSidebarOpen
+                        ? 'Chronicle & Orderbuch einklappen'
+                        : 'Chronicle & Orderbuch einblenden'
+                    }
+                    className={`p-1 border transition-colors ${
+                      layoutPrefs.rightSidebarOpen
+                        ? 'border-[#00E5FF]/60 bg-[#00E5FF]/15 text-[#00E5FF]'
+                        : 'border-[#1B2230] bg-[#07090E] text-[#8B95A5] hover:text-[#E6EDF3]'
                     }`}
                   >
-                    {(activeTickerDossier?.change24hPct ?? 0) >= 0 ? '+' : ''}
-                    {(activeTickerDossier?.change24hPct ?? 0).toFixed(2)}% (24h)
-                  </div>
+                    <PanelRight className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-
-                {activeTickerDossier && (
-                  <div className="hidden md:block w-28">
-                    <div className="flex justify-between text-[9px] text-[#8B95A5]">
-                      <span>L: {formatPrice(activeTickerDossier.low24h)}</span>
-                      <span>H: {formatPrice(activeTickerDossier.high24h)}</span>
-                    </div>
-                    <div className="w-full h-1.5 bg-[#1B2230] mt-0.5 overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-[#F23645] via-[#00E5FF] to-[#089981]"
-                        style={{
-                          width: `${Math.min(
-                            100,
-                            Math.max(
-                              5,
-                              ((activeTickerDossier.price - activeTickerDossier.low24h) /
-                                Math.max(
-                                  activeTickerDossier.high24h - activeTickerDossier.low24h,
-                                  1e-6
-                                )) *
-                                100
-                            )
-                          )}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* Direct 1-Click Timeframe Buttons in Chart Header */}
-                <div className="flex items-center gap-1 pl-3 border-l border-[#1B2230]">
-                  <span className="text-[9px] text-[#8B95A5] uppercase mr-1 hidden sm:inline">
-                    TF:
-                  </span>
-                  {TIMEFRAMES.map((tf) => {
-                    const isActive = activeStrategy.timeframe === tf;
-                    return (
-                      <button
-                        key={tf}
-                        type="button"
-                        disabled={isJobRunning}
-                        onClick={() => {
-                          arcadeSoundEngine.play('UI_FEEDBACK');
-                          handleSymbolOrTimeframeChange(activeStrategy.symbol, tf);
-                        }}
-                        title={`Zeitrahmen direkt auf ${tf} umschalten und Backtest neu berechnen`}
-                        className={`px-2 py-0.5 text-[10px] font-mono tabular-nums border transition-colors whitespace-nowrap shrink-0 ${
-                          isActive
-                            ? 'bg-[#00E5FF]/20 border-[#00E5FF] text-[#00E5FF] font-bold'
-                            : 'bg-[#07090E] border-[#1B2230] text-[#8B95A5] hover:text-[#E6EDF3] hover:border-[#263042]'
-                        }`}
-                      >
-                        {tf}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {/* Right Dossier Metrics: Cosinus-Phi Phase Monitor & Shadow Engine Status */}
-            <div className="flex items-center gap-3 font-mono tabular-nums text-xs">
-              <div
-                className="bg-[#07090E] border border-[#1B2230] px-2.5 py-1"
-                title="Cosinus-Phi Phasen-Effizienz: Wirkleistung (Trend) vs. Blindleistung (Chop)"
-              >
-                <div className="text-[9px] text-[#8B95A5] uppercase">
-                  cos(φ) PHASEN-EFFIZIENZ
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={`font-bold ${
-                      (backtestResult?.shadow.currentCosPhi ?? 0.65) >=
-                      activeStrategy.advanced.cosPhiThreshold
-                        ? 'text-[#089981]'
-                        : 'text-[#F59E0B]'
-                    }`}
-                  >
-                    {(backtestResult?.shadow.currentCosPhi ?? 0.65).toFixed(3)}
-                  </span>
-                  <span className="text-[9px] text-[#8B95A5]">
-                    {backtestResult?.shadow.phaseState || 'ACTIVE_POWER'}
-                  </span>
-                </div>
-              </div>
-
-              <div
-                className="bg-[#07090E] border border-[#A855F7]/40 px-2.5 py-1"
-                title="Shadow Engine: Parallel laufende inverse Gegenstrategie & adaptives Auto-TP MFE-Quantil"
-              >
-                <div className="text-[9px] text-[#A855F7] uppercase">
-                  SHADOW ENGINE (INVERS)
-                </div>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`font-bold ${
-                      (backtestResult?.shadow.inverseNetPnlUsd ?? 0) >= 0
-                        ? 'text-[#089981]'
-                        : 'text-[#F23645]'
-                    }`}
-                  >
-                    ${(backtestResult?.shadow.inverseNetPnlUsd ?? 0).toFixed(2)}
-                  </span>
-                  <span className="text-[9px] text-[#8B95A5]">
-                    MFE-Q: {(backtestResult?.shadow.adaptiveMfeQuantileR ?? 2.1).toFixed(2)}R
-                  </span>
-                </div>
-              </div>
-            </div>
+              }
+            />
           </div>
 
-          {/* 2. Grok-Bot-Terminal Animated 5-Stage Pipeline Strip */}
-          <TerminalPipelineStrip
-            isRunning={isJobRunning}
-            activeProvider={activeProvider}
-            activeSymbol={activeStrategy.symbol}
-            activeTimeframe={activeStrategy.timeframe}
-            activeConcurrentTrades={currentConcurrentCount}
-            maxConcurrentTrades={activeStrategy.maxConcurrentTrades}
-            paperCapital={activeStrategy.initialCapital}
-            filteredByMax20Count={backtestResult?.metrics.filteredByMax20Cap ?? 0}
-            filteredByChopCount={backtestResult?.metrics.filteredByCosPhiChop ?? 0}
-            latestLog={backtestResult?.pipelineEvents?.[0] || null}
-          />
-
-          {/* 3. Interactive Financial Result Chart */}
-          <TerminalWorkspaceChart
-            symbol={activeStrategy.symbol}
-            timeframe={activeStrategy.timeframe}
-            provider={activeProvider}
-            candles={candles}
-            trades={backtestResult?.trades || []}
-            equityCurve={backtestResult?.equityCurve || []}
-            initialCapital={activeStrategy.initialCapital}
-            selectedTradeId={selectedTradeId}
-            onSelectTrade={setSelectedTradeId}
-            fastEmaPeriod={activeStrategy.advanced.fastPeriod}
-            slowEmaPeriod={activeStrategy.advanced.slowPeriod}
-            openPaperPositions={chartOpenPaperPositions}
-            liveOrderbook={chartLiveOrderbook}
-          />
-
-          {/* 4. Bottom Evaluation & Execution Dock */}
-          <div className="flex-1 flex flex-col min-h-0 bg-[#0C1017]">
-            {/* Dock Tab Navigation + Export Bar */}
-            <div className="flex items-center justify-between px-2.5 border-b border-[#1B2230] bg-[#07090E] shrink-0">
+          {/* Collapsible Bottom Order & Blotter Dock (Default Collapsed) */}
+          <div
+            className={`flex flex-col bg-[#0C1017] ${
+              layoutPrefs.bottomDockOpen ? 'flex-1 min-h-[340px]' : 'shrink-0 mt-auto border-t border-[#1B2230]'
+            }`}
+          >
+            {/* Slim Dock Tab Bar */}
+            <div className="flex items-center justify-between px-2 border-b border-[#1B2230] bg-[#07090E] shrink-0 overflow-x-auto">
               <div className="flex items-center">
                 <button
                   type="button"
-                  onClick={() => setBottomTab('TRADES')}
-                  className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider border-b-2 whitespace-nowrap shrink-0 ${
-                    bottomTab === 'TRADES'
-                      ? 'border-[#00E5FF] text-[#00E5FF] bg-[#0C1017]'
-                      : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
-                  }`}
+                  onClick={() =>
+                    setLayoutPrefs((p) => ({ ...p, bottomDockOpen: !p.bottomDockOpen }))
+                  }
+                  title={
+                    layoutPrefs.bottomDockOpen
+                      ? 'Order & Blotter einklappen'
+                      : 'Order & Blotter ausklappen'
+                  }
+                  className="px-2 py-1.5 text-[10px] font-mono font-bold text-[#8B95A5] hover:text-[#E6EDF3] flex items-center gap-1 whitespace-nowrap shrink-0 mr-1 border-r border-[#1B2230]"
                 >
-                  TRADE-LISTE & LOG ({backtestResult?.trades.length || 0})
+                  {layoutPrefs.bottomDockOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">Order &amp; Blotter</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setBottomTab('AGENTS')}
-                  className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider border-b-2 flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                    bottomTab === 'AGENTS'
-                      ? 'border-[#00E5FF] text-[#00E5FF] bg-[#0C1017]'
-                      : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  <Bot className="w-3 h-3 text-[#00E5FF]" />
-                  <span>
-                    5-AGENTEN KONVERGENZ
-                    {agentConvergenceState?.latest
-                      ? ` (${agentConvergenceState.latest.convergencePct}%)`
-                      : ''}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBottomTab('CMC')}
-                  className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider border-b-2 flex items-center gap-1 ${
-                    bottomTab === 'CMC'
-                      ? 'border-[#3861FB] text-[#60A5FA] bg-[#0C1017]'
-                      : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  <Globe className="w-3 h-3 text-[#60A5FA]" />
-                  <span>CMC INTELLIGENCE & DEX ({cmcData?.rankedAssets.length || 19})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBottomTab('PIONEX')}
-                  className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider border-b-2 flex items-center gap-1 ${
-                    bottomTab === 'PIONEX'
-                      ? 'border-[#F97316] text-[#F97316] bg-[#0C1017]'
-                      : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  <Radar className="w-3 h-3 text-[#F97316]" />
-                  <span>
-                    PIONEX &amp; NEWS ({pionexData?.totalUsdtMarkets || 0} USDT · {(newsData?.items.length || 0)})
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBottomTab('METRICS')}
-                  className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider border-b-2 ${
-                    bottomTab === 'METRICS'
-                      ? 'border-[#00E5FF] text-[#00E5FF] bg-[#0C1017]'
-                      : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  PERFORMANCE & SHADOW-ANALYSE
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBottomTab('EXECUTION')}
-                  className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider border-b-2 ${
-                    bottomTab === 'EXECUTION'
-                      ? 'border-[#089981] text-[#089981] bg-[#0C1017]'
-                      : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  PAPER / LIVE EXECUTION ({paperOpenPositions.length}/20 AKTIV)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBottomTab('PINE')}
-                  className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider border-b-2 flex items-center gap-1 ${
-                    bottomTab === 'PINE'
-                      ? 'border-[#A855F7] text-[#A855F7] bg-[#0C1017]'
-                      : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  <Code2 className="w-3 h-3" />
-                  <span>PINE SCRIPT v6</span>
-                </button>
+                {(
+                  [
+                    { id: 'TRADES' as BottomDockTab, label: `Trades (${backtestResult?.trades.length || 0})`, activeCls: 'border-[#00E5FF] text-[#00E5FF] bg-[#0C1017]' },
+                    { id: 'EXECUTION' as BottomDockTab, label: `Order (${paperOpenPositions.length}/20)`, activeCls: 'border-[#089981] text-[#089981] bg-[#0C1017]' },
+                    { id: 'AGENTS' as BottomDockTab, label: 'News-Debatte', activeCls: 'border-[#00E5FF] text-[#00E5FF] bg-[#0C1017]' },
+                    { id: 'CMC' as BottomDockTab, label: 'CMC', activeCls: 'border-[#3861FB] text-[#60A5FA] bg-[#0C1017]' },
+                    { id: 'PIONEX' as BottomDockTab, label: 'Pionex & News', activeCls: 'border-[#F97316] text-[#F97316] bg-[#0C1017]' },
+                    { id: 'METRICS' as BottomDockTab, label: 'Performance', activeCls: 'border-[#00E5FF] text-[#00E5FF] bg-[#0C1017]' },
+                    { id: 'PINE' as BottomDockTab, label: 'Pine v6', activeCls: 'border-[#A855F7] text-[#A855F7] bg-[#0C1017]' },
+                  ]
+                ).map((t) => {
+                  const isActive = layoutPrefs.bottomDockOpen && bottomTab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        if (layoutPrefs.bottomDockOpen && bottomTab === t.id) {
+                          setLayoutPrefs((p) => ({ ...p, bottomDockOpen: false }));
+                        } else {
+                          setBottomTab(t.id);
+                          setLayoutPrefs((p) => ({ ...p, bottomDockOpen: true }));
+                        }
+                      }}
+                      className={`px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider border-b-2 whitespace-nowrap shrink-0 transition-colors ${
+                        isActive
+                          ? t.activeCls
+                          : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Direct Export Buttons */}
-              <div className="flex items-center gap-1.5 py-1">
-                {backtestResult && (
+              {layoutPrefs.bottomDockOpen && (
+                <div className="flex items-center gap-1.5 py-1 shrink-0">
+                  {backtestResult && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        arcadeSoundEngine.play('UI_FEEDBACK');
+                        exportTradesToCsv(backtestResult);
+                      }}
+                      className="px-2 py-0.5 bg-[#0C1017] border border-[#1B2230] text-[10px] font-mono text-[#8B95A5] hover:text-[#00E5FF] flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <Download className="w-2.5 h-2.5" />
+                      <span>CSV</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
                       arcadeSoundEngine.play('UI_FEEDBACK');
-                      exportTradesToCsv(backtestResult);
+                      exportStrategyAndResultToJson(activeStrategy, backtestResult);
                     }}
-                    className="px-2 py-0.5 bg-[#0C1017] border border-[#1B2230] text-[10px] font-mono text-[#8B95A5] hover:text-[#00E5FF] flex items-center gap-1"
+                    className="px-2 py-0.5 bg-[#0C1017] border border-[#1B2230] text-[10px] font-mono text-[#8B95A5] hover:text-[#00E5FF] flex items-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <Download className="w-2.5 h-2.5" />
-                    <span>CSV EXPORT</span>
+                    <span>JSON</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    arcadeSoundEngine.play('UI_FEEDBACK');
-                    exportStrategyAndResultToJson(activeStrategy, backtestResult);
-                  }}
-                  className="px-2 py-0.5 bg-[#0C1017] border border-[#1B2230] text-[10px] font-mono text-[#8B95A5] hover:text-[#00E5FF] flex items-center gap-1"
-                >
-                  <Download className="w-2.5 h-2.5" />
-                  <span>JSON EXPORT</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    arcadeSoundEngine.play('UI_FEEDBACK');
-                    exportPineScriptFile(
-                      activeStrategy.name,
-                      activeStrategy.symbol,
-                      editablePineScript || backtestResult?.pineScriptV6 || ''
-                    );
-                  }}
-                  className="px-2 py-0.5 bg-[#0C1017] border border-[#1B2230] text-[10px] font-mono text-[#A855F7] hover:border-[#A855F7] flex items-center gap-1"
-                >
-                  <Code2 className="w-2.5 h-2.5" />
-                  <span>.PINE EXPORT</span>
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      arcadeSoundEngine.play('UI_FEEDBACK');
+                      exportPineScriptFile(
+                        activeStrategy.name,
+                        activeStrategy.symbol,
+                        editablePineScript || backtestResult?.pineScriptV6 || ''
+                      );
+                    }}
+                    className="px-2 py-0.5 bg-[#0C1017] border border-[#1B2230] text-[10px] font-mono text-[#A855F7] hover:border-[#A855F7] flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    <Code2 className="w-2.5 h-2.5" />
+                    <span>.PINE</span>
+                  </button>
+                </div>
+              )}
             </div>
 
+            {layoutPrefs.bottomDockOpen && (
+            <>
             {/* TAB 1: TRADE LIST & GROK PIPELINE EXECUTION LOG */}
             {bottomTab === 'TRADES' && (
               <div className="flex-1 flex flex-col min-h-0">
@@ -3314,47 +3137,73 @@ export function App() {
               </div>
             )}
 
-            {/* TAB 1A: HYBRID 5-AGENT CONVERGENCE & RISK-CAPPED AUTO-EXECUTION */}
+            {/* TAB 1A: DUAL-LOOP MULTI-AGENT NEWS DEBATE & CCXT-VS-PIONEX LEAD-LAG */}
             {bottomTab === 'AGENTS' && (
               <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-                <AgentConvergencePanel
+                <MicroFrontendBoundary name="Multi-Agent Judge">
+                <MultiAgentDualLoopPanel
                   mode="TERMINAL"
                   state={
-                    agentConvergenceState || {
-                      latest: null,
-                      history: [],
+                    dualLoopState || {
+                      latestDebate: null,
+                      debateHistory: [],
+                      leadLagPairs: [],
+                      missedOpportunities: [],
+                      lessons: [],
                       executions: [],
                       config: {
-                        autoExecuteEnabled: true,
-                        minConvergencePct: 70,
+                        autoDebateOnNews: false,
+                        autoExecuteJudge: false,
+                        fastTrackGlobalArmed: false,
+                        minJudgeConfidence: 0.7,
                         maxRiskPctPerTrade: 2,
-                        cooldownSecPerSymbol: 300,
-                        autoSpeakDebate: true,
+                        cooldownSecPerSymbol: 180,
+                        leadLagSpikeThresholdPct: 0.35,
+                        leadLagWindowSec: 20,
+                        maxPionexFollowPct: 0.15,
+                        pionexTakerFeePct: 0.1,
+                        ccxtTakerFeePct: 0.1,
+                        slippageEstPct: 0.06,
+                        autoSpeakDebate: false,
                       },
-                      personas: [],
+                      watcherStatus: {
+                        running: false,
+                        activeVenues: [],
+                        venueErrors: {},
+                        lastPollAt: null,
+                        pollLatencyMs: 0,
+                        pollCount: 0,
+                        spotCount: 0,
+                        perpCount: 0,
+                      },
                     }
                   }
                   activeSymbol={activeStrategy.symbol}
-                  isEvaluating={isEvaluatingConvergence}
-                  errorMsg={convergenceError}
-                  onEvaluateNow={() => void handleRunAgentConvergence('MANUAL')}
+                  isRunningDebate={isRunningDebate}
+                  isRunningHindsight={isRunningHindsight}
+                  errorMsg={dualLoopError}
+                  onRunDebateNow={(sym, headline) =>
+                    void handleRunDualLoopDebate('MANUAL', headline, sym)
+                  }
+                  onRunHindsightNow={(sym) => void handleRunHindsightAudit(sym)}
+                  onToggleRuleArmed={(id, armed) => void handleToggleRuleArmed(id, armed)}
+                  onDeleteRule={(id) => void handleDeleteRule(id)}
+                  onUpdateConfig={(patch) => void handleUpdateDualLoopConfig(patch)}
                   onSelectSymbol={(sym) =>
                     void handleSymbolOrTimeframeChange(sym, activeStrategy.timeframe)
                   }
-                  onSpeakDebate={(dec: AgentConvergenceDecision) =>
-                    voiceCommentatorService.announceAgentConvergenceDebate(dec, true)
+                  onSpeakDebate={(dec: NewsDebateDecision) =>
+                    voiceCommentatorService.announceDualLoopDebate(dec, true)
                   }
-                  onSpeakVote={(vote: AgentVote, sym: string) =>
-                    voiceCommentatorService.speakAgentPersonaVote(vote, sym)
-                  }
-                  onUpdateConfig={(patch) => void handleUpdateAgentConfig(patch)}
                 />
+                </MicroFrontendBoundary>
               </div>
             )}
 
             {/* TAB 1B: COINMARKETCAP INTELLIGENCE, RANKED SCREENER, DEX ON-CHAIN & EXCHANGE LIQUIDITY */}
             {bottomTab === 'CMC' && (
               <div className="flex-1 min-h-0 overflow-hidden">
+                <MicroFrontendBoundary name="CMC Intelligence">
                 <TerminalCmcIntelligenceTab
                   data={cmcData}
                   isLoading={isCmcLoading}
@@ -3364,12 +3213,14 @@ export function App() {
                   }}
                   onRefresh={handleRefreshCmc}
                 />
+                </MicroFrontendBoundary>
               </div>
             )}
 
             {/* TAB 1C: PIONEX USDT UNIVERSE SCANNER (@pionex/pionex-ai-kit) & YAHOO / MSN FINANCE NEWS */}
             {bottomTab === 'PIONEX' && (
               <div className="flex-1 min-h-0 overflow-hidden">
+                <MicroFrontendBoundary name="Pionex Universe">
                 <TerminalPionexUniverseTab
                   pionexData={pionexData}
                   newsData={newsData}
@@ -3383,6 +3234,7 @@ export function App() {
                   onScanPionex={handleScanPionex}
                   onRefreshNews={handleRefreshFinanceNews}
                 />
+                </MicroFrontendBoundary>
               </div>
             )}
 
@@ -3390,6 +3242,7 @@ export function App() {
             {bottomTab === 'METRICS' && backtestResult && (
               <div className="flex-1 overflow-y-auto p-3 space-y-3 font-mono tabular-nums text-xs">
                 {/* Visual Heatmap for Equity Curve with High Drawdown Shading */}
+                <MicroFrontendBoundary name="Equity Heatmap" compact>
                 <EquityDrawdownHeatmap
                   equityCurve={backtestResult.equityCurve}
                   initialCapital={activeStrategy.initialCapital}
@@ -3397,6 +3250,7 @@ export function App() {
                   timeframe={activeStrategy.timeframe}
                   showShadowCurve={backtestResult.shadow.enabled}
                 />
+                </MicroFrontendBoundary>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   {/* Col 1: Core Return & Quality */}
@@ -3802,12 +3656,15 @@ export function App() {
                 />
               </div>
             )}
+            </>
+            )}
           </div>
         </main>
 
         {/* -----------------------------------------------------------------
-            D. RIGHT WORKSPACE ZONE (295px): CHRONICLE OF EVENTS & BEAM OF ABSORPTION
+            D. COLLAPSIBLE RIGHT SIDEBAR (295px): CHRONICLE & L2 BOOK (Default Closed)
            ----------------------------------------------------------------- */}
+        {layoutPrefs.rightSidebarOpen && (
         <aside className="w-[295px] bg-[#0C1017] border-l border-[#1B2230] flex flex-col min-h-0 shrink-0">
           {/* Top Half: Chronicle of Events + Integrated Live Voice Commentator Desk */}
           <div className="flex-1 flex flex-col min-h-0 border-b border-[#1B2230]">
@@ -3815,20 +3672,29 @@ export function App() {
               <div className="flex items-center gap-1.5">
                 <Zap className="w-3.5 h-3.5 text-[#00E5FF]" />
                 <span className="text-[10px] font-bold tracking-wider uppercase text-[#E6EDF3]">
-                  CHRONICLE OF EVENTS (LIVE)
+                  CHRONICLE OF EVENTS
                 </span>
               </div>
-              <span className="text-[9px] font-mono text-[#8B95A5]">LIVE QUELLEN</span>
+              <button
+                type="button"
+                onClick={() => setLayoutPrefs((p) => ({ ...p, rightSidebarOpen: false }))}
+                title="Rechte Leiste einklappen"
+                className="p-0.5 text-[#8B95A5] hover:text-[#E6EDF3]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
 
-            <LiveCommentatorDesk
-              voiceSnap={voiceSnap}
-              listenerSnap={listenerSnap}
-              cmcData={cmcData}
-              activeSymbol={activeStrategy.symbol}
-              onOpenTeachModal={() => setIsVoiceTeachModalOpen(true)}
-              onEnterFullscreenStream={() => setIsBroadcastFullscreen(true)}
-            />
+            <MicroFrontendBoundary name="Live Commentator" compact>
+              <LiveCommentatorDesk
+                voiceSnap={voiceSnap}
+                listenerSnap={listenerSnap}
+                cmcData={cmcData}
+                activeSymbol={activeStrategy.symbol}
+                onOpenTeachModal={() => setIsVoiceTeachModalOpen(true)}
+                onEnterFullscreenStream={() => setIsBroadcastFullscreen(true)}
+              />
+            </MicroFrontendBoundary>
 
             <div className="flex-1 overflow-y-auto divide-y divide-[#1B2230]/50 font-mono tabular-nums text-[10px]">
               {(screenerStatus?.chronicle || []).map((ev: ChronicleAnomalyEvent) => (
@@ -3953,101 +3819,251 @@ export function App() {
                 ))}
               </div>
             </div>
-
-            {/* Quick 1-Click Paper Execution Bar at Bottom of Orderbook */}
-            <div className="p-1.5 border-t border-[#1B2230] bg-[#0C1017] grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                disabled={isSubmittingOrder || paperOpenPositions.length >= 20}
-                onClick={() => handleExecutePaperOrder('buy')}
-                className="py-1 bg-[#089981]/20 hover:bg-[#089981]/30 border border-[#089981] text-[#089981] text-[10px] font-mono font-bold uppercase flex items-center justify-center gap-1"
-              >
-                <ArrowUpRight className="w-3 h-3" />
-                <span>PAPER BUY (${orderSizeUsd})</span>
-              </button>
-              <button
-                type="button"
-                disabled={isSubmittingOrder}
-                onClick={() => handleExecutePaperOrder('sell')}
-                className="py-1 bg-[#F23645]/20 hover:bg-[#F23645]/30 border border-[#F23645] text-[#F23645] text-[10px] font-mono font-bold uppercase flex items-center justify-center gap-1"
-              >
-                <ArrowDownRight className="w-3 h-3" />
-                <span>PAPER SELL (${orderSizeUsd})</span>
-              </button>
-            </div>
           </div>
         </aside>
+        )}
       </div>
 
       {/* Collapsible Diagnostics, 24/7 Memory Watchdog & 8-Provider Cascade Drawer */}
-      <TerminalDiagnosticsDrawer
-        isOpen={isDiagnosticsOpen}
-        onClose={() => setIsDiagnosticsOpen(false)}
-        activeProvider={activeProvider}
-        cascadeTrace={cascadeTrace}
-        screenerStatus={screenerStatus}
-        backtestResult={backtestResult}
-        wsConnected={wsConnected}
-        systemLogs={systemLogs}
-        memoryTelemetry={memoryTelemetry}
-        onTriggerGcSweep={handleTriggerGcSweep}
-      />
+      {isDiagnosticsOpen && (
+        <MicroFrontendBoundary name="Diagnostics Drawer" compact>
+          <TerminalDiagnosticsDrawer
+            isOpen={isDiagnosticsOpen}
+            onClose={() => setIsDiagnosticsOpen(false)}
+            activeProvider={activeProvider}
+            dataSource={customCsvCandles ? 'LIVE' : chartDataSource}
+            isSynthetic={customCsvCandles ? false : chartIsSynthetic}
+            cascadeTrace={cascadeTrace}
+            screenerStatus={screenerStatus}
+            backtestResult={backtestResult}
+            wsConnected={wsConnected}
+            systemLogs={systemLogs}
+            memoryTelemetry={memoryTelemetry}
+            onTriggerGcSweep={handleTriggerGcSweep}
+          />
+        </MicroFrontendBoundary>
+      )}
+
+      {/* Separate Strategy & Prop Paper Ledgers Drawer */}
+      {isPaperLedgersOpen && (
+        <MicroFrontendBoundary name="Paper Ledgers" compact>
+          <PaperLedgersDrawer
+            isOpen={isPaperLedgersOpen}
+            onClose={() => setIsPaperLedgersOpen(false)}
+            activeStrategyId={activeStrategy.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'default'}
+            onSelectStrategyLedger={(sid) => {
+              const found = strategies.find(
+                (s) =>
+                  s.id === sid ||
+                  (s.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'default') === sid
+              );
+              if (found) {
+                setActiveStrategy(found);
+                void handleRunBacktest(found);
+                arcadeSoundEngine.play('UI_FEEDBACK');
+                setStatusNotice(`Paper Ledger gewechselt auf "${found.name}".`);
+                setTimeout(() => setStatusNotice(null), 3000);
+              }
+            }}
+            onResetStrategyLedger={async (sid, cap) => {
+              const resetCap = cap >= 10 ? cap : 100;
+              await paperReset(resetCap, sid);
+              const sanitizedActive =
+                activeStrategy.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'default';
+              if (sid === activeStrategy.id || sid === sanitizedActive) {
+                const updatedBridge = await fetchPaperBridgeStatus(activeStrategy.id, resetCap).catch(
+                  () => null
+                );
+                if (updatedBridge) setPaperBridge(updatedBridge);
+                setPaperBrackets((prev) => {
+                  const next: Record<string, PaperBookBracketDto> = {};
+                  const prefix = `${sid}::`;
+                  for (const k of Object.keys(prev)) {
+                    if (!k.startsWith(prefix)) next[k] = prev[k];
+                  }
+                  return next;
+                });
+              }
+              arcadeSoundEngine.play('UI_FEEDBACK');
+              appendLog(`Paper Book (${sid}) auf $${resetCap.toFixed(2)} zurückgesetzt.`);
+            }}
+            onOpenPropArena={() => setIsBroadcastFullscreen(true)}
+          />
+        </MicroFrontendBoundary>
+      )}
 
       {/* Google Drive Blueprint Modal */}
       {isDriveModalOpen && (
-        <DriveBlueprintModal
-          isOpen={isDriveModalOpen}
-          onClose={() => setIsDriveModalOpen(false)}
-          user={driveUser}
-          onSignIn={handleDriveSignIn}
-          onSignOut={handleDriveSignOut}
-          onSearch={handleDriveSearch}
-          driveFiles={driveFiles}
-          isLoading={isDriveLoading}
-          error={driveError}
-          onSelectFile={handleDriveSelectFile}
-        />
+        <MicroFrontendBoundary name="Google Drive" compact>
+          <DriveBlueprintModal
+            isOpen={isDriveModalOpen}
+            onClose={() => setIsDriveModalOpen(false)}
+            user={driveUser}
+            onSignIn={handleDriveSignIn}
+            onSignOut={handleDriveSignOut}
+            onSearch={handleDriveSearch}
+            driveFiles={driveFiles}
+            isLoading={isDriveLoading}
+            error={driveError}
+            onSelectFile={handleDriveSelectFile}
+          />
+        </MicroFrontendBoundary>
       )}
 
       {/* Fullscreen YouTube Live Commentator Stream (Zero Backtest / Paper Views) */}
-      <BroadcastStreamFullscreen
-        isOpen={isBroadcastFullscreen}
-        onExit={() => setIsBroadcastFullscreen(false)}
-        symbol={activeStrategy.symbol}
-        timeframe={activeStrategy.timeframe}
-        provider={activeProvider}
-        candles={candles}
-        fastEmaPeriod={activeStrategy.advanced.fastPeriod}
-        slowEmaPeriod={activeStrategy.advanced.slowPeriod}
-        liveOrderbook={chartLiveOrderbook}
-        screenerStatus={screenerStatus}
-        cmcData={cmcData}
-        newsData={newsData}
-        pionexData={pionexData}
-        backtestResult={backtestResult}
-        voiceSnap={voiceSnap}
-        listenerSnap={listenerSnap}
-        onSelectSymbol={(sym) =>
-          void handleSymbolOrTimeframeChange(sym, activeStrategyRef.current.timeframe, {
-            silent: true,
-            forceRestart: true,
-          })
-        }
-        onOpenTeachModal={() => setIsVoiceTeachModalOpen(true)}
-        agentConvergenceState={agentConvergenceState}
-        isEvaluatingConvergence={isEvaluatingConvergence}
-        convergenceError={convergenceError}
-        onEvaluateConvergenceNow={() => void handleRunAgentConvergence('MANUAL')}
-      />
+      {isBroadcastFullscreen && (
+        <MicroFrontendBoundary name="Broadcast Studio">
+          <BroadcastStreamFullscreen
+            isOpen={isBroadcastFullscreen}
+            onExit={() => setIsBroadcastFullscreen(false)}
+            symbol={activeStrategy.symbol}
+            timeframe={activeStrategy.timeframe}
+            provider={activeProvider}
+            dataSource={customCsvCandles ? 'LIVE' : chartDataSource}
+            isSynthetic={customCsvCandles ? false : chartIsSynthetic}
+            candles={candles}
+            fastEmaPeriod={activeStrategy.advanced.fastPeriod}
+            slowEmaPeriod={activeStrategy.advanced.slowPeriod}
+            liveOrderbook={chartLiveOrderbook}
+            screenerStatus={screenerStatus}
+            cmcData={cmcData}
+            newsData={newsData}
+            pionexData={pionexData}
+            backtestResult={backtestResult}
+            activeStrategy={activeStrategy}
+            savedStrategies={strategies}
+            voiceSnap={voiceSnap}
+            listenerSnap={listenerSnap}
+            onSelectSymbol={(sym) =>
+              void handleSymbolOrTimeframeChange(sym, activeStrategyRef.current.timeframe, {
+                silent: true,
+                forceRestart: true,
+              })
+            }
+            onOpenTeachModal={() => setIsVoiceTeachModalOpen(true)}
+            dualLoopState={dualLoopState}
+            isRunningDebate={isRunningDebate}
+            isRunningHindsight={isRunningHindsight}
+            dualLoopError={dualLoopError}
+            onRunDebateNow={(sym, headline) =>
+              void handleRunDualLoopDebate('MANUAL', headline, sym)
+            }
+            onRunHindsightNow={(sym) => void handleRunHindsightAudit(sym)}
+            onToggleRuleArmed={(id, armed) => void handleToggleRuleArmed(id, armed)}
+            onDeleteRule={(id) => void handleDeleteRule(id)}
+            onUpdateDualLoopConfig={(patch) => void handleUpdateDualLoopConfig(patch)}
+          />
+        </MicroFrontendBoundary>
+      )}
 
       {/* Teachable Voice Commands & Custom Event Audio Clips Modal */}
-      <VoiceTeachModal
-        isOpen={isVoiceTeachModalOpen}
-        onClose={() => setIsVoiceTeachModalOpen(false)}
-        commands={voiceCommands}
-        onCommandsChange={setVoiceCommands}
-        onExecuteCommandTest={executeVoiceCommandAction}
-      />
+      {isVoiceTeachModalOpen && (
+        <MicroFrontendBoundary name="Voice Commands" compact>
+          <VoiceTeachModal
+            isOpen={isVoiceTeachModalOpen}
+            onClose={() => setIsVoiceTeachModalOpen(false)}
+            commands={voiceCommands}
+            onCommandsChange={setVoiceCommands}
+            onExecuteCommandTest={executeVoiceCommandAction}
+          />
+        </MicroFrontendBoundary>
+      )}
+
+      {/* Dedicated Fullscreen Backtest & Strategy Studio Window */}
+      {workspaceMode === 'BACKTEST' && (
+        <MicroFrontendBoundary name="Backtest Studio">
+          <BacktestStudioWindow
+            isOpen={workspaceMode === 'BACKTEST'}
+            onClose={() => setWorkspaceMode('TERMINAL')}
+            onOpenOptimizer={() => setWorkspaceMode('OPTIMIZER')}
+            onOpenPaperLedgers={() => setIsPaperLedgersOpen(true)}
+            strategies={strategies}
+            activeStrategy={activeStrategy}
+            backtestResult={backtestResult}
+            candles={candles}
+            activeProvider={activeProvider}
+            dataSource={customCsvCandles ? 'LIVE' : chartDataSource}
+            isSynthetic={customCsvCandles ? false : chartIsSynthetic}
+            paperCash={paperCash}
+            paperInitialBalance={paperInitialBalance}
+            paperNav={paperNav}
+            openPaperPositions={chartOpenPaperPositions}
+            liveOrderbook={chartLiveOrderbook}
+            isJobRunning={isJobRunning}
+            jobStageLabel={jobStageLabel}
+            validationError={validationError}
+            customCsvCandles={customCsvCandles}
+            editablePineScript={editablePineScript}
+            onChangeEditablePineScript={setEditablePineScript}
+            onSelectStrategy={(strat) => {
+              setActiveStrategy(strat);
+              void handleRunBacktest(strat);
+            }}
+            onUpdateStrategy={setActiveStrategy}
+            onCreateNewStrategy={handleCreateNewStrategy}
+            onSaveStrategy={handleSaveStrategy}
+            onDeleteStrategy={handleDeleteStrategy}
+            onImportStrategyJson={handleImportJsonFile}
+            onApplyCapitalToBook={handleApplyCapitalToBook}
+            onRunBacktest={(strat) => void handleRunBacktest(strat)}
+            onCancelJob={handleCancelJob}
+            onSetCustomCsvCandles={setCustomCsvCandles}
+            onCsvError={(msg) => setErrorBanner(msg)}
+            executionEnvironment={executionEnvironment}
+            onChangeExecutionEnvironment={(env) => {
+              setExecutionEnvironment(env);
+              arcadeSoundEngine.play(env === 'LIVE_ARMED' ? 'CRITICAL_ALARM' : 'UI_FEEDBACK');
+              appendLog(
+                env === 'LIVE_ARMED'
+                  ? 'WARNUNG: Modus auf LIVE EXECUTION geschaltet (M8 Gate aktiv).'
+                  : `Modus gewechselt auf PAPER BOOK ("${activeStrategy.name}" · $${paperInitialBalance.toFixed(2)}).`
+              );
+            }}
+            orderSizeUsd={orderSizeUsd}
+            onChangeOrderSizeUsd={setOrderSizeUsd}
+            isSubmittingOrder={isSubmittingOrder}
+            allPaperPositions={studioPaperPositions}
+            backtestActivePeak={backtestActivePeak}
+            paperBooksCount={paperBridge?.lakeInfo?.booksCount || 1}
+            paperRedisKey={paperBridge?.redisKey}
+            onExecutePaperOrder={(side, pair, amountUsd, limitPrice) =>
+              void handleExecutePaperOrder(side, pair, amountUsd, limitPrice)
+            }
+            onResetPaperBook={handleResetStrategyPaperBook}
+            onSetPaperBreakEvenByPair={(pair) => {
+              const found = paperOpenPositions.find(
+                (p) => (p.pair || '').toUpperCase() === pair.toUpperCase()
+              );
+              if (found) handleSetPaperBreakEven(found);
+            }}
+            onSelectSymbol={(sym) => {
+              void handleSymbolOrTimeframeChange(sym, activeStrategy.timeframe);
+            }}
+            onEmergencyFlattenAll={handleEmergencyFlattenAll}
+            onOpenStream={() => setWorkspaceMode('LIVESTREAM')}
+          />
+        </MicroFrontendBoundary>
+      )}
+
+      {/* Dedicated Fullscreen Optimizer & 6-Panel Benchmark Lab Window */}
+      {workspaceMode === 'OPTIMIZER' && (
+        <MicroFrontendBoundary name="Optimizer Lab">
+          <OptimizerBenchmarkWindow
+            isOpen={workspaceMode === 'OPTIMIZER'}
+            onClose={() => setWorkspaceMode('TERMINAL')}
+            onOpenBacktestStudio={() => setWorkspaceMode('BACKTEST')}
+            onOpenStream={() => setWorkspaceMode('LIVESTREAM')}
+            activeStrategy={activeStrategy}
+            candles={candles}
+            activeProvider={activeProvider}
+            dataSource={customCsvCandles ? 'LIVE' : chartDataSource}
+            isSynthetic={customCsvCandles ? false : chartIsSynthetic}
+            customCsvCandles={customCsvCandles}
+            onSetCustomCsvCandles={setCustomCsvCandles}
+            onApplyOptimizedStrategy={handleApplyOptimizedStrategy}
+          />
+        </MicroFrontendBoundary>
+      )}
     </div>
   );
 }

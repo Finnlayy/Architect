@@ -1,0 +1,34 @@
+Ein autonomes Trading-Terminal unterscheidet sich grundlegend von klassischen Broker-UIs: Du baust keine Plattform für manuelle Chart-Analysen, sondern eine Kommandozentrale zur Überwachung und Orchestrierung deiner autonomen Agents.
+Hier ist der Bauplan für Struktur, Screener-Integration, Animationen und den perfekten Prompt für AI-Assistenten wie Cursor oder Claude.
+1. UI-Architektur & Design für Autonome Systeme
+Da die App primär Gap-Trades und Scalping orchestriert, muss das UI den "System-Status" in Echtzeit widerspiegeln, komplexe Finanzdaten leicht erfassbar visualisieren und Vertrauen durch eine klare visuelle Hierarchie schaffen.
+* Visuelle Hierarchie: Unterteile das UI in drei Kernzonen.
+   * Orchestration & Agent-Status: Ein Modul, das anzeigt, welche Agenten (z. B. dein NiN- oder Sigma-System) gerade aktiv nach Gaps oder Scalping-Setups scannen.
+   * Screener-Stream (Live): Ein vertikal scrollender Feed der Ticker, die gerade deine vordefinierten Kill-Criteria passieren.
+   * Execution Log: Eine Echtzeit-Anzeige der gefeuerten Orders (Entry, TP, SL, Trailing-Stop-Anpassungen). Hier brauchst du Pre-Trade-Kontrollen und Post-Trade-Logs auf einen Blick.
+* Kein Layout-Shift (Monospace): Nutze zwingend Monospace-Schriften (wie JetBrains Mono oder Roboto Mono) für alle Preis- und P&L-Daten. Wenn sich Zahlen im Millisekunden-Takt ändern, darf das UI nicht "wackeln".
+* Progressive Disclosure: Zeige komplexe Logs und Metadaten nur an, wenn du eine Position aktiv aufklappst. Auf der Top-Ebene zählt nur die aggregierte Performance.
+2. Top Open-Source Screener & APIs (GitHub)
+Anstatt eigene Screener-Infrastrukturen für zehntausende Ticker von Grund auf zu bauen, integriere diese bewährten Repositories direkt in dein Backend (z. B. als Microservice in deinem FastAPI/Redis-Setup):
+* deepentropy/tvscreener: Eine exzellente Python-API für den inoffiziellen TradingView Screener. Perfekt, um im Hintergrund automatisiert nach Gap-Setups, Volumenspitzen oder starken Impulsen bei Aktien und Krypto zu scannen, ohne hohe API-Kosten.
+* Open-Dev-Society/OpenStock: Ein quelloffenes Dashboard-Projekt (Next.js), das unter anderem Finnhub einbindet und Ticker in Echtzeit überwacht. Ideal, um sich Code-Strukturen für Watchlists und Live-Updates abzuschauen.
+* (Optional) XVARY Integration: Da du das @xvary-stock-research-Framework erwähnt hast: Du kannst fundamentale Checks (Momentum, Stability, Financial Health, Upside) als langsamen Pre-Trade-Gatekeeper im Screener vorschalten. Die autonomen Scalping-Agenten traden dann z. B. nur Aktien, die im XVARY-Score ein Mindestmaß an struktureller Stärke aufweisen.
+3. High-Performance UI-Animationen & WebSockets
+Für echte Live-Daten ohne Mock-Fallbacks ist HTTP-Polling keine Option. Du brauchst eine reine WebSocket-Architektur (Full-Duplex), die Latenzen minimiert, Serverlast reduziert und den bidirektionalen Stream offenhält.
+Wenn du Flutter nutzt:
+* RepaintBoundary: Kapsle deine tickenden P&L-Zahlen und Echtzeit-Graphen zwingend in RepaintBoundary-Widgets. Dadurch renderst du bei 60+ FPS nur das Modul neu, das neue Ticks empfängt, und nicht den gesamten Widget-Baum.
+* Implizite Animationen: Nutze AnimatedSwitcher oder AnimatedContainer für Preisänderungen. Wenn ein Preis steigt, flackert der Container für ~300ms schwach grün, wenn er fällt, rot. Das gibt sofortiges visuelles Feedback über den aktuellen Orderflow-Druck.
+Wenn du React / React Native nutzt:
+* Reanimated / UI-Thread: Vermeide es, den Standard-React-State für jeden Millisekunden-Tick zu updaten. Nutze bei Web-UIs Tools wie Framer Motion und bei Native React Native Reanimated 3, um Werte direkt auf dem UI-Thread zu animieren, ohne die JS-Bridge zu verstopfen.
+* Bibliotheken wie Lightswind UI oder Shadcn/ui bieten vorgefertigte, performante UI-Blöcke, die sich gut für solche Micro-Interaktionen eignen.
+4. Der Master-Prompt für deinen KI-Workflow
+Um sicherzustellen, dass KI-Modelle (wie Cursor, Claude oder Gemini) keine generische "Spielzeug-App" ausspucken, nutze diesen strikten System-Prompt:
+Rolle: Du bist ein Senior Quantitative UI/UX Engineer und Algorithmic Trading Architect.
+Aufgabe: Entwickle die Frontend-Architektur für ein autonomes Trading-Terminal. Das Hauptziel der App ist das Live-Monitoring und die Orchestrierung autonomer Agenten, die Gap-Trades und Scalping durchführen.
+Strikte Entwicklungsregeln:
+1. Live Data & No Mocks: Absolutes Verbot von Mock-Daten, Fallbacks, hartcodierten Arrays oder Fake-Ladezeiten. Alle Daten (Prices, P&L, Execution Logs) müssen zwingend über einen dedizierten WebSocket-Service (oder SQLLite/Redis-Sub) eingespeist werden. Baue die Data-Layer so auf, dass sie reale JSON-Payloads von Exchanges (z.B. Kraken, Binance) verarbeiten.
+2. Fokus auf Orchestrierung: Das System handelt autonom. Das UI wird nicht für manuelle Order-Aufgaben konzipiert, sondern als Kontrollzentrum (Scanner-Status, Active Setups, Engine Logs).
+3. High Performance Rendering: Das UI muss hunderte Ticks pro Sekunde verarbeiten können. Nutze [Füge dein Framework ein, z.B. Flutter RepaintBoundaries oder React Memoization], um Rerenders der gesamten DOM/Widget-Trees rigoros zu verhindern.
+4. Micro-Animations: Implementiere sanfte, funktionale Color-Flash-Animationen (Grün/Rot, ~250ms Duration) bei Preis-Updates oder Fill-Events, um den Orderflow flüssig visuell abzubilden.
+5. Design System: Dark Mode, extrem hoher Kontrast, Tech-Vibe. Zahlenwerte MÜSSEN in Monospace-Schriftarten (tabular-nums) gerendert werden, damit das Layout bei Tick-Änderungen stabil bleibt.
+Erster Schritt: Generiere mir die Grundstruktur des WebSocket-State-Managements und ein Dashboard-Layout, das eine "Active Screeners"-Liste und einen "Live Execution Feed" in einem sauberen Split-Screen darstellt. Schreibe den Code für [Wähle: Flutter / React / etc.].

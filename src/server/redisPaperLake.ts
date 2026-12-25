@@ -253,9 +253,66 @@ function setLakeBookLru(key: string, book: StrategyPaperBook): void {
   }
 }
 
+const KNOWN_NON_MICROCAP_ASSETS =
+  /^(AAPL|NVDA|MSFT|TSLA|AMZN|GOOGL|META|SPY|QQQ|BTC|XBT|ETH|SOL|AVAX|LINK|SUI|TON|RENDER|TAO|ONDO|WIF|XAU|XAG|EUR|GBP|ZEC|HYPE|NIO|CAKE|AERO)/;
+
+function detectCorruptedPaperBook(book: StrategyPaperBook): string | null {
+  const basis = clampInitialCapital(book.initial_balance);
+  if (
+    !Number.isFinite(book.current_value) ||
+    !Number.isFinite(book.cash) ||
+    !Number.isFinite(book.realized_pnl) ||
+    book.current_value < 0 ||
+    book.cash < 0
+  ) {
+    return 'Non-finite or negative ledger balance';
+  }
+  if (
+    book.current_value > basis * 1000 ||
+    book.cash > basis * 1000 ||
+    Math.abs(book.realized_pnl) > basis * 1000
+  ) {
+    return `Anomalous balance multiplier (${book.current_value} vs basis ${basis})`;
+  }
+  for (const h of book.history || []) {
+    if (!Number.isFinite(h.price) || h.price <= 0 || !Number.isFinite(h.cost)) {
+      return `Invalid fill price/cost on ${h.pair}`;
+    }
+    if (h.cost > basis * 500) {
+      return `Anomalous fill notional $${h.cost} on ${h.pair}`;
+    }
+    const cleanBase = String(h.pair || '')
+      .toUpperCase()
+      .split('/')[0]
+      .replace(/\.P$/, '');
+    if (KNOWN_NON_MICROCAP_ASSETS.test(cleanBase) && h.price < 0.01) {
+      return `Cross-asset microcap price $${h.price} recorded on ${h.pair}`;
+    }
+  }
+  for (const p of book.positions || []) {
+    if (
+      !Number.isFinite(p.entry_price) ||
+      p.entry_price <= 0 ||
+      !Number.isFinite(p.cost) ||
+      p.cost > basis * 500
+    ) {
+      return `Invalid open position on ${p.pair}`;
+    }
+    if (
+      Number.isFinite(p.current_price) &&
+      p.current_price > 0 &&
+      (p.current_price / p.entry_price > 50 || p.entry_price / p.current_price > 50)
+    ) {
+      return `Extreme price mismatch (${p.entry_price} -> ${p.current_price}) on ${p.pair}`;
+    }
+  }
+  return null;
+}
+
 function loadLakeFromDisk(): void {
   if (lakeLoaded) return;
   lakeLoaded = true;
+  let repairedAny = false;
   try {
     if (fs.existsSync(LAKE_SNAPSHOT_PATH)) {
       const raw = fs.readFileSync(LAKE_SNAPSHOT_PATH, 'utf8');
@@ -265,7 +322,7 @@ function loadLakeFromDisk(): void {
           if (v && typeof v === 'object') {
             const book = v as StrategyPaperBook;
             const sid = sanitizeStrategyId(book.strategyId || k.replace(LAKE_KEY_PREFIX, ''));
-            setLakeBookLru(buildRedisKey(sid), {
+            const hydrated: StrategyPaperBook = {
               ...createEmptyBook(sid, book.initial_balance),
               ...book,
               strategyId: sid,
@@ -274,13 +331,27 @@ function loadLakeFromDisk(): void {
               positions: Array.isArray(book.positions) ? book.positions.slice(0, MAX_POSITIONS_PER_BOOK) : [],
               openOrders: Array.isArray(book.openOrders) ? book.openOrders.slice(0, MAX_OPEN_ORDERS_PER_BOOK) : [],
               history: Array.isArray(book.history) ? book.history.slice(0, MAX_HISTORY_PER_BOOK) : [],
-            });
+            };
+            const corruptReason = detectCorruptedPaperBook(hydrated);
+            if (corruptReason) {
+              const basis = clampInitialCapital(hydrated.initial_balance);
+              console.warn(
+                `[RedisPaperLake] Auto-resetting corrupted ledger "${sid}" (${corruptReason}) to $${basis.toFixed(2)} basis.`
+              );
+              setLakeBookLru(buildRedisKey(sid), createEmptyBook(sid, basis));
+              repairedAny = true;
+            } else {
+              setLakeBookLru(buildRedisKey(sid), hydrated);
+            }
           }
         }
       }
     }
   } catch (err) {
     console.warn('[RedisPaperLake] Could not read lake snapshot:', err);
+  }
+  if (repairedAny) {
+    schedulePersistLakeToDisk();
   }
 }
 
@@ -351,22 +422,58 @@ export function getOrCreateStrategyPaperBook(
 export async function hydrateStrategyBookFromExternalRedis(strategyId?: string): Promise<void> {
   if (!process.env.REDIS_URL) return;
   loadLakeFromDisk();
-  const key = buildRedisKey(sanitizeStrategyId(strategyId));
+  const sid = sanitizeStrategyId(strategyId);
+  const key = buildRedisKey(sid);
   const raw = await execRedisCommand(['GET', key]);
   if (raw) {
     try {
       const parsed = JSON.parse(raw) as StrategyPaperBook;
       if (parsed && typeof parsed.cash === 'number') {
-        setLakeBookLru(key, {
-          ...createEmptyBook(parsed.strategyId, parsed.initial_balance),
+        const candidate: StrategyPaperBook = {
+          ...createEmptyBook(parsed.strategyId || sid, parsed.initial_balance),
           ...parsed,
+          strategyId: sid,
           redisKey: key,
-        });
+        };
+        const corruptReason = detectCorruptedPaperBook(candidate);
+        if (corruptReason) {
+          const basis = clampInitialCapital(candidate.initial_balance);
+          console.warn(
+            `[RedisPaperLake] External Redis ledger "${sid}" corrupted (${corruptReason}) -> resetting to $${basis.toFixed(2)}.`
+          );
+          const cleanBook = createEmptyBook(sid, basis);
+          setLakeBookLru(key, cleanBook);
+          schedulePersistLakeToDisk();
+          void execRedisCommand(['SET', key, JSON.stringify(cleanBook)]);
+        } else {
+          setLakeBookLru(key, candidate);
+        }
       }
     } catch {
       // ignore malformed remote payload
     }
   }
+}
+
+export function sanitizeCorruptedPaperBooks(): Array<{ strategyId: string; reason: string; resetBasis: number }> {
+  loadLakeFromDisk();
+  const repaired: Array<{ strategyId: string; reason: string; resetBasis: number }> = [];
+  for (const [key, book] of Array.from(lakeStore.entries())) {
+    const reason = detectCorruptedPaperBook(book);
+    if (reason) {
+      const basis = clampInitialCapital(book.initial_balance);
+      const fresh = createEmptyBook(book.strategyId, basis);
+      setLakeBookLru(key, fresh);
+      repaired.push({ strategyId: book.strategyId, reason, resetBasis: basis });
+      if (process.env.REDIS_URL) {
+        void execRedisCommand(['SET', key, JSON.stringify(fresh)]);
+      }
+    }
+  }
+  if (repaired.length > 0) {
+    schedulePersistLakeToDisk();
+  }
+  return repaired;
 }
 
 export function saveStrategyPaperBook(book: StrategyPaperBook): StrategyPaperBook {

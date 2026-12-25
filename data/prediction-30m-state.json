@@ -1,0 +1,137 @@
+{
+  "weights": {
+    "mtf_1m_momentum": 0.14,
+    "mtf_5m_structure": 0.16,
+    "mtf_15m_regime": 0.15,
+    "quantum_mean_reversion": 0.13,
+    "smc_inducement": 0.14,
+    "orderflow_microstructure": 0.1,
+    "ccxt_lead_lag": 0.08,
+    "ai_debate_judge": 0.1
+  },
+  "autoConfig": {
+    "autoDebateEnabled": false,
+    "debateCooldownSec": 600,
+    "outlierZTrigger": 2.2,
+    "autoTrackEnabled": true,
+    "autoTuneWeights": true
+  },
+  "tracked": [
+    {
+      "id": "p30-BTC/USD-1797873483798",
+      "symbol": "BTC/USD",
+      "createdAt": 1797873483798,
+      "anchorPrice": 45038.2,
+      "bias": "BEARISH",
+      "score": -0.201,
+      "factorValues": {
+        "mtf_1m_momentum": -0.19,
+        "mtf_5m_structure": -0.118,
+        "mtf_15m_regime": -0.056,
+        "quantum_mean_reversion": 0,
+        "smc_inducement": -0.6399999999999999,
+        "orderflow_microstructure": -0.4161247592523345,
+        "ccxt_lead_lag": 0,
+        "ai_debate_judge": 0
+      },
+      "factorAvailable": {
+        "mtf_1m_momentum": true,
+        "mtf_5m_structure": true,
+        "mtf_15m_regime": true,
+        "quantum_mean_reversion": true,
+        "smc_inducement": true,
+        "orderflow_microstructure": true,
+        "ccxt_lead_lag": false,
+        "ai_debate_judge": true
+      },
+      "targets": {
+        "5": {
+          "mid": 45024.67317771812,
+          "upper": 45250.89064511687,
+          "lower": 44798.455710319366
+        },
+        "15": {
+          "mid": 44997.61953315436,
+          "upper": 45389.43968024855,
+          "lower": 44605.799386060164
+        },
+        "30": {
+          "mid": 44971.24222970469,
+          "upper": 45525.359595736314,
+          "lower": 44417.12486367306
+        }
+      },
+      "evals": {
+        "5": {
+          "actualPrice": 49251.45,
+          "directionHit": false,
+          "bandHit": false,
+          "absErrorPct": 8.582035294964673,
+          "settledAt": 1798213422035
+        },
+        "15": {
+          "actualPrice": 49251.45,
+          "directionHit": false,
+          "bandHit": false,
+          "absErrorPct": 8.63696493574431,
+          "settledAt": 1798213422035
+        },
+        "30": {
+          "actualPrice": 49251.45,
+          "directionHit": false,
+          "bandHit": false,
+          "absErrorPct": 8.690521335504458,
+          "settledAt": 1798213422035
+        }
+      }
+    },
+    {
+      "id": "p30-BTC/USD-1798213422035",
+      "symbol": "BTC/USD",
+      "createdAt": 1798213422035,
+      "anchorPrice": 49251.45,
+      "bias": "BEARISH",
+      "score": -0.337,
+      "factorValues": {
+        "mtf_1m_momentum": -0.248,
+        "mtf_5m_structure": -0.581,
+        "mtf_15m_regime": -0.744,
+        "quantum_mean_reversion": 0,
+        "smc_inducement": -0.15999999999999992,
+        "orderflow_microstructure": -0.6656672166472867,
+        "ccxt_lead_lag": -0.11183888888888889,
+        "ai_debate_judge": 0
+      },
+      "factorAvailable": {
+        "mtf_1m_momentum": true,
+        "mtf_5m_structure": true,
+        "mtf_15m_regime": true,
+        "quantum_mean_reversion": true,
+        "smc_inducement": true,
+        "orderflow_microstructure": true,
+        "ccxt_lead_lag": true,
+        "ai_debate_judge": true
+      },
+      "targets": {
+        "5": {
+          "mid": 49229.000820022164,
+          "upper": 49453.00295012824,
+          "lower": 49004.99868991609
+        },
+        "15": {
+          "mid": 49184.1024600665,
+          "upper": 49572.085530413875,
+          "lower": 48796.11938971912
+        },
+        "30": {
+          "mid": 49140.32655910972,
+          "upper": 49689.017479166134,
+          "lower": 48591.63563905331
+        }
+      },
+      "evals": {}
+    }
+  ],
+  "adjustments": [],
+  "lastDeepBySymbol": {}
+}

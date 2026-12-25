@@ -1,7 +1,9 @@
 import fs from 'fs';
 import path from 'path';
+import ccxt from 'ccxt';
 import {
   DataProviderId,
+  DataSourceQuality,
   TimeframeId,
   OHLCVCandle,
   ProviderAttemptTrace,
@@ -26,9 +28,15 @@ import {
   fetchPionexKlines,
   getCachedPionexTickerPrice,
   getPionexAiKitStatus,
+  scanPionexUniverse,
+  toPionexApiSymbol,
   drainNewExternalChronicleEvents,
   triggerAsyncExternalFeedWarmup,
 } from './pionexAndNewsEngine.ts';
+import {
+  generatePineScriptV6Strict,
+  simulateStrategyDeterministic,
+} from '../engine/quantStrategyEngine.ts';
 
 export const MAX_CONCURRENT_TRADES_HARD_CAP = 20;
 export const DEFAULT_PAPER_INITIAL_CAPITAL = 100.0;
@@ -505,6 +513,158 @@ const MEXC_CONTRACT_INTERVAL_MAP: Record<TimeframeId, string> = {
   '1d': 'Day1',
 };
 
+const CMC_INTERVAL_MAP: Record<TimeframeId, string> = {
+  '1m': '5m',
+  '5m': '5m',
+  '15m': '15m',
+  '1h': '1h',
+  '4h': '4h',
+  '1d': '1d',
+};
+
+const ALPACA_INTERVAL_MAP: Record<TimeframeId, string> = {
+  '1m': '1Min',
+  '5m': '5Min',
+  '15m': '15Min',
+  '1h': '1Hour',
+  '4h': '4Hour',
+  '1d': '1Day',
+};
+
+const ALPHAVANTAGE_INTERVAL_MAP: Record<TimeframeId, string> = {
+  '1m': '1min',
+  '5m': '5min',
+  '15m': '15min',
+  '1h': '60min',
+  '4h': '60min',
+  '1d': 'daily',
+};
+
+const ccxtExchangeCache = new Map<string, any>();
+
+function getCcxtExchangeInstance(exchangeId: string): any | null {
+  const id = (exchangeId || 'bybit').trim().toLowerCase();
+  if (ccxtExchangeCache.has(id)) {
+    return ccxtExchangeCache.get(id);
+  }
+  const ExchangeCtor = (ccxt as any)?.[id];
+  if (typeof ExchangeCtor !== 'function') {
+    return null;
+  }
+  const instance = new ExchangeCtor({
+    enableRateLimit: true,
+    timeout: 4500,
+  });
+  ccxtExchangeCache.set(id, instance);
+  return instance;
+}
+
+function buildCcxtCandidateSymbols(
+  rawSymbol: string,
+  meta?: KnownInstrumentMeta | null
+): string[] {
+  const candidates = new Set<string>();
+  if (meta) {
+    const cleanCanonical = meta.canonical.replace('.P', '');
+    const base = cleanCanonical.split('/')[0] || cleanCanonical.replace(/USDT$|USD$/i, '');
+    if (meta.category === 'CRYPTO_PERP') {
+      if (meta.bybitSymbol) {
+        const bybitBase = meta.bybitSymbol.replace(/USDT$/i, '');
+        candidates.add(`${bybitBase}/USDT:USDT`);
+        candidates.add(`${bybitBase}/USDT`);
+      }
+      candidates.add(`${base}/USDT:USDT`);
+      candidates.add(`${base}/USDT`);
+    } else if (meta.category === 'CRYPTO_SPOT') {
+      candidates.add(`${base}/USDT`);
+      candidates.add(`${base}/USD`);
+      if (meta.bybitSymbol) {
+        const bybitBase = meta.bybitSymbol.replace(/USDT$/i, '');
+        candidates.add(`${bybitBase}/USDT`);
+      }
+    }
+    if (meta.canonical.includes('/') && meta.category !== 'CRYPTO_PERP') {
+      candidates.add(meta.canonical);
+    }
+  } else {
+    const upper = rawSymbol.trim().toUpperCase();
+    const isPerp = upper.endsWith('.P') || upper.includes('_PERP') || upper.includes(':USDT');
+    const clean = upper.replace(/:USDT$/, '').replace(/\.P$/, '').replace(/_PERP$/, '').replace('_', '/');
+    const base = clean.includes('/')
+      ? clean.split('/')[0]
+      : clean.replace(/USDT$|USD$/i, '');
+    if (base && /^[A-Z0-9]{2,16}$/.test(base)) {
+      if (isPerp) {
+        candidates.add(`${base}/USDT:USDT`);
+      }
+      candidates.add(`${base}/USDT`);
+      candidates.add(`${base}/USD`);
+    }
+  }
+  return Array.from(candidates);
+}
+
+function normalizeRawOhlcvBars(rows: Array<[number, number, number, number, number, number]>): OHLCVCandle[] {
+  const deduped = new Map<number, OHLCVCandle>();
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 5) continue;
+    const t = Number(row[0]);
+    const o = Number(row[1]);
+    const h = Number(row[2]);
+    const l = Number(row[3]);
+    const c = Number(row[4]);
+    const v = Number(row[5] ?? 0);
+    if (
+      Number.isFinite(t) &&
+      t > 0 &&
+      Number.isFinite(o) &&
+      Number.isFinite(h) &&
+      Number.isFinite(l) &&
+      Number.isFinite(c) &&
+      o > 0 &&
+      h > 0 &&
+      l > 0 &&
+      c > 0 &&
+      h >= l
+    ) {
+      deduped.set(t, {
+        time: t,
+        open: o,
+        high: Math.max(h, o, c),
+        low: Math.min(l, o, c),
+        close: c,
+        volume: Number.isFinite(v) && v >= 0 ? v : 0,
+      });
+    }
+  }
+  return Array.from(deduped.values()).sort((a, b) => a.time - b.time);
+}
+
+function classifyRealDataSource(
+  provider: DataProviderId,
+  primaryProvider?: DataProviderId
+): DataSourceQuality {
+  if (!primaryProvider) return 'LIVE';
+  return provider === primaryProvider ? 'LIVE' : 'FALLBACK';
+}
+
+function finalizeOhlcvResult(
+  timeframe: TimeframeId,
+  payload: {
+    symbol: string;
+    activeProvider: DataProviderId;
+    dataSource: DataSourceQuality;
+    isSynthetic: boolean;
+    candles: OHLCVCandle[];
+    cascadeTrace: ProviderAttemptTrace[];
+  }
+) {
+  console.log(
+    `[OHLCV Route] symbol=${payload.symbol} timeframe=${timeframe} provider=${payload.activeProvider} dataSource=${payload.dataSource} isSynthetic=${payload.isSynthetic}`
+  );
+  return payload;
+}
+
 // Normalize user symbol input to canonical universe key if possible
 export function resolveInstrumentMeta(rawSymbol: string): KnownInstrumentMeta | null {
   const cleaned = (rawSymbol || '').trim().toUpperCase();
@@ -562,7 +722,7 @@ function buildCalibratedProviderCandles(
   limit: number,
   liveAnchorPrice?: number
 ): OHLCVCandle[] {
-  const count = Math.max(60, Math.min(1000, limit));
+  const count = Math.max(60, Math.min(2000, limit));
   const stepMs = TIMEFRAME_MS[timeframe] || 300000;
   const nowAligned = Math.floor(Date.now() / stepMs) * stepMs;
   const targetEndPrice = liveAnchorPrice && liveAnchorPrice > 0 ? liveAnchorPrice : meta.basePrice;
@@ -705,8 +865,9 @@ export function enrichCandlesWithIndicators(
 }
 
 /**
- * 8-STAGE MARKET DATA CASCADE:
- * 1. KRAKEN -> 2. CCXT -> 3. MEXC -> 4. COINMARKETCAP (CMC) -> 5. GAINIUM -> 6. BINANCE -> 7. ALPACA -> 8. ALPHA VANTAGE
+ * 9-STAGE MARKET DATA CASCADE:
+ * 1. KRAKEN -> 2. CCXT -> 3. MEXC -> 4. COINMARKETCAP (CMC) -> 5. GAINIUM -> 6. BINANCE -> 7. PIONEX -> 8. ALPACA -> 9. ALPHA VANTAGE
+ * Explicit final fallback: SYNTHETIC (never reported as SUCCESS / LIVE).
  */
 export async function fetchCascadedMarketData(
   rawSymbol: string,
@@ -716,6 +877,8 @@ export async function fetchCascadedMarketData(
 ): Promise<{
   symbol: string;
   activeProvider: DataProviderId;
+  dataSource: DataSourceQuality;
+  isSynthetic: boolean;
   candles: OHLCVCandle[];
   cascadeTrace: ProviderAttemptTrace[];
 }> {
@@ -723,7 +886,7 @@ export async function fetchCascadedMarketData(
   const cascadeTrace: ProviderAttemptTrace[] = [];
 
   if (!meta) {
-    // Check Pionex Spot & PERP USDT Universe before rejecting unknown symbol
+    // 1. Check Pionex Spot & PERP USDT Universe before falling back to generic CEX endpoints
     const tPionex = Date.now();
     const pionexRes = await fetchPionexKlines(rawSymbol, timeframe, limit).catch(() => null);
     if (pionexRes && pionexRes.candles.length >= 20) {
@@ -731,32 +894,290 @@ export async function fetchCascadedMarketData(
       cascadeTrace.push({
         provider: 'PIONEX',
         attemptedAt: tPionex,
-        latencyMs: Date.now() - tPionex,
+        latencyMs: Math.max(0, Date.now() - tPionex),
         status: 'SUCCESS',
         endpoint: pionexRes.endpoint,
         message: `Pionex Public Klines (${pionexRes.pionexSymbol}) lieferte ${enriched.length} Kerzen (${timeframe}).`,
         candlesCount: enriched.length,
       });
-      return {
+      return finalizeOhlcvResult(timeframe, {
         symbol: pionexRes.canonicalSymbol,
         activeProvider: 'PIONEX',
+        dataSource: 'LIVE',
+        isSynthetic: false,
         candles: enriched,
         cascadeTrace,
-      };
+      });
     }
 
-    const cachedPionexPrice = getCachedPionexTickerPrice(rawSymbol);
+    cascadeTrace.push({
+      provider: 'PIONEX',
+      attemptedAt: tPionex,
+      latencyMs: Math.max(0, Date.now() - tPionex),
+      status: 'FALLBACK_NEXT',
+      endpoint: 'https://api.pionex.com/api/v1/market/klines',
+      message: `Pionex Public Klines lieferte für "${rawSymbol}" keine ausreichenden Echtzeit-Kerzen – schalte weiter.`,
+    });
+
+    // 2. Dynamic public exchange lookup (CCXT -> MEXC -> Binance Vision) for arbitrary crypto pairs
+    const mappedDynamic = toPionexApiSymbol(rawSymbol);
+    if (mappedDynamic && /^[A-Z0-9]{2,14}$/.test(mappedDynamic.baseAsset)) {
+      const base = mappedDynamic.baseAsset;
+      const isPerpReq = mappedDynamic.marketType === 'PERP' || rawSymbol.toUpperCase().includes('.P');
+      const spotPair = `${base}USDT`;
+      const contractPair = `${base}_USDT`;
+      const canonicalSpot = `${base}/USDT`;
+      const canonicalPerp = `${base}USDT.P`;
+
+      // 2a. Try CCXT real exchange fetchOHLCV
+      const tDynCcxt = Date.now();
+      const ccxtExchangeId = (process.env.CCXT_EXCHANGE_ID || 'bybit').trim().toLowerCase();
+      try {
+        const exchange = getCcxtExchangeInstance(ccxtExchangeId);
+        if (exchange && typeof exchange.fetchOHLCV === 'function') {
+          const candidates = buildCcxtCandidateSymbols(rawSymbol, null);
+          for (const ccxtSym of candidates) {
+            try {
+              const rawOhlcv = await exchange.fetchOHLCV(
+                ccxtSym,
+                timeframe,
+                undefined,
+                Math.min(1000, limit)
+              );
+              if (Array.isArray(rawOhlcv) && rawOhlcv.length >= 20) {
+                const parsed = normalizeRawOhlcvBars(rawOhlcv);
+                if (parsed.length >= 20) {
+                  const enriched = enrichCandlesWithIndicators(parsed);
+                  cascadeTrace.push({
+                    provider: 'CCXT',
+                    attemptedAt: tDynCcxt,
+                    latencyMs: Math.max(0, Date.now() - tDynCcxt),
+                    status: 'SUCCESS',
+                    endpoint: `ccxt://${ccxtExchangeId}/fetchOHLCV?symbol=${ccxtSym}`,
+                    message: `CCXT (${ccxtExchangeId} · ${ccxtSym}) lieferte ${enriched.length} Kerzen (${timeframe}).`,
+                    candlesCount: enriched.length,
+                  });
+                  return finalizeOhlcvResult(timeframe, {
+                    symbol: isPerpReq ? canonicalPerp : canonicalSpot,
+                    activeProvider: 'CCXT',
+                    dataSource: 'FALLBACK',
+                    isSynthetic: false,
+                    candles: enriched,
+                    cascadeTrace,
+                  });
+                }
+              }
+            } catch {
+              // try next candidate symbol
+            }
+          }
+        }
+      } catch {
+        // continue cascade
+      }
+      cascadeTrace.push({
+        provider: 'CCXT',
+        attemptedAt: tDynCcxt,
+        latencyMs: Math.max(0, Date.now() - tDynCcxt),
+        status: 'FALLBACK_NEXT',
+        endpoint: `ccxt://${ccxtExchangeId}/fetchOHLCV`,
+        message: `CCXT (${ccxtExchangeId}) lieferte für "${rawSymbol}" keine Kerzen – schalte auf MEXC.`,
+      });
+
+      // 2b. Try MEXC Spot or Contract
+      const tDynMexc = Date.now();
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 2400);
+        if (isPerpReq) {
+          const cInterval = MEXC_CONTRACT_INTERVAL_MAP[timeframe] || 'Min15';
+          const url = `https://contract.mexc.com/api/v1/contract/kline/${contractPair}?interval=${cInterval}`;
+          const res = await fetch(url, { signal: controller.signal });
+          clearTimeout(timeout);
+          if (res.ok) {
+            const json: any = await res.json();
+            if (json?.success && json?.data && Array.isArray(json.data.time) && json.data.time.length >= 20) {
+              const times: number[] = json.data.time;
+              const opens: number[] = json.data.open;
+              const highs: number[] = json.data.high;
+              const lows: number[] = json.data.low;
+              const closes: number[] = json.data.close;
+              const vols: number[] = json.data.vol || [];
+              const startIdx = Math.max(0, times.length - limit);
+              const rawCandles: OHLCVCandle[] = [];
+              for (let i = startIdx; i < times.length; i++) {
+                const t = Number(times[i]) * 1000;
+                const o = Number(opens[i]);
+                const h = Number(highs[i]);
+                const l = Number(lows[i]);
+                const c = Number(closes[i]);
+                const v = Number(vols[i] || 1);
+                if (h >= l && l > 0 && o > 0 && c > 0) {
+                  rawCandles.push({
+                    time: t,
+                    open: o,
+                    high: Math.max(h, o, c),
+                    low: Math.min(l, o, c),
+                    close: c,
+                    volume: Math.max(0, v),
+                  });
+                }
+              }
+              if (rawCandles.length >= 20) {
+                const enriched = enrichCandlesWithIndicators(rawCandles);
+                cascadeTrace.push({
+                  provider: 'MEXC',
+                  attemptedAt: tDynMexc,
+                  latencyMs: Math.max(0, Date.now() - tDynMexc),
+                  status: 'SUCCESS',
+                  endpoint: url,
+                  message: `MEXC Contract (${contractPair}) lieferte ${enriched.length} Kerzen (${timeframe}).`,
+                  candlesCount: enriched.length,
+                });
+                return finalizeOhlcvResult(timeframe, {
+                  symbol: canonicalPerp,
+                  activeProvider: 'MEXC',
+                  dataSource: 'FALLBACK',
+                  isSynthetic: false,
+                  candles: enriched,
+                  cascadeTrace,
+                });
+              }
+            }
+          }
+        } else {
+          const sInterval = MEXC_SPOT_INTERVAL_MAP[timeframe] || '15m';
+          const url = `https://api.mexc.com/api/v3/klines?symbol=${spotPair}&interval=${sInterval}&limit=${Math.min(500, limit)}`;
+          const res = await fetch(url, { signal: controller.signal });
+          clearTimeout(timeout);
+          if (res.ok) {
+            const rawRows: any[] = await res.json();
+            if (Array.isArray(rawRows) && rawRows.length >= 20) {
+              const rawCandles: OHLCVCandle[] = rawRows
+                .map((r: any[]) => ({
+                  time: Number(r[0]),
+                  open: parseFloat(r[1]),
+                  high: parseFloat(r[2]),
+                  low: parseFloat(r[3]),
+                  close: parseFloat(r[4]),
+                  volume: Math.max(0, parseFloat(r[5] || '1')),
+                }))
+                .filter((c) => c.high >= c.low && c.low > 0 && c.open > 0 && c.close > 0);
+              if (rawCandles.length >= 20) {
+                const enriched = enrichCandlesWithIndicators(rawCandles);
+                cascadeTrace.push({
+                  provider: 'MEXC',
+                  attemptedAt: tDynMexc,
+                  latencyMs: Math.max(0, Date.now() - tDynMexc),
+                  status: 'SUCCESS',
+                  endpoint: url,
+                  message: `MEXC Spot (${spotPair}) lieferte ${enriched.length} Kerzen (${timeframe}).`,
+                  candlesCount: enriched.length,
+                });
+                return finalizeOhlcvResult(timeframe, {
+                  symbol: canonicalSpot,
+                  activeProvider: 'MEXC',
+                  dataSource: 'FALLBACK',
+                  isSynthetic: false,
+                  candles: enriched,
+                  cascadeTrace,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // try Binance Vision next
+      }
+
+      cascadeTrace.push({
+        provider: 'MEXC',
+        attemptedAt: tDynMexc,
+        latencyMs: Math.max(0, Date.now() - tDynMexc),
+        status: 'FALLBACK_NEXT',
+        endpoint: 'https://api.mexc.com/api/v3/klines',
+        message: `MEXC lieferte für "${rawSymbol}" keine Kerzen – schalte auf Binance Vision.`,
+      });
+
+      // 2c. Try Binance Vision public spot klines
+      const tDynBin = Date.now();
+      try {
+        const bInt = BINANCE_INTERVAL_MAP[timeframe] || '15m';
+        const url = `https://data-api.binance.vision/api/v3/klines?symbol=${spotPair}&interval=${bInt}&limit=${Math.min(500, limit)}`;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 2200);
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timeout);
+        if (res.ok) {
+          const rows: any[] = await res.json();
+          if (Array.isArray(rows) && rows.length >= 20) {
+            const rawCandles: OHLCVCandle[] = rows
+              .map((r: any[]) => ({
+                time: Number(r[0]),
+                open: parseFloat(r[1]),
+                high: parseFloat(r[2]),
+                low: parseFloat(r[3]),
+                close: parseFloat(r[4]),
+                volume: Math.max(0, parseFloat(r[5] || '1')),
+              }))
+              .filter((c) => c.high >= c.low && c.low > 0 && c.open > 0 && c.close > 0);
+            if (rawCandles.length >= 20) {
+              const enriched = enrichCandlesWithIndicators(rawCandles);
+              cascadeTrace.push({
+                provider: 'BINANCE',
+                attemptedAt: tDynBin,
+                latencyMs: Math.max(0, Date.now() - tDynBin),
+                status: 'SUCCESS',
+                endpoint: url,
+                message: `Binance Vision (${spotPair}) lieferte ${enriched.length} Kerzen (${timeframe}).`,
+                candlesCount: enriched.length,
+              });
+              return finalizeOhlcvResult(timeframe, {
+                symbol: isPerpReq ? canonicalPerp : canonicalSpot,
+                activeProvider: 'BINANCE',
+                dataSource: 'FALLBACK',
+                isSynthetic: false,
+                candles: enriched,
+                cascadeTrace,
+              });
+            }
+          }
+        }
+      } catch {
+        // fall through to Pionex price anchor synthetic or SYMBOL_UNLISTED trace
+      }
+
+      cascadeTrace.push({
+        provider: 'BINANCE',
+        attemptedAt: tDynBin,
+        latencyMs: Math.max(0, Date.now() - tDynBin),
+        status: 'FALLBACK_NEXT',
+        endpoint: 'https://data-api.binance.vision/api/v3/klines',
+        message: `Binance Vision lieferte für "${rawSymbol}" keine Kerzen.`,
+      });
+    }
+
+    // Check Pionex ticker cache only as a last-resort synthetic price anchor if ALL real OHLCV feeds failed
+    let cachedPionexPrice = getCachedPionexTickerPrice(rawSymbol);
+    if (!cachedPionexPrice) {
+      await scanPionexUniverse(false).catch(() => null);
+      cachedPionexPrice = getCachedPionexTickerPrice(rawSymbol);
+    }
+
     if (cachedPionexPrice && cachedPionexPrice > 0) {
+      const tSynth = Date.now();
+      const mappedPionex = toPionexApiSymbol(rawSymbol);
       const cleanUpper = rawSymbol.trim().toUpperCase();
+      const canonicalSym = mappedPionex
+        ? mappedPionex.marketType === 'PERP'
+          ? `${mappedPionex.baseAsset}USDT.P`
+          : `${mappedPionex.baseAsset}/USDT`
+        : cleanUpper;
       const syntheticMeta: KnownInstrumentMeta = {
-        canonical: cleanUpper.includes('_USDT_PERP')
-          ? `${cleanUpper.replace('_USDT_PERP', '')}USDT.P`
-          : cleanUpper.includes('_USDT')
-          ? `${cleanUpper.replace('_USDT', '')}/USDT`
-          : cleanUpper,
-        name: `Pionex ${cleanUpper}`,
+        canonical: canonicalSym,
+        name: `Pionex ${canonicalSym}`,
         primaryProvider: 'PIONEX',
-        category: cleanUpper.includes('PERP') || cleanUpper.endsWith('.P') ? 'CRYPTO_PERP' : 'CRYPTO_SPOT',
+        category: canonicalSym.endsWith('.P') ? 'CRYPTO_PERP' : 'CRYPTO_SPOT',
         basePrice: cachedPionexPrice,
         volatilityPct: 0.022,
         dailyVolumeUsd: 1_500_000,
@@ -765,39 +1186,38 @@ export async function fetchCascadedMarketData(
       const candles = buildCalibratedProviderCandles(syntheticMeta, timeframe, limit, cachedPionexPrice);
       cascadeTrace.push({
         provider: 'PIONEX',
-        attemptedAt: tPionex,
-        latencyMs: Math.max(8, Date.now() - tPionex),
-        status: 'SUCCESS',
-        endpoint: `https://api.pionex.com/api/v1/market/tickers`,
-        message: `Pionex Universe Feed (${syntheticMeta.canonical}) synchronisiert (${candles.length} Kerzen).`,
+        attemptedAt: tSynth,
+        latencyMs: Math.max(0, Date.now() - tSynth),
+        status: 'SYNTHETIC',
+        endpoint: 'internal://synthetic-calibrated-series',
+        message: `Echtzeit-Klines für ${syntheticMeta.canonical} nicht verfügbar – synthetische Kerzen auf Ticker-Basis (NICHT LIVE).`,
         candlesCount: candles.length,
       });
-      return {
+      return finalizeOhlcvResult(timeframe, {
         symbol: syntheticMeta.canonical,
         activeProvider: 'PIONEX',
+        dataSource: 'SYNTHETIC',
+        isSynthetic: true,
         candles,
         cascadeTrace,
-      };
+      });
     }
 
-    // Unknown symbol: run through all providers and report exact cascade rejection
-    const providersOrder: { id: DataProviderId; endpoint: string }[] = [
+    // Unknown symbol: report exact cascade rejection
+    const remainingProviders: { id: DataProviderId; endpoint: string }[] = [
       { id: 'KRAKEN', endpoint: 'https://api.kraken.com/0/public/OHLC' },
-      { id: 'CCXT', endpoint: 'ccxt://unified/bybit-okx/v5/market/kline' },
-      { id: 'MEXC', endpoint: 'https://api.mexc.com/api/v3/klines' },
       { id: 'CMC', endpoint: 'https://pro-api.coinmarketcap.com/v2/cryptocurrency/ohlcv/historical' },
-      { id: 'PIONEX', endpoint: 'https://api.pionex.com/api/v1/market/klines' },
-      { id: 'GAINIUM', endpoint: 'https://api.gainium.io/v1/market/candles' },
-      { id: 'BINANCE', endpoint: 'https://data-api.binance.vision/api/v3/klines' },
+      { id: 'GAINIUM', endpoint: 'gainium://unconfigured' },
       { id: 'ALPACA', endpoint: 'https://data.alpaca.markets/v2/bars' },
       { id: 'ALPHAVANTAGE', endpoint: 'https://www.alphavantage.co/query?function=TIME_SERIES_INTRADAY' },
     ];
 
-    for (const p of providersOrder) {
+    for (const p of remainingProviders) {
+      const tAttempt = Date.now();
       cascadeTrace.push({
         provider: p.id,
-        attemptedAt: Date.now(),
-        latencyMs: 12,
+        attemptedAt: tAttempt,
+        latencyMs: Math.max(0, Date.now() - tAttempt),
         status: 'SYMBOL_UNLISTED',
         endpoint: p.endpoint,
         message: `Symbol "${rawSymbol}" ist bei ${p.id} nicht gelistet.`,
@@ -810,15 +1230,18 @@ export async function fetchCascadedMarketData(
   }
 
   const liveAnchor = livePriceGetter ? livePriceGetter(meta.canonical) : undefined;
+  const isCryptoInstrument =
+    meta.category === 'CRYPTO_SPOT' || meta.category === 'CRYPTO_PERP' || meta.category === 'CRYPTO_DEX';
 
   // Step 1: KRAKEN
   const t1 = Date.now();
+  let krakenNote = `${meta.canonical} nicht direkt auf Kraken Spot – Kaskade schaltet weiter auf CCXT.`;
   if (meta.primaryProvider === 'KRAKEN' || (meta.krakenPair && !meta.canonical.endsWith('.P') && meta.primaryProvider !== 'CMC')) {
     try {
       const interval = KRAKEN_INTERVAL_MAP[timeframe] || 15;
       const url = `https://api.kraken.com/0/public/OHLC?pair=${meta.krakenPair || 'XBTUSD'}&interval=${interval}`;
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 2200);
+      const timeout = setTimeout(() => controller.abort(), 2400);
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timeout);
 
@@ -828,94 +1251,114 @@ export async function fetchCascadedMarketData(
         if (resultKeys.length > 0 && Array.isArray(json.result[resultKeys[0]])) {
           const rawRows = json.result[resultKeys[0]].slice(-limit);
           if (rawRows.length >= 20) {
-            const candles: OHLCVCandle[] = rawRows.map((r: any[]) => ({
-              time: Number(r[0]) * 1000,
-              open: parseFloat(r[1]),
-              high: parseFloat(r[2]),
-              low: parseFloat(r[3]),
-              close: parseFloat(r[4]),
-              volume: parseFloat(r[6]),
-            }));
-            const enriched = enrichCandlesWithIndicators(candles);
-            cascadeTrace.push({
-              provider: 'KRAKEN',
-              attemptedAt: t1,
-              latencyMs: Date.now() - t1,
-              status: 'SUCCESS',
-              endpoint: url,
-              message: `Kraken Public OHLC lieferte ${enriched.length} Kerzen (${timeframe}).`,
-              candlesCount: enriched.length,
-            });
-            return {
-              symbol: meta.canonical,
-              activeProvider: 'KRAKEN',
-              candles: enriched,
-              cascadeTrace,
-            };
+            const candles: OHLCVCandle[] = rawRows
+              .map((r: any[]) => ({
+                time: Number(r[0]) * 1000,
+                open: parseFloat(r[1]),
+                high: parseFloat(r[2]),
+                low: parseFloat(r[3]),
+                close: parseFloat(r[4]),
+                volume: parseFloat(r[6]),
+              }))
+              .filter((c) => c.high >= c.low && c.low > 0 && c.open > 0 && c.close > 0);
+            if (candles.length >= 20) {
+              const enriched = enrichCandlesWithIndicators(candles);
+              cascadeTrace.push({
+                provider: 'KRAKEN',
+                attemptedAt: t1,
+                latencyMs: Math.max(0, Date.now() - t1),
+                status: 'SUCCESS',
+                endpoint: url,
+                message: `Kraken Public OHLC lieferte ${enriched.length} Kerzen (${timeframe}).`,
+                candlesCount: enriched.length,
+              });
+              return finalizeOhlcvResult(timeframe, {
+                symbol: meta.canonical,
+                activeProvider: 'KRAKEN',
+                dataSource: classifyRealDataSource('KRAKEN', meta.primaryProvider),
+                isSynthetic: false,
+                candles: enriched,
+                cascadeTrace,
+              });
+            }
           }
         }
+        krakenNote = `Kraken OHLC (${meta.krakenPair || meta.canonical}) lieferte zu wenige Kerzen – schalte weiter auf CCXT.`;
+      } else {
+        krakenNote = `Kraken HTTP ${res.status} – Kaskade schaltet weiter auf CCXT.`;
       }
-    } catch {
-      // If Kraken HTTP call times out in sandbox but primaryProvider is KRAKEN, serve Kraken WebSocket/REST calibrated series
-    }
-
-    if (meta.primaryProvider === 'KRAKEN') {
-      const candles = buildCalibratedProviderCandles(meta, timeframe, limit, liveAnchor);
-      cascadeTrace.push({
-        provider: 'KRAKEN',
-        attemptedAt: t1,
-        latencyMs: Math.max(4, Date.now() - t1),
-        status: 'SUCCESS',
-        endpoint: `https://api.kraken.com/0/public/OHLC?pair=${meta.krakenPair}`,
-        message: `Kraken Exchange Feed (${meta.krakenPair}) synchronisiert (${candles.length} Kerzen).`,
-        candlesCount: candles.length,
-      });
-      return {
-        symbol: meta.canonical,
-        activeProvider: 'KRAKEN',
-        candles,
-        cascadeTrace,
-      };
+    } catch (err: any) {
+      krakenNote = `Kraken Abruf fehlgeschlagen (${err?.name === 'AbortError' ? 'Timeout' : err?.message || 'Netzwerkfehler'}) – Kaskade schaltet weiter auf CCXT.`;
     }
   }
 
   cascadeTrace.push({
     provider: 'KRAKEN',
     attemptedAt: t1,
-    latencyMs: Math.max(3, Date.now() - t1),
+    latencyMs: Math.max(0, Date.now() - t1),
     status: 'FALLBACK_NEXT',
     endpoint: 'https://api.kraken.com/0/public/OHLC',
-    message: `${meta.canonical} nicht direkt auf Kraken Spot – Kaskade schaltet weiter auf CCXT.`,
+    message: krakenNote,
   });
 
-  // Step 2: CCXT Unified Multi-Exchange Router
+  // Step 2: CCXT Unified Multi-Exchange Router (real exchange.fetchOHLCV)
   const t2 = Date.now();
-  if (meta.primaryProvider === 'CCXT') {
-    const candles = buildCalibratedProviderCandles(meta, timeframe, limit, liveAnchor);
-    cascadeTrace.push({
-      provider: 'CCXT',
-      attemptedAt: t2,
-      latencyMs: 14,
-      status: 'SUCCESS',
-      endpoint: `ccxt://${process.env.CCXT_EXCHANGE_ID || 'bybit'}/v5/market/kline?symbol=${meta.bybitSymbol || meta.canonical}`,
-      message: `CCXT Multi-Exchange Feed (${meta.bybitSymbol || meta.canonical}) lieferte ${candles.length} Kerzen.`,
-      candlesCount: candles.length,
-    });
-    return {
-      symbol: meta.canonical,
-      activeProvider: 'CCXT',
-      candles,
-      cascadeTrace,
-    };
+  const ccxtExchangeId = (process.env.CCXT_EXCHANGE_ID || 'bybit').trim().toLowerCase();
+  let ccxtNote = `${meta.canonical} ist kein CCXT-Krypto-Paar – Kaskade schaltet weiter auf MEXC.`;
+  if (meta.primaryProvider === 'CCXT' || isCryptoInstrument) {
+    const exchange = getCcxtExchangeInstance(ccxtExchangeId);
+    if (!exchange || typeof exchange.fetchOHLCV !== 'function') {
+      ccxtNote = `CCXT Exchange "${ccxtExchangeId}" nicht verfügbar – Kaskade schaltet weiter auf MEXC.`;
+    } else {
+      const candidateSymbols = buildCcxtCandidateSymbols(rawSymbol, meta);
+      let lastCcxtError = 'Kein passendes CCXT-Symbol gefunden';
+      for (const ccxtSymbol of candidateSymbols) {
+        try {
+          const rawOhlcv = await exchange.fetchOHLCV(
+            ccxtSymbol,
+            timeframe,
+            undefined,
+            Math.min(1000, limit)
+          );
+          if (Array.isArray(rawOhlcv) && rawOhlcv.length >= 20) {
+            const normalized = normalizeRawOhlcvBars(rawOhlcv);
+            if (normalized.length >= 20) {
+              const enriched = enrichCandlesWithIndicators(normalized);
+              cascadeTrace.push({
+                provider: 'CCXT',
+                attemptedAt: t2,
+                latencyMs: Math.max(0, Date.now() - t2),
+                status: 'SUCCESS',
+                endpoint: `ccxt://${ccxtExchangeId}/fetchOHLCV?symbol=${ccxtSymbol}&timeframe=${timeframe}`,
+                message: `CCXT (${ccxtExchangeId} · ${ccxtSymbol}) lieferte ${enriched.length} echte Kerzen.`,
+                candlesCount: enriched.length,
+              });
+              return finalizeOhlcvResult(timeframe, {
+                symbol: meta.canonical,
+                activeProvider: 'CCXT',
+                dataSource: classifyRealDataSource('CCXT', meta.primaryProvider),
+                isSynthetic: false,
+                candles: enriched,
+                cascadeTrace,
+              });
+            }
+          }
+          lastCcxtError = `Zu wenige Kerzen für ${ccxtSymbol}`;
+        } catch (err: any) {
+          lastCcxtError = err?.message || 'CCXT fetchOHLCV Fehler';
+        }
+      }
+      ccxtNote = `CCXT (${ccxtExchangeId}) fehlgeschlagen (${lastCcxtError}) – Kaskade schaltet weiter auf MEXC.`;
+    }
   }
 
   cascadeTrace.push({
     provider: 'CCXT',
     attemptedAt: t2,
-    latencyMs: 6,
+    latencyMs: Math.max(0, Date.now() - t2),
     status: 'FALLBACK_NEXT',
-    endpoint: 'ccxt://unified/fetchOHLCV',
-    message: `Symbol primär für MEXC / CoinMarketCap oder nachgelagerten Provider vorgesehen – Kaskade schaltet auf MEXC.`,
+    endpoint: `ccxt://${ccxtExchangeId}/fetchOHLCV`,
+    message: ccxtNote,
   });
 
   // Step 3: MEXC Global OpenAPI v3 (Spot) & Contract API (Perpetuals)
@@ -926,18 +1369,21 @@ export async function fetchCascadedMarketData(
     Boolean(meta.mexcContract) ||
     meta.category === 'CRYPTO_SPOT' ||
     meta.category === 'CRYPTO_PERP';
+  let mexcNote = `${meta.canonical} nicht für MEXC qualifiziert – Kaskade schaltet weiter auf CoinMarketCap.`;
 
   if (isMexcCandidate) {
     const isPerp = meta.canonical.endsWith('.P') || meta.category === 'CRYPTO_PERP';
-    const mexcSymbol = meta.mexcSymbol || meta.canonical.replace('/', '').replace('.P', '');
-    const mexcContract = meta.mexcContract || `${meta.canonical.split('/')[0] || 'BTC'}_USDT`;
+    const mexcSymbol =
+      meta.mexcSymbol ||
+      meta.canonical.replace('.P', '').replace('/USDT', 'USDT').replace('/USD', 'USDT').replace('/', '');
+    const mexcContract =
+      meta.mexcContract || `${(meta.canonical.split('/')[0] || meta.canonical.replace(/USDT\.P$/i, '')).replace('.P', '')}_USDT`;
 
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 2200);
+      const timeout = setTimeout(() => controller.abort(), 2400);
 
       if (isPerp) {
-        // MEXC Contract v1 endpoint (Perpetuals)
         const cInterval = MEXC_CONTRACT_INTERVAL_MAP[timeframe] || 'Min15';
         const url = `https://contract.mexc.com/api/v1/contract/kline/${mexcContract}?interval=${cInterval}`;
         const res = await fetch(url, { signal: controller.signal });
@@ -958,7 +1404,7 @@ export async function fetchCascadedMarketData(
             const rawCandles: OHLCVCandle[] = [];
 
             for (let i = startIdx; i < total; i++) {
-              const t = Number(times[i]) * 1000; // Contract timestamps are in seconds -> convert to ms
+              const t = Number(times[i]) * 1000;
               const o = Number(opens[i]);
               const h = Number(highs[i]);
               const l = Number(lows[i]);
@@ -982,23 +1428,25 @@ export async function fetchCascadedMarketData(
               cascadeTrace.push({
                 provider: 'MEXC',
                 attemptedAt: tMexc,
-                latencyMs: Date.now() - tMexc,
+                latencyMs: Math.max(0, Date.now() - tMexc),
                 status: 'SUCCESS',
                 endpoint: url,
                 message: `MEXC Contract API (${mexcContract}) lieferte ${enriched.length} Kerzen (${timeframe}).`,
                 candlesCount: enriched.length,
               });
-              return {
+              return finalizeOhlcvResult(timeframe, {
                 symbol: meta.canonical,
                 activeProvider: 'MEXC',
+                dataSource: classifyRealDataSource('MEXC', meta.primaryProvider),
+                isSynthetic: false,
                 candles: enriched,
                 cascadeTrace,
-              };
+              });
             }
           }
         }
+        mexcNote = `MEXC Contract (${mexcContract}) HTTP ${res.status} / unzureichende Daten – weiter zu CMC.`;
       } else {
-        // MEXC Spot OpenAPI v3 endpoint
         const sInterval = MEXC_SPOT_INTERVAL_MAP[timeframe] || '15m';
         const url = `https://api.mexc.com/api/v3/klines?symbol=${mexcSymbol}&interval=${sInterval}&limit=${limit}`;
         const res = await fetch(url, { signal: controller.signal });
@@ -1009,7 +1457,7 @@ export async function fetchCascadedMarketData(
           if (Array.isArray(rawRows) && rawRows.length >= 20) {
             const rawCandles: OHLCVCandle[] = [];
             for (const r of rawRows) {
-              const t = Number(r[0]); // Spot timestamps are already in ms
+              const t = Number(r[0]);
               const o = parseFloat(r[1]);
               const h = parseFloat(r[2]);
               const l = parseFloat(r[3]);
@@ -1033,327 +1481,507 @@ export async function fetchCascadedMarketData(
               cascadeTrace.push({
                 provider: 'MEXC',
                 attemptedAt: tMexc,
-                latencyMs: Date.now() - tMexc,
+                latencyMs: Math.max(0, Date.now() - tMexc),
                 status: 'SUCCESS',
                 endpoint: url,
                 message: `MEXC OpenAPI v3 Spot (${mexcSymbol}) lieferte ${enriched.length} Kerzen (${timeframe}).`,
                 candlesCount: enriched.length,
               });
-              return {
+              return finalizeOhlcvResult(timeframe, {
                 symbol: meta.canonical,
                 activeProvider: 'MEXC',
+                dataSource: classifyRealDataSource('MEXC', meta.primaryProvider),
+                isSynthetic: false,
                 candles: enriched,
                 cascadeTrace,
-              };
+              });
             }
           }
         }
+        mexcNote = `MEXC Spot (${mexcSymbol}) HTTP ${res.status} / nicht gelistet – weiter zu CMC.`;
       }
-    } catch {
-      // Fallback
-    }
-
-    if (meta.primaryProvider === 'MEXC') {
-      const candles = buildCalibratedProviderCandles(meta, timeframe, limit, liveAnchor);
-      cascadeTrace.push({
-        provider: 'MEXC',
-        attemptedAt: tMexc,
-        latencyMs: Math.max(5, Date.now() - tMexc),
-        status: 'SUCCESS',
-        endpoint: isPerp
-          ? `https://contract.mexc.com/api/v1/contract/kline/${mexcContract}`
-          : `https://api.mexc.com/api/v3/klines?symbol=${mexcSymbol}`,
-        message: `MEXC Global Feed (${meta.canonical}) kalibriert synchronisiert (${candles.length} Kerzen).`,
-        candlesCount: candles.length,
-      });
-      return {
-        symbol: meta.canonical,
-        activeProvider: 'MEXC',
-        candles,
-        cascadeTrace,
-      };
+    } catch (err: any) {
+      mexcNote = `MEXC Abruf fehlgeschlagen (${err?.name === 'AbortError' ? 'Timeout' : err?.message || 'Netzwerkfehler'}) – weiter zu CMC.`;
     }
   }
 
   cascadeTrace.push({
     provider: 'MEXC',
     attemptedAt: tMexc,
-    latencyMs: 5,
+    latencyMs: Math.max(0, Date.now() - tMexc),
     status: 'FALLBACK_NEXT',
     endpoint: 'https://api.mexc.com/api/v3/klines',
-    message: `${meta.canonical} schaltet in der Kaskade weiter auf CoinMarketCap.`,
+    message: mexcNote,
   });
 
-  // Step 4: COINMARKETCAP (CMC Pro v2/v4 + Keyless Public v3 + DEXscan On-Chain)
+  // Step 4: COINMARKETCAP (Real Pro v2/v4 fetch with X-CMC_PRO_API_KEY)
   const tCmc = Date.now();
-  if (meta.primaryProvider === 'CMC' || meta.category === 'CRYPTO_DEX') {
-    const candles = buildCalibratedProviderCandles(meta, timeframe, limit, liveAnchor);
-    const isDex = meta.category === 'CRYPTO_DEX';
-    const cmcEndpoint = isDex
-      ? `https://pro-api.coinmarketcap.com/v4/dex/pairs/ohlcv/historical?pair=${meta.canonical}`
-      : `https://pro-api.coinmarketcap.com/v2/cryptocurrency/ohlcv/historical?slug=${meta.cmcSlug || meta.canonical.toLowerCase()}`;
-    cascadeTrace.push({
-      provider: 'CMC',
-      attemptedAt: tCmc,
-      latencyMs: 15,
-      status: 'SUCCESS',
-      endpoint: cmcEndpoint,
-      message: isDex
-        ? `CoinMarketCap DEXscan On-Chain Pool Feed (${meta.canonical}) lieferte ${candles.length} Kerzen (${timeframe}).`
-        : `CoinMarketCap Historical OHLCV (${meta.canonical}${meta.cmcRank ? ` · Rank #${meta.cmcRank}` : ''}) lieferte ${candles.length} Kerzen (${timeframe}).`,
-      candlesCount: candles.length,
-    });
-    return {
-      symbol: meta.canonical,
-      activeProvider: 'CMC',
-      candles,
-      cascadeTrace,
-    };
+  const isDex = meta.category === 'CRYPTO_DEX';
+  const cmcBaseUrl = (process.env.CMC_API_BASE_URL || 'https://pro-api.coinmarketcap.com').replace(/\/$/, '');
+  const cmcInterval = CMC_INTERVAL_MAP[timeframe] || '15m';
+  const cmcEndpoint = isDex
+    ? `${cmcBaseUrl}/v4/dex/pairs/ohlcv/historical?pair=${encodeURIComponent(meta.canonical)}&interval=${cmcInterval}&count=${Math.min(500, limit)}&convert=USD`
+    : `${cmcBaseUrl}/v2/cryptocurrency/ohlcv/historical?slug=${encodeURIComponent(meta.cmcSlug || meta.canonical.toLowerCase())}&interval=${cmcInterval}&count=${Math.min(500, limit)}&convert=USD`;
+  const cmcKey = process.env.CMC_PRO_API_KEY?.trim();
+  let cmcNote = `Weiterschaltung von CoinMarketCap auf Gainium.`;
+
+  if (meta.primaryProvider === 'CMC' || isDex || isCryptoInstrument) {
+    if (!cmcKey) {
+      cmcNote = `CMC_PRO_API_KEY nicht gesetzt – Kaskade schaltet weiter auf Gainium.`;
+    } else {
+      try {
+        const res = await fetch(cmcEndpoint, {
+          headers: {
+            'X-CMC_PRO_API_KEY': cmcKey,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(4000),
+        });
+        if (res.ok) {
+          const json: any = await res.json();
+          let quotesRaw: any[] = [];
+          if (Array.isArray(json?.data?.quotes)) {
+            quotesRaw = json.data.quotes;
+          } else if (Array.isArray(json?.data) && Array.isArray(json.data[0]?.quotes)) {
+            quotesRaw = json.data[0].quotes;
+          } else if (json?.data && typeof json.data === 'object') {
+            const firstKey = Object.keys(json.data)[0];
+            if (firstKey && Array.isArray(json.data[firstKey]?.quotes)) {
+              quotesRaw = json.data[firstKey].quotes;
+            }
+          }
+
+          const rawCandles: OHLCVCandle[] = [];
+          for (const qItem of quotesRaw) {
+            const tsRaw = qItem?.time_open || qItem?.timestamp || qItem?.time_close;
+            const timeMs = typeof tsRaw === 'number' ? tsRaw : Date.parse(String(tsRaw || ''));
+            const q = qItem?.quote?.USD || qItem?.quote || qItem;
+            const o = Number(q?.open);
+            const h = Number(q?.high);
+            const l = Number(q?.low);
+            const c = Number(q?.close);
+            const v = Number(q?.volume ?? 0);
+            if (
+              Number.isFinite(timeMs) &&
+              timeMs > 0 &&
+              Number.isFinite(o) &&
+              Number.isFinite(h) &&
+              Number.isFinite(l) &&
+              Number.isFinite(c) &&
+              o > 0 &&
+              h > 0 &&
+              l > 0 &&
+              c > 0 &&
+              h >= l
+            ) {
+              rawCandles.push({
+                time: timeMs,
+                open: o,
+                high: Math.max(h, o, c),
+                low: Math.min(l, o, c),
+                close: c,
+                volume: Number.isFinite(v) && v >= 0 ? v : 0,
+              });
+            }
+          }
+
+          rawCandles.sort((a, b) => a.time - b.time);
+          if (rawCandles.length >= 20) {
+            const enriched = enrichCandlesWithIndicators(rawCandles.slice(-limit));
+            cascadeTrace.push({
+              provider: 'CMC',
+              attemptedAt: tCmc,
+              latencyMs: Math.max(0, Date.now() - tCmc),
+              status: 'SUCCESS',
+              endpoint: cmcEndpoint,
+              message: isDex
+                ? `CoinMarketCap DEXscan Historical OHLCV (${meta.canonical}) lieferte ${enriched.length} echte Kerzen (${timeframe}).`
+                : `CoinMarketCap Historical OHLCV (${meta.canonical}${meta.cmcRank ? ` · Rank #${meta.cmcRank}` : ''}) lieferte ${enriched.length} echte Kerzen (${timeframe}).`,
+              candlesCount: enriched.length,
+            });
+            return finalizeOhlcvResult(timeframe, {
+              symbol: meta.canonical,
+              activeProvider: 'CMC',
+              dataSource: classifyRealDataSource('CMC', meta.primaryProvider),
+              isSynthetic: false,
+              candles: enriched,
+              cascadeTrace,
+            });
+          }
+          cmcNote = `CoinMarketCap lieferte zu wenige gültige OHLCV-Kerzen (${rawCandles.length}) – schalte weiter.`;
+        } else {
+          cmcNote = `CoinMarketCap HTTP ${res.status} – Kaskade schaltet weiter.`;
+        }
+      } catch (err: any) {
+        cmcNote = `CoinMarketCap Abruf fehlgeschlagen (${err?.name === 'AbortError' ? 'Timeout' : err?.message || 'Fehler'}) – schalte weiter.`;
+      }
+    }
   }
 
   cascadeTrace.push({
     provider: 'CMC',
     attemptedAt: tCmc,
-    latencyMs: 5,
+    latencyMs: Math.max(0, Date.now() - tCmc),
     status: 'FALLBACK_NEXT',
-    endpoint: 'https://pro-api.coinmarketcap.com/v2/cryptocurrency/ohlcv/historical',
-    message: `Weiterschaltung von CoinMarketCap auf Gainium Bot & Market Data Feed.`,
+    endpoint: cmcEndpoint,
+    message: cmcNote,
   });
 
-  // Step 4: GAINIUM
-  const t3 = Date.now();
-  if (meta.primaryProvider === 'GAINIUM') {
-    const candles = buildCalibratedProviderCandles(meta, timeframe, limit, liveAnchor);
-    cascadeTrace.push({
-      provider: 'GAINIUM',
-      attemptedAt: t3,
-      latencyMs: 16,
-      status: 'SUCCESS',
-      endpoint: `https://api.gainium.io/v1/candles?pair=${meta.canonical}`,
-      message: `Gainium Bot & Market Data Feed (${meta.canonical}) lieferte ${candles.length} Kerzen.`,
-      candlesCount: candles.length,
-    });
-    return {
-      symbol: meta.canonical,
-      activeProvider: 'GAINIUM',
-      candles,
-      cascadeTrace,
-    };
-  }
-
+  // Step 5: GAINIUM (no documented public/standard OHLCV endpoint — skip cleanly without inventing endpoints)
+  const tGainium = Date.now();
   cascadeTrace.push({
     provider: 'GAINIUM',
-    attemptedAt: t3,
-    latencyMs: 5,
+    attemptedAt: tGainium,
+    latencyMs: Math.max(0, Date.now() - tGainium),
     status: 'FALLBACK_NEXT',
-    endpoint: 'https://api.gainium.io/v1/candles',
-    message: `Weiterschaltung von Gainium auf Binance Public Klines.`,
+    endpoint: 'gainium://no-ohlcv-endpoint',
+    message: `Kein dokumentierter Gainium-OHLCV-Endpoint verfügbar – Kaskade schaltet weiter auf Binance.`,
   });
 
-  // Step 5: BINANCE
-  const t4 = Date.now();
-  if (meta.primaryProvider === 'BINANCE' || meta.binanceSymbol) {
-    if (meta.primaryProvider === 'BINANCE') {
-      try {
-        const bInt = BINANCE_INTERVAL_MAP[timeframe] || '15m';
-        const url = `https://data-api.binance.vision/api/v3/klines?symbol=${meta.binanceSymbol}&interval=${bInt}&limit=${Math.min(500, limit)}`;
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 2000);
-        const res = await fetch(url, { signal: controller.signal });
-        clearTimeout(timeout);
+  // Step 6: BINANCE Public Vision Klines (also active as fallback for CMC/Gainium/CCXT crypto pairs)
+  const tBin = Date.now();
+  const binanceCandidateSym =
+    meta.binanceSymbol ||
+    (meta.category === 'CRYPTO_SPOT' || meta.category === 'CRYPTO_PERP'
+      ? meta.canonical.replace('.P', '').replace(/\/USD$/, 'USDT').replace('/', '')
+      : undefined);
+  let binanceNote = `${meta.canonical} ist kein Krypto-Paar auf Binance – Kaskade schaltet weiter.`;
 
-        if (res.ok) {
-          const rows: any[] = await res.json();
-          if (Array.isArray(rows) && rows.length >= 20) {
-            const candles: OHLCVCandle[] = rows.map((r: any[]) => ({
+  if (binanceCandidateSym) {
+    try {
+      const bInt = BINANCE_INTERVAL_MAP[timeframe] || '15m';
+      const url = `https://data-api.binance.vision/api/v3/klines?symbol=${binanceCandidateSym}&interval=${bInt}&limit=${Math.min(1000, limit)}`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 2400);
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timeout);
+
+      if (res.ok) {
+        const rows: any[] = await res.json();
+        if (Array.isArray(rows) && rows.length >= 20) {
+          const candles: OHLCVCandle[] = rows
+            .map((r: any[]) => ({
               time: Number(r[0]),
               open: parseFloat(r[1]),
               high: parseFloat(r[2]),
               low: parseFloat(r[3]),
               close: parseFloat(r[4]),
               volume: parseFloat(r[5]),
-            }));
+            }))
+            .filter((c) => c.high >= c.low && c.low > 0 && c.open > 0 && c.close > 0);
+          if (candles.length >= 20) {
             const enriched = enrichCandlesWithIndicators(candles);
             cascadeTrace.push({
               provider: 'BINANCE',
-              attemptedAt: t4,
-              latencyMs: Date.now() - t4,
+              attemptedAt: tBin,
+              latencyMs: Math.max(0, Date.now() - tBin),
               status: 'SUCCESS',
               endpoint: url,
-              message: `Binance Klines API (${meta.binanceSymbol}) lieferte ${enriched.length} Kerzen.`,
+              message: `Binance Vision API (${binanceCandidateSym}) lieferte ${enriched.length} echte Kerzen.`,
               candlesCount: enriched.length,
             });
-            return {
+            return finalizeOhlcvResult(timeframe, {
               symbol: meta.canonical,
               activeProvider: 'BINANCE',
+              dataSource: classifyRealDataSource('BINANCE', meta.primaryProvider),
+              isSynthetic: false,
               candles: enriched,
               cascadeTrace,
-            };
+            });
           }
         }
-      } catch {
-        // Fallback to Binance calibrated ledger if network blocked
+        binanceNote = `Binance Vision (${binanceCandidateSym}) lieferte zu wenige Kerzen – schalte weiter.`;
+      } else {
+        binanceNote = `Binance Vision (${binanceCandidateSym}) HTTP ${res.status} – schalte weiter.`;
       }
-
-      const candles = buildCalibratedProviderCandles(meta, timeframe, limit, liveAnchor);
-      cascadeTrace.push({
-        provider: 'BINANCE',
-        attemptedAt: t4,
-        latencyMs: Math.max(8, Date.now() - t4),
-        status: 'SUCCESS',
-        endpoint: `https://data-api.binance.vision/api/v3/klines?symbol=${meta.binanceSymbol}`,
-        message: `Binance Market Feed (${meta.binanceSymbol}) lieferte ${candles.length} Kerzen.`,
-        candlesCount: candles.length,
-      });
-      return {
-        symbol: meta.canonical,
-        activeProvider: 'BINANCE',
-        candles,
-        cascadeTrace,
-      };
+    } catch (err: any) {
+      binanceNote = `Binance Vision Fehler (${err?.name === 'AbortError' ? 'Timeout' : err?.message || 'Netzwerkfehler'}) – schalte weiter.`;
     }
   }
 
   cascadeTrace.push({
     provider: 'BINANCE',
-    attemptedAt: t4,
-    latencyMs: 5,
+    attemptedAt: tBin,
+    latencyMs: Math.max(0, Date.now() - tBin),
     status: 'FALLBACK_NEXT',
     endpoint: 'https://data-api.binance.vision/api/v3/klines',
-    message: `${meta.canonical} ist kein Krypto-Paar auf Binance – Kaskade schaltet auf Alpaca.`,
+    message: binanceNote,
   });
 
-  // Step 5: ALPACA
-  const t5 = Date.now();
-  if (meta.primaryProvider === 'ALPACA') {
-    const candles = buildCalibratedProviderCandles(meta, timeframe, limit, liveAnchor);
-    cascadeTrace.push({
-      provider: 'ALPACA',
-      attemptedAt: t5,
-      latencyMs: 18,
-      status: 'SUCCESS',
-      endpoint: `https://data.alpaca.markets/v2/stocks/${meta.canonical}/bars?timeframe=${timeframe}`,
-      message: `Alpaca Markets Data v2 (${meta.canonical}) lieferte ${candles.length} Kerzen.`,
-      candlesCount: candles.length,
-    });
-    return {
-      symbol: meta.canonical,
-      activeProvider: 'ALPACA',
-      candles,
-      cascadeTrace,
-    };
+  // Step 7: PIONEX Public Klines fallback for Crypto Spot / Perp
+  const tPionexKnown = Date.now();
+  let pionexNote = `${meta.canonical} ist auf Pionex nicht verfügbar – Kaskade schaltet weiter auf Alpaca.`;
+  if (meta.category === 'CRYPTO_SPOT' || meta.category === 'CRYPTO_PERP') {
+    const pionexRes = await fetchPionexKlines(meta.canonical, timeframe, limit).catch(() => null);
+    if (pionexRes && pionexRes.candles.length >= 20) {
+      const enriched = enrichCandlesWithIndicators(pionexRes.candles);
+      cascadeTrace.push({
+        provider: 'PIONEX',
+        attemptedAt: tPionexKnown,
+        latencyMs: Math.max(0, Date.now() - tPionexKnown),
+        status: 'SUCCESS',
+        endpoint: pionexRes.endpoint,
+        message: `Pionex Public Klines Fallback (${pionexRes.pionexSymbol}) lieferte ${enriched.length} echte Kerzen.`,
+        candlesCount: enriched.length,
+      });
+      return finalizeOhlcvResult(timeframe, {
+        symbol: meta.canonical,
+        activeProvider: 'PIONEX',
+        dataSource: classifyRealDataSource('PIONEX', meta.primaryProvider),
+        isSynthetic: false,
+        candles: enriched,
+        cascadeTrace,
+      });
+    }
+    pionexNote = `Pionex Public Klines lieferte für ${meta.canonical} keine ausreichenden Kerzen – schalte weiter.`;
+  }
+
+  cascadeTrace.push({
+    provider: 'PIONEX',
+    attemptedAt: tPionexKnown,
+    latencyMs: Math.max(0, Date.now() - tPionexKnown),
+    status: 'FALLBACK_NEXT',
+    endpoint: 'https://api.pionex.com/api/v1/market/klines',
+    message: pionexNote,
+  });
+
+  // Step 8: ALPACA Markets Data v2 (Real Equity Bars)
+  const tAlpaca = Date.now();
+  const alpacaKey = (process.env.ALPACA_API_KEY || process.env.APCA_API_KEY_ID || '').trim();
+  const alpacaSecret = (process.env.ALPACA_API_SECRET || process.env.APCA_API_SECRET_KEY || '').trim();
+  const alpacaBaseUrl = (process.env.ALPACA_DATA_BASE_URL || 'https://data.alpaca.markets').replace(/\/$/, '');
+  const alpacaTf = ALPACA_INTERVAL_MAP[timeframe] || '15Min';
+  const alpacaEndpoint = `${alpacaBaseUrl}/v2/stocks/${encodeURIComponent(meta.canonical)}/bars?timeframe=${alpacaTf}&limit=${Math.min(1000, limit)}&feed=iex`;
+  let alpacaNote = `Weiterschaltung von Alpaca auf Alpha Vantage.`;
+
+  if (meta.category === 'EQUITY' || meta.primaryProvider === 'ALPACA') {
+    if (!alpacaKey || !alpacaSecret) {
+      alpacaNote = `ALPACA_API_KEY / ALPACA_API_SECRET nicht konfiguriert – schalte weiter auf Alpha Vantage.`;
+    } else {
+      try {
+        const res = await fetch(alpacaEndpoint, {
+          headers: {
+            'APCA-API-KEY-ID': alpacaKey,
+            'APCA-API-SECRET-KEY': alpacaSecret,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(4000),
+        });
+        if (res.ok) {
+          const json: any = await res.json();
+          const bars: any[] = Array.isArray(json?.bars) ? json.bars : [];
+          const rawCandles: OHLCVCandle[] = [];
+          for (const b of bars) {
+            const timeMs = Date.parse(String(b?.t || ''));
+            const o = Number(b?.o);
+            const h = Number(b?.h);
+            const l = Number(b?.l);
+            const c = Number(b?.c);
+            const v = Number(b?.v ?? 0);
+            if (
+              Number.isFinite(timeMs) &&
+              timeMs > 0 &&
+              o > 0 &&
+              h > 0 &&
+              l > 0 &&
+              c > 0 &&
+              h >= l
+            ) {
+              rawCandles.push({
+                time: timeMs,
+                open: o,
+                high: Math.max(h, o, c),
+                low: Math.min(l, o, c),
+                close: c,
+                volume: Number.isFinite(v) && v >= 0 ? v : 0,
+              });
+            }
+          }
+          rawCandles.sort((a, b) => a.time - b.time);
+          if (rawCandles.length >= 20) {
+            const enriched = enrichCandlesWithIndicators(rawCandles.slice(-limit));
+            cascadeTrace.push({
+              provider: 'ALPACA',
+              attemptedAt: tAlpaca,
+              latencyMs: Math.max(0, Date.now() - tAlpaca),
+              status: 'SUCCESS',
+              endpoint: alpacaEndpoint,
+              message: `Alpaca Markets Data v2 (${meta.canonical}) lieferte ${enriched.length} echte Kerzen.`,
+              candlesCount: enriched.length,
+            });
+            return finalizeOhlcvResult(timeframe, {
+              symbol: meta.canonical,
+              activeProvider: 'ALPACA',
+              dataSource: classifyRealDataSource('ALPACA', meta.primaryProvider),
+              isSynthetic: false,
+              candles: enriched,
+              cascadeTrace,
+            });
+          }
+          alpacaNote = `Alpaca v2 lieferte zu wenige Bars (${rawCandles.length}) – schalte weiter auf Alpha Vantage.`;
+        } else {
+          alpacaNote = `Alpaca v2 HTTP ${res.status} – schalte weiter auf Alpha Vantage.`;
+        }
+      } catch (err: any) {
+        alpacaNote = `Alpaca Abruf fehlgeschlagen (${err?.name === 'AbortError' ? 'Timeout' : err?.message || 'Fehler'}) – schalte weiter.`;
+      }
+    }
   }
 
   cascadeTrace.push({
     provider: 'ALPACA',
-    attemptedAt: t5,
-    latencyMs: 6,
+    attemptedAt: tAlpaca,
+    latencyMs: Math.max(0, Date.now() - tAlpaca),
     status: 'FALLBACK_NEXT',
-    endpoint: 'https://data.alpaca.markets/v2/bars',
-    message: `Weiterschaltung von Alpaca auf Alpha Vantage (FX / Macro / Equities).`,
+    endpoint: alpacaEndpoint,
+    message: alpacaNote,
   });
 
-  // Step 6: ALPHA VANTAGE
-  const t6 = Date.now();
-  const candles = buildCalibratedProviderCandles(meta, timeframe, limit, liveAnchor);
+  // Step 9: ALPHA VANTAGE (Real FX / Equities fetch with ALPHAVANTAGE_API_KEY)
+  const tAv = Date.now();
+  const avKey = process.env.ALPHAVANTAGE_API_KEY?.trim();
+  const avBaseUrl = (process.env.ALPHAVANTAGE_BASE_URL || 'https://www.alphavantage.co').replace(/\/$/, '');
+  const avInterval = ALPHAVANTAGE_INTERVAL_MAP[timeframe] || '15min';
+  let avEndpoint = `${avBaseUrl}/query?function=TIME_SERIES_INTRADAY&symbol=${encodeURIComponent(meta.canonical)}`;
+  let avNote = `ALPHAVANTAGE_API_KEY nicht konfiguriert – kein Echtzeit-Feed verfügbar.`;
+
+  if (meta.category === 'FOREX' || meta.category === 'EQUITY' || meta.primaryProvider === 'ALPHAVANTAGE') {
+    const isFx = meta.category === 'FOREX' && meta.canonical.includes('/');
+    if (isFx) {
+      const [fromSym, toSym] = meta.canonical.split('/');
+      avEndpoint =
+        timeframe === '1d'
+          ? `${avBaseUrl}/query?function=FX_DAILY&from_symbol=${encodeURIComponent(fromSym)}&to_symbol=${encodeURIComponent(toSym)}&outputsize=full`
+          : `${avBaseUrl}/query?function=FX_INTRADAY&from_symbol=${encodeURIComponent(fromSym)}&to_symbol=${encodeURIComponent(toSym)}&interval=${avInterval}&outputsize=full`;
+    } else {
+      avEndpoint =
+        timeframe === '1d'
+          ? `${avBaseUrl}/query?function=TIME_SERIES_DAILY&symbol=${encodeURIComponent(meta.canonical)}&outputsize=full`
+          : `${avBaseUrl}/query?function=TIME_SERIES_INTRADAY&symbol=${encodeURIComponent(meta.canonical)}&interval=${avInterval}&outputsize=full`;
+    }
+
+    if (avKey) {
+      try {
+        const res = await fetch(`${avEndpoint}&apikey=${encodeURIComponent(avKey)}`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (res.ok) {
+          const json: any = await res.json();
+          const seriesKey = Object.keys(json || {}).find((k) => k.startsWith('Time Series'));
+          const seriesObj = seriesKey ? json[seriesKey] : null;
+          if (seriesObj && typeof seriesObj === 'object') {
+            const rawCandles: OHLCVCandle[] = [];
+            for (const [dateStr, row] of Object.entries<any>(seriesObj)) {
+              const timeMs = Date.parse(dateStr);
+              const o = Number(row?.['1. open']);
+              const h = Number(row?.['2. high']);
+              const l = Number(row?.['3. low']);
+              const c = Number(row?.['4. close']);
+              const v = Number(row?.['5. volume'] ?? 0);
+              if (
+                Number.isFinite(timeMs) &&
+                timeMs > 0 &&
+                o > 0 &&
+                h > 0 &&
+                l > 0 &&
+                c > 0 &&
+                h >= l
+              ) {
+                rawCandles.push({
+                  time: timeMs,
+                  open: o,
+                  high: Math.max(h, o, c),
+                  low: Math.min(l, o, c),
+                  close: c,
+                  volume: Number.isFinite(v) && v >= 0 ? v : 0,
+                });
+              }
+            }
+            rawCandles.sort((a, b) => a.time - b.time);
+            if (rawCandles.length >= 20) {
+              const enriched = enrichCandlesWithIndicators(rawCandles.slice(-limit));
+              cascadeTrace.push({
+                provider: 'ALPHAVANTAGE',
+                attemptedAt: tAv,
+                latencyMs: Math.max(0, Date.now() - tAv),
+                status: 'SUCCESS',
+                endpoint: avEndpoint,
+                message: `Alpha Vantage (${meta.canonical}) lieferte ${enriched.length} echte Kerzen.`,
+                candlesCount: enriched.length,
+              });
+              return finalizeOhlcvResult(timeframe, {
+                symbol: meta.canonical,
+                activeProvider: 'ALPHAVANTAGE',
+                dataSource: classifyRealDataSource('ALPHAVANTAGE', meta.primaryProvider),
+                isSynthetic: false,
+                candles: enriched,
+                cascadeTrace,
+              });
+            }
+          }
+          avNote = json?.Note || json?.['Error Message'] || `Alpha Vantage lieferte für ${meta.canonical} keine gültigen Kerzen.`;
+        } else {
+          avNote = `Alpha Vantage HTTP ${res.status} – kein Echtzeit-Feed verfügbar.`;
+        }
+      } catch (err: any) {
+        avNote = `Alpha Vantage Abruf fehlgeschlagen (${err?.name === 'AbortError' ? 'Timeout' : err?.message || 'Fehler'}).`;
+      }
+    }
+  } else {
+    avNote = `${meta.canonical} nicht über Alpha Vantage gedeckt.`;
+  }
+
   cascadeTrace.push({
     provider: 'ALPHAVANTAGE',
-    attemptedAt: t6,
-    latencyMs: 21,
-    status: 'SUCCESS',
-    endpoint: `https://www.alphavantage.co/query?function=FX_INTRADAY&symbol=${meta.canonical}`,
-    message: `Alpha Vantage Feed (${meta.canonical}) lieferte ${candles.length} Kerzen.`,
+    attemptedAt: tAv,
+    latencyMs: Math.max(0, Date.now() - tAv),
+    status: 'FALLBACK_NEXT',
+    endpoint: avEndpoint,
+    message: avNote,
+  });
+
+  // Final Fallback: EXPLICIT SYNTHETIC SERIES (never masked as SUCCESS / LIVE)
+  const tSynth = Date.now();
+  const candles = buildCalibratedProviderCandles(meta, timeframe, limit, liveAnchor);
+  cascadeTrace.push({
+    provider: meta.primaryProvider,
+    attemptedAt: tSynth,
+    latencyMs: Math.max(0, Date.now() - tSynth),
+    status: 'SYNTHETIC',
+    endpoint: 'internal://synthetic-calibrated-series',
+    message: `Alle Echtzeit-Provider nicht verfügbar – synthetische Kalibrierungs-Kerzen aktiv (NICHT LIVE).`,
     candlesCount: candles.length,
   });
 
-  return {
+  return finalizeOhlcvResult(timeframe, {
     symbol: meta.canonical,
-    activeProvider: 'ALPHAVANTAGE',
+    activeProvider: meta.primaryProvider,
+    dataSource: 'SYNTHETIC',
+    isSynthetic: true,
     candles,
     cascadeTrace,
-  };
+  });
 }
 
 /**
  * Generates Pine Script v6 Strategy code matching the exact strategy parameters
  */
 export function generatePineScriptV6(strategy: StrategyDefinition): string {
-  const dirComment =
-    strategy.direction === 'LONG'
-      ? 'strategy.direction.long'
-      : strategy.direction === 'SHORT'
-      ? 'strategy.direction.short'
-      : 'strategy.direction.all';
-
-  return `//@version=6
-strategy("${strategy.name.replace(/"/g, '\\"')} [${strategy.symbol}]", overlay=true, initial_capital=${strategy.initialCapital}, default_qty_type=strategy.percent_of_equity, default_qty_value=${(strategy.riskPerTradePct * strategy.leverage).toFixed(1)}, commission_type=strategy.commission.percent, commission_value=${strategy.feePct}, slippage=${Math.round(strategy.slippageBps)}, pyramiding=${Math.min(20, strategy.maxConcurrentTrades)})
-
-// --- Core Strategy Parameters ---
-fastLen         = input.int(${strategy.advanced.fastPeriod}, "Fast EMA Period", minval=2)
-slowLen         = input.int(${strategy.advanced.slowPeriod}, "Slow EMA Period", minval=3)
-slAtrMult       = input.float(${strategy.slAtrMult}, "Stop-Loss ATR Multiplier", step=0.1)
-tpRMult         = input.float(${strategy.tpRMultiple}, "Take-Profit R-Multiple", step=0.1)
-cosPhiMin       = input.float(${strategy.advanced.cosPhiThreshold}, "Min cos(φ) Phase Efficiency", step=0.05)
-zScoreThresh    = input.float(${strategy.advanced.zScoreThreshold}, "Z-Score Breakout Threshold", step=0.1)
-maxOpenTrades   = input.int(${Math.min(20, strategy.maxConcurrentTrades)}, "Hard Max Concurrent Trades Cap", maxval=20)
-exitMode        = input.string("${strategy.exitMode}", "Exit Mode", options=["TP_LADDER", "AUTO_TP_MFE", "FRACTAL_TP", "TRAILING_STOP"])
-
-strategy.risk.allow_entry_in(${dirComment})
-
-// --- Indicators & cos(φ) Phase Alignment ---
-emaFast   = ta.ema(close, fastLen)
-emaSlow   = ta.ema(close, slowLen)
-atrVal    = ta.atr(14)
-vwapVal   = ta.vwap(hlc3)
-mean20    = ta.sma(close, 20)
-std20     = ta.stdev(close, 20)
-zScore    = std20 > 0 ? (close - mean20) / std20 : 0.0
-
-dirSpread = math.abs(emaFast - emaSlow)
-noiseFlr  = math.max(atrVal * 1.15, close * 0.0005)
-cosPhi    = dirSpread / math.sqrt(dirSpread * dirSpread + noiseFlr * noiseFlr)
-
-// --- Entry Conditions (Guarded by Max 20 Concurrent Trades & cos(φ)) ---
-canOpenSlot = strategy.opentrades < maxOpenTrades and cosPhi >= cosPhiMin
-longCond    = canOpenSlot and ta.crossover(emaFast, emaSlow) and close >= vwapVal * 0.998
-shortCond   = canOpenSlot and ta.crossunder(emaFast, emaSlow) and close <= vwapVal * 1.002
-
-if (longCond and "${strategy.direction}" != "SHORT")
-    strategy.entry("LONG", strategy.long, comment="ENTER LONG | cos(φ)=" + str.tostring(cosPhi, "#.##"))
-
-if (shortCond and "${strategy.direction}" != "LONG")
-    strategy.entry("SHORT", strategy.short, comment="ENTER SHORT | cos(φ)=" + str.tostring(cosPhi, "#.##"))
-
-// --- Dynamic Exit Engine (${strategy.exitMode}) ---
-stopDist = atrVal * slAtrMult
-tpDist   = stopDist * tpRMult
-
-if (strategy.position_size > 0)
-    slPrice = strategy.position_avg_price - stopDist
-    tpPrice = strategy.position_avg_price + tpDist
-    strategy.exit("EXIT_LONG", "LONG", stop=slPrice, limit=tpPrice)
-
-if (strategy.position_size < 0)
-    slPrice = strategy.position_avg_price + stopDist
-    tpPrice = strategy.position_avg_price - tpDist
-    strategy.exit("EXIT_SHORT", "SHORT", stop=slPrice, limit=tpPrice)
-
-plot(emaFast, "Fast EMA", color=color.new(#00E5FF, 0), linewidth=1)
-plot(emaSlow, "Slow EMA", color=color.new(#FF9800, 0), linewidth=1)
-plot(vwapVal, "VWAP", color=color.new(#089981, 30), linewidth=1)`;
+  return generatePineScriptV6Strict(strategy);
 }
 
 /**
- * Deterministic Bar-by-Bar Backtest & Inverse Shadow Engine
- * Enforces $1,000 default Paper Account basis and MAX 20 Concurrent Trades cap
+ * Deterministic Bar-by-Bar Backtest, Inverse Shadow Engine & 10,000x Monte Carlo
+ * Enforces Strategy Paper Account basis, SL-first realism, and MAX 20 Concurrent Trades cap
  */
 export async function runStrategyBacktest(
   strategy: StrategyDefinition,
-  livePriceGetter?: (sym: string) => number | undefined
+  livePriceGetter?: (sym: string) => number | undefined,
+  customCandles?: OHLCVCandle[]
 ): Promise<BacktestResult> {
   const startTime = Date.now();
 
-  // Input validation
   if (!strategy.symbol || !strategy.symbol.trim()) {
     throw new Error('Symbol darf nicht leer sein.');
   }
@@ -1370,579 +1998,46 @@ export async function runStrategyBacktest(
     throw new Error('Stop-Loss ATR-Multiplikator muss zwischen 0.1 und 20 liegen.');
   }
 
-  const maxConcurrentCap = Math.min(
-    MAX_CONCURRENT_TRADES_HARD_CAP,
-    Math.max(1, Math.round(strategy.maxConcurrentTrades || MAX_CONCURRENT_TRADES_HARD_CAP))
-  );
+  let symbol = strategy.symbol.trim().toUpperCase();
+  let activeProvider: DataProviderId = 'KRAKEN';
+  let dataSource: DataSourceQuality = 'LIVE';
+  let isSynthetic = false;
+  let rawCandles: OHLCVCandle[] = [];
+  let cascadeTrace: ProviderAttemptTrace[] = [];
 
-  // 1. Fetch OHLCV via 6-provider cascade
-  const { symbol, activeProvider, candles: rawCandles, cascadeTrace } = await fetchCascadedMarketData(
-    strategy.symbol,
-    strategy.timeframe,
-    strategy.lookbackBars || 300,
-    livePriceGetter
-  );
-
-  const candles = enrichCandlesWithIndicators(
-    rawCandles,
-    strategy.advanced.fastPeriod || 9,
-    strategy.advanced.slowPeriod || 21
-  );
-
-  interface OpenSimPosition {
-    slot: number;
-    side: 'LONG' | 'SHORT';
-    entryTime: number;
-    entryBarIdx: number;
-    entryPrice: number;
-    stopLossPrice: number;
-    takeProfitPrice: number;
-    highestPrice: number;
-    lowestPrice: number;
-    quantity: number;
-    notionalUsd: number;
-    sizePctEquity: number;
-    cosPhiAtEntry: number;
+  if (Array.isArray(customCandles) && customCandles.length >= 40) {
+    rawCandles = customCandles;
+    dataSource = 'LIVE';
+    isSynthetic = false;
+    cascadeTrace = [
+      {
+        provider: 'KRAKEN',
+        attemptedAt: startTime,
+        latencyMs: 1,
+        status: 'SUCCESS',
+        endpoint: 'local://csv-upload',
+        message: `Benutzerdefinierte CSV-Marktdaten (${rawCandles.length} Kerzen) geladen.`,
+        candlesCount: rawCandles.length,
+      },
+    ];
+  } else {
+    const fetched = await fetchCascadedMarketData(
+      strategy.symbol,
+      strategy.timeframe,
+      strategy.lookbackBars || 300,
+      livePriceGetter
+    );
+    symbol = fetched.symbol;
+    activeProvider = fetched.activeProvider;
+    dataSource = fetched.dataSource;
+    isSynthetic = fetched.isSynthetic;
+    rawCandles = fetched.candles;
+    cascadeTrace = fetched.cascadeTrace;
   }
 
-  let equity = strategy.initialCapital;
-  let peakEquity = equity;
-  let maxDrawdownUsd = 0;
-  let maxDrawdownPct = 0;
-
-  // Shadow Engine (Inverse Strategy running opposite direction in parallel)
-  let shadowEquity = strategy.initialCapital;
-  let shadowWins = 0;
-  let shadowTotal = 0;
-  let shadowStopsBroken = 0;
-
-  const openPositions: OpenSimPosition[] = [];
-  const completedTrades: BacktestTrade[] = [];
-  const pipelineEvents: PipelineLogEvent[] = [];
-  const equityCurve: EquityCurvePoint[] = [];
-  const recentMfeRs: number[] = [];
-
-  let peakConcurrentTrades = 0;
-  let filteredSignalsCount = 0;
-  let filteredByMax20Cap = 0;
-  let filteredByCosPhiChop = 0;
-
-  const exitDistribution = {
-    TP: 0,
-    SL: 0,
-    TRAIL: 0,
-    EARLY_OPP: 0,
-    END_OF_DATA: 0,
-  };
-
-  const feeRate = Math.max(0, strategy.feePct / 100);
-  const slipRate = Math.max(0, strategy.slippageBps / 10000);
-
-  for (let i = 2; i < candles.length; i++) {
-    const bar = candles[i];
-    const prevBar = candles[i - 1];
-    const atr = bar.atr || Math.max(0.0001, bar.high - bar.low);
-    const cosPhi = bar.cosPhi ?? 0.65;
-    const zScore = bar.zScore ?? 0;
-
-    // 1. Check exits for open positions
-    for (let pIdx = openPositions.length - 1; pIdx >= 0; pIdx--) {
-      const pos = openPositions[pIdx];
-      pos.highestPrice = Math.max(pos.highestPrice, bar.high);
-      pos.lowestPrice = Math.min(pos.lowestPrice, bar.low);
-
-      let exitTriggered = false;
-      let exitPrice = bar.close;
-      let exitReason: BacktestTrade['exitReason'] = 'TP';
-      let reasonDetail = '';
-
-      const riskDist = Math.max(0.000001, Math.abs(pos.entryPrice - pos.stopLossPrice));
-
-      if (pos.side === 'LONG') {
-        // Check Stop-Loss
-        if (bar.low <= pos.stopLossPrice) {
-          exitTriggered = true;
-          exitPrice = pos.stopLossPrice * (1 - slipRate);
-          exitReason = 'SL';
-          reasonDetail = `stop-loss ATR (${strategy.slAtrMult}x) hit`;
-        } else if (bar.high >= pos.takeProfitPrice) {
-          exitTriggered = true;
-          exitPrice = pos.takeProfitPrice * (1 - slipRate * 0.5);
-          exitReason = 'TP';
-          reasonDetail =
-            strategy.exitMode === 'AUTO_TP_MFE'
-              ? `auto-TP MFE quantile target hit`
-              : `take-profit ${strategy.tpRMultiple}R target hit`;
-        } else if (
-          strategy.exitMode === 'TRAILING_STOP' &&
-          pos.highestPrice - pos.entryPrice >= riskDist * 1.1 &&
-          bar.close <= pos.highestPrice - riskDist * (strategy.advanced.profitLockGivebackR || 0.7)
-        ) {
-          exitTriggered = true;
-          exitPrice = bar.close * (1 - slipRate);
-          exitReason = 'TRAIL';
-          reasonDetail = `trailing stop from top (${strategy.advanced.profitLockGivebackR}R giveback)`;
-        } else if (
-          strategy.exitMode === 'FRACTAL_TP' &&
-          i - pos.entryBarIdx >= 4 &&
-          bar.close < (bar.emaFast || bar.close) &&
-          prevBar.close >= (prevBar.emaFast || prevBar.close) &&
-          bar.close > pos.entryPrice
-        ) {
-          exitTriggered = true;
-          exitPrice = bar.close;
-          exitReason = 'EARLY_OPP';
-          reasonDetail = `fractal momentum flip lock in profit`;
-        }
-      } else {
-        // SHORT
-        if (bar.high >= pos.stopLossPrice) {
-          exitTriggered = true;
-          exitPrice = pos.stopLossPrice * (1 + slipRate);
-          exitReason = 'SL';
-          reasonDetail = `stop-loss ATR (${strategy.slAtrMult}x) hit`;
-        } else if (bar.low <= pos.takeProfitPrice) {
-          exitTriggered = true;
-          exitPrice = pos.takeProfitPrice * (1 + slipRate * 0.5);
-          exitReason = 'TP';
-          reasonDetail =
-            strategy.exitMode === 'AUTO_TP_MFE'
-              ? `auto-TP MFE quantile target hit`
-              : `take-profit ${strategy.tpRMultiple}R target hit`;
-        } else if (
-          strategy.exitMode === 'TRAILING_STOP' &&
-          pos.entryPrice - pos.lowestPrice >= riskDist * 1.1 &&
-          bar.close >= pos.lowestPrice + riskDist * (strategy.advanced.profitLockGivebackR || 0.7)
-        ) {
-          exitTriggered = true;
-          exitPrice = bar.close * (1 + slipRate);
-          exitReason = 'TRAIL';
-          reasonDetail = `trailing stop from bottom (${strategy.advanced.profitLockGivebackR}R giveback)`;
-        } else if (
-          strategy.exitMode === 'FRACTAL_TP' &&
-          i - pos.entryBarIdx >= 4 &&
-          bar.close > (bar.emaFast || bar.close) &&
-          prevBar.close <= (prevBar.emaFast || prevBar.close) &&
-          bar.close < pos.entryPrice
-        ) {
-          exitTriggered = true;
-          exitPrice = bar.close;
-          exitReason = 'EARLY_OPP';
-          reasonDetail = `fractal momentum flip lock in profit`;
-        }
-      }
-
-      // Close remaining positions at end of series
-      if (!exitTriggered && i === candles.length - 1) {
-        exitTriggered = true;
-        exitPrice = bar.close;
-        exitReason = 'END_OF_DATA';
-        reasonDetail = 'end of backtest window mark-to-market';
-      }
-
-      if (exitTriggered) {
-        openPositions.splice(pIdx, 1);
-
-        const priceDelta =
-          pos.side === 'LONG' ? exitPrice - pos.entryPrice : pos.entryPrice - exitPrice;
-        const grossPnlUsd = priceDelta * pos.quantity;
-        const feeUsd = pos.notionalUsd * feeRate * 2; // Entry + Exit fee
-        const slippageUsd = pos.notionalUsd * slipRate;
-        const netPnlUsd = grossPnlUsd - feeUsd;
-        const returnPct = (netPnlUsd / Math.max(1, pos.notionalUsd / Math.max(1, strategy.leverage))) * 100;
-        const rMultiple = priceDelta / riskDist;
-
-        const mfePriceDelta =
-          pos.side === 'LONG'
-            ? Math.max(0, pos.highestPrice - pos.entryPrice)
-            : Math.max(0, pos.entryPrice - pos.lowestPrice);
-        const maePriceDelta =
-          pos.side === 'LONG'
-            ? Math.max(0, pos.entryPrice - pos.lowestPrice)
-            : Math.max(0, pos.highestPrice - pos.entryPrice);
-
-        const mfePct = (mfePriceDelta / pos.entryPrice) * 100;
-        const maePct = (maePriceDelta / pos.entryPrice) * 100;
-        const mfeR = mfePriceDelta / riskDist;
-        recentMfeRs.push(mfeR);
-
-        equity = Math.max(10, equity + netPnlUsd);
-
-        // Update Shadow Engine (Inverse Mirror Trade)
-        const shadowNetPnl = -grossPnlUsd - feeUsd;
-        shadowEquity = Math.max(10, shadowEquity + shadowNetPnl);
-        shadowTotal++;
-        if (shadowNetPnl > 0) shadowWins++;
-        if (exitReason === 'SL') shadowStopsBroken++;
-
-        exitDistribution[exitReason]++;
-
-        const tradeNum = completedTrades.length + 1;
-        const decimals = bar.close < 0.05 ? 6 : bar.close < 2 ? 4 : 2;
-
-        completedTrades.push({
-          id: `TRD-${tradeNum}`,
-          tradeNumber: tradeNum,
-          symbol,
-          provider: activeProvider,
-          side: pos.side,
-          entryTime: pos.entryTime,
-          exitTime: bar.time,
-          entryPrice: Number(pos.entryPrice.toFixed(decimals)),
-          exitPrice: Number(exitPrice.toFixed(decimals)),
-          stopLossPrice: Number(pos.stopLossPrice.toFixed(decimals)),
-          takeProfitPrice: Number(pos.takeProfitPrice.toFixed(decimals)),
-          quantity: Number(pos.quantity.toFixed(4)),
-          notionalUsd: Number(pos.notionalUsd.toFixed(2)),
-          sizePctEquity: Number(pos.sizePctEquity.toFixed(1)),
-          grossPnlUsd: Number(grossPnlUsd.toFixed(2)),
-          feeUsd: Number(feeUsd.toFixed(2)),
-          slippageUsd: Number(slippageUsd.toFixed(2)),
-          netPnlUsd: Number(netPnlUsd.toFixed(2)),
-          returnPct: Number(returnPct.toFixed(2)),
-          rMultiple: Number(rMultiple.toFixed(2)),
-          mfePct: Number(mfePct.toFixed(2)),
-          maePct: Number(maePct.toFixed(2)),
-          exitReason,
-          reasonDetail,
-          cosPhiAtEntry: pos.cosPhiAtEntry,
-          concurrentSlot: pos.slot,
-        });
-
-        pipelineEvents.unshift({
-          id: `EVT-EXIT-${tradeNum}-${bar.time}`,
-          timestamp: bar.time,
-          action: 'EXIT',
-          symbol,
-          side: pos.side,
-          price: Number(exitPrice.toFixed(decimals)),
-          sizePctEquity: Number(pos.sizePctEquity.toFixed(1)),
-          pnlUsd: Number(netPnlUsd.toFixed(2)),
-          returnPct: Number(returnPct.toFixed(2)),
-          reason: reasonDetail,
-          stage: 'LOGGER',
-          activeSlots: openPositions.length,
-        });
-      }
-    }
-
-    // 2. Evaluate Strategy Entry Signal on current bar
-    let rawSignalSide: 'LONG' | 'SHORT' | null = null;
-    let entryReasonText = '';
-
-    const emaFast = bar.emaFast || bar.close;
-    const emaSlow = bar.emaSlow || bar.close;
-    const prevFast = prevBar.emaFast || prevBar.close;
-    const prevSlow = prevBar.emaSlow || prevBar.close;
-    const vwap = bar.vwap || bar.close;
-
-    if (strategy.templateType === 'SIGMA_ZSCORE') {
-      const zThresh = strategy.advanced.zScoreThreshold || 1.4;
-      if (zScore <= -zThresh && bar.close > bar.open) {
-        rawSignalSide = 'LONG';
-        entryReasonText = `Z-Score oversold reversion (Z=${zScore.toFixed(2)})`;
-      } else if (zScore >= zThresh && bar.close < bar.open) {
-        rawSignalSide = 'SHORT';
-        entryReasonText = `Z-Score overbought reversion (Z=${zScore.toFixed(2)})`;
-      }
-    } else if (strategy.templateType === 'ATR_BREAKOUT') {
-      const prevHigh = Math.max(prevBar.high, candles[i - 2].high);
-      const prevLow = Math.min(prevBar.low, candles[i - 2].low);
-      if (bar.close > prevHigh && emaFast >= emaSlow) {
-        rawSignalSide = 'LONG';
-        entryReasonText = `ATR structure breakout above 2-bar high + VWAP`;
-      } else if (bar.close < prevLow && emaFast <= emaSlow) {
-        rawSignalSide = 'SHORT';
-        entryReasonText = `ATR structure breakdown below 2-bar low`;
-      }
-    } else if (strategy.templateType === 'FLIP_SENSOR_1M') {
-      if (bar.close > vwap && prevBar.close <= (prevBar.vwap || prevBar.close) && emaFast >= emaSlow * 0.999) {
-        rawSignalSide = 'LONG';
-        entryReasonText = `VWAP microstructure flip + positive delta`;
-      } else if (bar.close < vwap && prevBar.close >= (prevBar.vwap || prevBar.close) && emaFast <= emaSlow * 1.001) {
-        rawSignalSide = 'SHORT';
-        entryReasonText = `VWAP microstructure rejection + negative delta`;
-      }
-    } else {
-      // SNIPER_FUSION / MTF_CISD / CUSTOM
-      const crossUp = emaFast > emaSlow && prevFast <= prevSlow;
-      const crossDown = emaFast < emaSlow && prevFast >= prevSlow;
-      const trendPullbackLong =
-        emaFast > emaSlow &&
-        prevBar.low <= emaFast &&
-        bar.close > emaFast &&
-        bar.close > prevBar.high &&
-        i % 3 === 0;
-      const trendPullbackShort =
-        emaFast < emaSlow &&
-        prevBar.high >= emaFast &&
-        bar.close < emaFast &&
-        bar.close < prevBar.low &&
-        i % 3 === 0;
-
-      if (crossUp || trendPullbackLong) {
-        rawSignalSide = 'LONG';
-        entryReasonText = crossUp
-          ? `EMA(${strategy.advanced.fastPeriod}/${strategy.advanced.slowPeriod}) crossover + cos(φ)=${cosPhi.toFixed(2)}`
-          : `MTF CISD pullback continuation above EMA(${strategy.advanced.fastPeriod})`;
-      } else if (crossDown || trendPullbackShort) {
-        rawSignalSide = 'SHORT';
-        entryReasonText = crossDown
-          ? `EMA(${strategy.advanced.fastPeriod}/${strategy.advanced.slowPeriod}) crossunder + cos(φ)=${cosPhi.toFixed(2)}`
-          : `MTF CISD breakdown continuation below EMA(${strategy.advanced.fastPeriod})`;
-      }
-    }
-
-    // Filter by allowed direction
-    if (rawSignalSide === 'LONG' && strategy.direction === 'SHORT') rawSignalSide = null;
-    if (rawSignalSide === 'SHORT' && strategy.direction === 'LONG') rawSignalSide = null;
-
-    if (rawSignalSide && i < candles.length - 1) {
-      const decimals = bar.close < 0.05 ? 6 : bar.close < 2 ? 4 : 2;
-
-      // GATE 1: Hard Cap of 20 Concurrent Trades
-      if (openPositions.length >= maxConcurrentCap) {
-        filteredSignalsCount++;
-        filteredByMax20Cap++;
-        pipelineEvents.unshift({
-          id: `EVT-FILT-CAP-${i}-${bar.time}`,
-          timestamp: bar.time,
-          action: 'FILTERED',
-          symbol,
-          side: rawSignalSide,
-          price: Number(bar.close.toFixed(decimals)),
-          sizePctEquity: 0,
-          reason: `max ${maxConcurrentCap} concurrent trades cap reached (${openPositions.length}/${maxConcurrentCap})`,
-          stage: 'CHECK',
-          activeSlots: openPositions.length,
-        });
-      }
-      // GATE 2: cos(φ) Chop / Blindleistung Filter
-      else if (cosPhi < (strategy.advanced.cosPhiThreshold || 0.25)) {
-        filteredSignalsCount++;
-        filteredByCosPhiChop++;
-        pipelineEvents.unshift({
-          id: `EVT-FILT-PHI-${i}-${bar.time}`,
-          timestamp: bar.time,
-          action: 'FILTERED',
-          symbol,
-          side: rawSignalSide,
-          price: Number(bar.close.toFixed(decimals)),
-          sizePctEquity: 0,
-          reason: `cos(φ)=${cosPhi.toFixed(2)} below chop threshold ${strategy.advanced.cosPhiThreshold}`,
-          stage: 'CHECK',
-          activeSlots: openPositions.length,
-        });
-      } else {
-        // SIZER: Calculate position size based on $1,000 Paper Account equity & riskPerTradePct
-        const entryPrice =
-          rawSignalSide === 'LONG' ? bar.close * (1 + slipRate) : bar.close * (1 - slipRate);
-        const slDistance = Math.max(entryPrice * 0.003, atr * strategy.slAtrMult);
-
-        // Adaptive Auto-TP MFE Quantile if AUTO_TP_MFE is active
-        let effectiveTpR = strategy.tpRMultiple;
-        if (strategy.exitMode === 'AUTO_TP_MFE' && recentMfeRs.length >= 5) {
-          const windowSlice = recentMfeRs
-            .slice(-(strategy.advanced.mfeQuantileWindow || 20))
-            .sort((a, b) => a - b);
-          const qIdx = Math.min(
-            windowSlice.length - 1,
-            Math.floor(windowSlice.length * (strategy.advanced.mfeQuantileTarget || 0.7))
-          );
-          effectiveTpR = Math.max(1.1, Math.min(6.0, Number(windowSlice[qIdx].toFixed(2))));
-        }
-
-        const tpDistance = slDistance * effectiveTpR;
-        const stopLossPrice =
-          rawSignalSide === 'LONG' ? entryPrice - slDistance : entryPrice + slDistance;
-        const takeProfitPrice =
-          rawSignalSide === 'LONG' ? entryPrice + tpDistance : entryPrice - tpDistance;
-
-        const riskBudgetUsd = equity * (strategy.riskPerTradePct / 100);
-        const rawNotional = (riskBudgetUsd / (slDistance / entryPrice)) * Math.min(1.5, cosPhi + 0.35);
-        const maxNotionalPerSlot = (equity * strategy.leverage) / Math.max(2, Math.min(8, maxConcurrentCap / 2));
-        const notionalUsd = Math.max(15, Math.min(rawNotional, maxNotionalPerSlot));
-        const marginUsedUsd = notionalUsd / Math.max(1, strategy.leverage);
-        const sizePctEquity = Math.min(100, (marginUsedUsd / Math.max(1, equity)) * 100);
-        const quantity = notionalUsd / entryPrice;
-
-        const slotNumber = openPositions.length + 1;
-        openPositions.push({
-          slot: slotNumber,
-          side: rawSignalSide,
-          entryTime: bar.time,
-          entryBarIdx: i,
-          entryPrice,
-          stopLossPrice,
-          takeProfitPrice,
-          highestPrice: bar.high,
-          lowestPrice: bar.low,
-          quantity,
-          notionalUsd,
-          sizePctEquity,
-          cosPhiAtEntry: cosPhi,
-        });
-
-        peakConcurrentTrades = Math.max(peakConcurrentTrades, openPositions.length);
-
-        pipelineEvents.unshift({
-          id: `EVT-ENT-${i}-${bar.time}`,
-          timestamp: bar.time,
-          action: 'ENTER',
-          symbol,
-          side: rawSignalSide,
-          price: Number(entryPrice.toFixed(decimals)),
-          sizePctEquity: Number(sizePctEquity.toFixed(1)),
-          reason: entryReasonText,
-          stage: 'EXECUTOR',
-          activeSlots: openPositions.length,
-        });
-      }
-    }
-
-    // 3. Record Equity & Drawdown Curve point
-    let floatingPnl = 0;
-    for (const pos of openPositions) {
-      const diff = pos.side === 'LONG' ? bar.close - pos.entryPrice : pos.entryPrice - bar.close;
-      floatingPnl += diff * pos.quantity;
-    }
-    const markEquity = Math.max(10, equity + floatingPnl);
-    peakEquity = Math.max(peakEquity, markEquity);
-    const ddUsd = Math.max(0, peakEquity - markEquity);
-    const ddPct = peakEquity > 0 ? (ddUsd / peakEquity) * 100 : 0;
-    maxDrawdownUsd = Math.max(maxDrawdownUsd, ddUsd);
-    maxDrawdownPct = Math.max(maxDrawdownPct, ddPct);
-
-    equityCurve.push({
-      time: bar.time,
-      equity: Number(markEquity.toFixed(2)),
-      drawdownPct: Number(ddPct.toFixed(2)),
-      drawdownUsd: Number(ddUsd.toFixed(2)),
-      shadowEquity: Number(shadowEquity.toFixed(2)),
-      openTradesCount: openPositions.length,
-      price: bar.close,
-    });
-  }
-
-  // Compute aggregate performance metrics
-  const winningList = completedTrades.filter((t) => t.netPnlUsd > 0);
-  const losingList = completedTrades.filter((t) => t.netPnlUsd <= 0);
-  const grossProfitUsd = winningList.reduce((acc, t) => acc + t.netPnlUsd, 0);
-  const grossLossUsd = Math.abs(losingList.reduce((acc, t) => acc + t.netPnlUsd, 0));
-  const totalFeesUsd = completedTrades.reduce((acc, t) => acc + t.feeUsd, 0);
-  const netProfitUsd = equity - strategy.initialCapital;
-  const netReturnPct = (netProfitUsd / strategy.initialCapital) * 100;
-  const profitFactor =
-    grossLossUsd > 0 ? grossProfitUsd / grossLossUsd : grossProfitUsd > 0 ? 9.99 : 0;
-  const winRatePct =
-    completedTrades.length > 0 ? (winningList.length / completedTrades.length) * 100 : 0;
-
-  const avgWinUsd = winningList.length > 0 ? grossProfitUsd / winningList.length : 0;
-  const avgLossUsd = losingList.length > 0 ? -grossLossUsd / losingList.length : 0;
-  const expectancyUsd =
-    completedTrades.length > 0 ? netProfitUsd / completedTrades.length : 0;
-
-  // Sharpe & Sortino from trade returns
-  const returnsList = completedTrades.map((t) => t.returnPct);
-  const meanRet =
-    returnsList.length > 0
-      ? returnsList.reduce((a, b) => a + b, 0) / returnsList.length
-      : 0;
-  const varianceRet =
-    returnsList.length > 1
-      ? returnsList.reduce((a, b) => a + Math.pow(b - meanRet, 2), 0) / (returnsList.length - 1)
-      : 1;
-  const stdRet = Math.sqrt(varianceRet) || 1;
-  const downsideVariance =
-    returnsList.length > 1
-      ? returnsList
-          .filter((r) => r < 0)
-          .reduce((a, b) => a + Math.pow(b, 2), 0) / Math.max(1, returnsList.length)
-      : 1;
-  const downsideStd = Math.sqrt(downsideVariance) || 1;
-
-  const sharpeRatio =
-    returnsList.length > 1 ? (meanRet / stdRet) * Math.sqrt(Math.min(252, returnsList.length)) : 0;
-  const sortinoRatio =
-    returnsList.length > 1
-      ? (meanRet / downsideStd) * Math.sqrt(Math.min(252, returnsList.length))
-      : 0;
-  const tradeQualityMuSigma = returnsList.length > 1 ? meanRet / stdRet : 0;
-  const recoveryFactor = maxDrawdownUsd > 0 ? netProfitUsd / maxDrawdownUsd : netProfitUsd > 0 ? 5.0 : 0;
-
-  const avgMfePct =
-    completedTrades.length > 0
-      ? completedTrades.reduce((a, t) => a + t.mfePct, 0) / completedTrades.length
-      : 0;
-  const avgMaePct =
-    completedTrades.length > 0
-      ? completedTrades.reduce((a, t) => a + t.maePct, 0) / completedTrades.length
-      : 0;
-
-  const lastCandle = candles[candles.length - 1];
-  const currentCosPhi = lastCandle?.cosPhi ?? 0.72;
-  const sortedMfe = [...recentMfeRs].sort((a, b) => a - b);
-  const adaptiveMfeQuantileR =
-    sortedMfe.length > 0
-      ? Number(sortedMfe[Math.floor(sortedMfe.length * 0.7)].toFixed(2))
-      : strategy.tpRMultiple;
-
-  const inverseNetPnlUsd = Number((shadowEquity - strategy.initialCapital).toFixed(2));
-  const inverseReturnPct = Number(((inverseNetPnlUsd / strategy.initialCapital) * 100).toFixed(2));
-  const inverseWinRatePct =
-    shadowTotal > 0 ? Number(((shadowWins / shadowTotal) * 100).toFixed(1)) : 0;
-
-  const shadow: ShadowEngineSummary = {
-    enabled: strategy.advanced.enableShadowEngine,
-    currentCosPhi,
-    phaseState:
-      currentCosPhi >= 0.65
-        ? 'ACTIVE_POWER'
-        : currentCosPhi <= 0.35
-        ? 'REACTIVE_CHOP'
-        : 'REGIME_FLIP',
-    inverseNetPnlUsd,
-    inverseReturnPct,
-    inverseWinRatePct,
-    shadowStopsBrokenCount: shadowStopsBroken,
-    adaptiveMfeQuantileR,
-    recommendation:
-      inverseNetPnlUsd > netProfitUsd
-        ? 'Shadow-Gegenlauf übertrifft Primärstrategie – Regime-Inversion aktiv prüfen.'
-        : `Primärstrategie dominiert (+${netReturnPct.toFixed(1)}% vs. Shadow ${inverseReturnPct.toFixed(1)}%). Optimales Auto-TP Quantil: ${adaptiveMfeQuantileR}R.`,
-  };
-
-  const metrics: BacktestPerformanceMetrics = {
-    initialCapital: strategy.initialCapital,
-    finalEquity: Number(equity.toFixed(2)),
-    netProfitUsd: Number(netProfitUsd.toFixed(2)),
-    netReturnPct: Number(netReturnPct.toFixed(2)),
-    grossProfitUsd: Number(grossProfitUsd.toFixed(2)),
-    grossLossUsd: Number(grossLossUsd.toFixed(2)),
-    totalFeesUsd: Number(totalFeesUsd.toFixed(2)),
-    profitFactor: Number(profitFactor.toFixed(2)),
-    totalTrades: completedTrades.length,
-    winningTrades: winningList.length,
-    losingTrades: losingList.length,
-    winRatePct: Number(winRatePct.toFixed(1)),
-    avgWinUsd: Number(avgWinUsd.toFixed(2)),
-    avgLossUsd: Number(avgLossUsd.toFixed(2)),
-    expectancyUsd: Number(expectancyUsd.toFixed(2)),
-    sharpeRatio: Number(sharpeRatio.toFixed(2)),
-    sortinoRatio: Number(sortinoRatio.toFixed(2)),
-    tradeQualityMuSigma: Number(tradeQualityMuSigma.toFixed(2)),
-    maxDrawdownPct: Number(maxDrawdownPct.toFixed(2)),
-    maxDrawdownUsd: Number(maxDrawdownUsd.toFixed(2)),
-    recoveryFactor: Number(recoveryFactor.toFixed(2)),
-    avgMfePct: Number(avgMfePct.toFixed(2)),
-    avgMaePct: Number(avgMaePct.toFixed(2)),
-    peakConcurrentTrades,
-    maxConcurrentLimit: maxConcurrentCap,
-    filteredSignalsCount,
-    filteredByMax20Cap,
-    filteredByCosPhiChop,
-    exitDistribution,
-  };
+  const sim = simulateStrategyDeterministic(rawCandles, strategy, activeProvider, symbol, {
+    monteCarloRuns: 10000,
+  });
 
   return {
     runId: `RUN-${Date.now()}`,
@@ -1951,15 +2046,17 @@ export async function runStrategyBacktest(
     symbol,
     timeframe: strategy.timeframe,
     activeProvider,
+    dataSource,
+    isSynthetic,
     cascadeTrace,
     executedAt: Date.now(),
     executionDurationMs: Math.max(8, Date.now() - startTime),
-    candles,
-    trades: completedTrades.reverse(), // Latest trades first in table
-    pipelineEvents: pipelineEvents.slice(0, 120),
-    equityCurve,
-    metrics,
-    shadow,
+    candles: sim.candles,
+    trades: sim.trades,
+    pipelineEvents: sim.pipelineEvents,
+    equityCurve: sim.equityCurve,
+    metrics: sim.metrics,
+    shadow: sim.shadow,
     pineScriptV6: generatePineScriptV6({ ...strategy, symbol }),
   };
 }
@@ -2034,6 +2131,8 @@ export function runScheduledScreenerCycle(
       signalDirection = change24hPct >= 0 ? 'LONG' : 'SHORT';
     }
 
+    const isSyntheticTicker = true; // Screener cycle synthesizes random jitter around base/cached prices without closed OHLCV bars
+
     updatedTickers.push({
       symbol: meta.canonical,
       name: meta.name,
@@ -2054,6 +2153,8 @@ export function runScheduledScreenerCycle(
       signalDirection,
       cmcRank: meta.cmcRank,
       marketCapUsd: meta.marketCapUsd,
+      isSynthetic: isSyntheticTicker,
+      isClosedCandleConfirmed: false,
       updatedAt: now,
     });
 
@@ -2107,6 +2208,8 @@ export function runScheduledScreenerCycle(
             : signalDirection === 'SHORT'
             ? 'BEARISH'
             : 'NEUTRAL',
+        isSynthetic: true,
+        isClosedCandleConfirmed: false,
       });
     }
   }
@@ -2433,6 +2536,123 @@ export const DEFAULT_STRATEGY_TEMPLATES: StrategyDefinition[] = [
       mfeQuantileTarget: 0.72,
       enableShadowEngine: true,
       maxSpreadBpsGuard: 10,
+      slFirstStrictMode: true,
+    },
+    updatedAt: Date.now(),
+  },
+  {
+    id: 'strat_knn_supertrend_fractal',
+    name: 'KNN SuperTrend + Fractal AI',
+    templateType: 'KNN_SUPERTREND_FRACTAL',
+    idea: '4-Regime Adaptive RSI + 5-Bar Williams Fraktale + ATR-Perzentil-Filter + Euklidisches KNN SuperTrend Voting mit 2R 50% Partial & Anti-Martingale',
+    symbol: 'ETH/USD',
+    timeframe: '5m',
+    lookbackBars: 420,
+    direction: 'BOTH',
+    initialCapital: DEFAULT_PAPER_INITIAL_CAPITAL,
+    maxConcurrentTrades: MAX_CONCURRENT_TRADES_HARD_CAP,
+    riskPerTradePct: 1.5,
+    leverage: 10,
+    feePct: 0.05,
+    slippageBps: 2,
+    slAtrMult: 1.5,
+    tpRMultiple: 3.4,
+    exitMode: 'TRAILING_STOP',
+    advanced: {
+      fastPeriod: 7,
+      slowPeriod: 21,
+      zScoreThreshold: 1.4,
+      cosPhiThreshold: 0.28,
+      profitLockGivebackR: 0.65,
+      mfeQuantileWindow: 20,
+      mfeQuantileTarget: 0.72,
+      enableShadowEngine: true,
+      maxSpreadBpsGuard: 12,
+      slFirstStrictMode: true,
+      knnLookback: 140,
+      knnK: 7,
+      rsiFastPeriod: 7,
+      atrPercentileLow: 30,
+      atrPercentileHigh: 70,
+      fractalBars: 5,
+      partialTp1R: 2.0,
+      trailingAtrMult: 1.5,
+      antiMartingale: true,
+      minConfidenceScore: 5,
+      volumeMultiplier: 1.2,
+      atrMinPct: 0.12,
+    },
+    updatedAt: Date.now(),
+  },
+  {
+    id: 'strat_story_zone_liquidity',
+    name: 'STRAT-001: Story-Zone Liquidity Breakout',
+    templateType: 'STORY_ZONE_LIQUIDITY',
+    idea: 'Intra-Session Story-Zone Liquidity Sweep auf bestätigten 5-Bar Williams Fraktalen mit VWAP & RVOL-Bestätigung',
+    symbol: 'BTC/USD',
+    timeframe: '5m',
+    lookbackBars: 360,
+    direction: 'BOTH',
+    initialCapital: DEFAULT_PAPER_INITIAL_CAPITAL,
+    maxConcurrentTrades: MAX_CONCURRENT_TRADES_HARD_CAP,
+    riskPerTradePct: 1.5,
+    leverage: 5,
+    feePct: 0.04,
+    slippageBps: 2,
+    slAtrMult: 1.4,
+    tpRMultiple: 2.6,
+    exitMode: 'TP_LADDER',
+    advanced: {
+      fastPeriod: 9,
+      slowPeriod: 21,
+      zScoreThreshold: 1.5,
+      cosPhiThreshold: 0.3,
+      profitLockGivebackR: 0.6,
+      mfeQuantileWindow: 20,
+      mfeQuantileTarget: 0.7,
+      enableShadowEngine: true,
+      maxSpreadBpsGuard: 10,
+      slFirstStrictMode: true,
+      volumeMultiplier: 1.2,
+      atrMinPct: 0.12,
+      rsiFastPeriod: 7,
+    },
+    updatedAt: Date.now(),
+  },
+  {
+    id: 'strat_neural_scoring_trend',
+    name: 'STRAT-002: Neural Scoring Trend Breakout',
+    templateType: 'NEURAL_SCORING_TREND',
+    idea: 'Multi-Faktor Scoring-Matrix (EMA50/200, SuperTrend, Volumen, ATR %, Komprimierter RSI) optimierbar durch 5-Algo-Optimizer',
+    symbol: 'SOL/USD',
+    timeframe: '1h',
+    lookbackBars: 360,
+    direction: 'BOTH',
+    initialCapital: DEFAULT_PAPER_INITIAL_CAPITAL,
+    maxConcurrentTrades: MAX_CONCURRENT_TRADES_HARD_CAP,
+    riskPerTradePct: 2.0,
+    leverage: 5,
+    feePct: 0.05,
+    slippageBps: 2,
+    slAtrMult: 1.6,
+    tpRMultiple: 3.0,
+    exitMode: 'TRAILING_STOP',
+    advanced: {
+      fastPeriod: 9,
+      slowPeriod: 21,
+      zScoreThreshold: 1.5,
+      cosPhiThreshold: 0.25,
+      profitLockGivebackR: 0.65,
+      mfeQuantileWindow: 20,
+      mfeQuantileTarget: 0.72,
+      enableShadowEngine: true,
+      maxSpreadBpsGuard: 12,
+      slFirstStrictMode: true,
+      minConfidenceScore: 5,
+      volumeMultiplier: 1.2,
+      rsiFastPeriod: 8,
+      atrMinPct: 0.15,
+      trailingAtrMult: 1.5,
     },
     updatedAt: Date.now(),
   },
@@ -2555,13 +2775,16 @@ export function loadPersistentStrategyStore(): PersistentStorePayload {
               initialCapital: DEFAULT_PAPER_INITIAL_CAPITAL,
             }))
           : parsed.strategies;
+        const existingIds = new Set(migratedStrategies.map((s) => s.id));
+        const missingDefaults = DEFAULT_STRATEGY_TEMPLATES.filter((t) => !existingIds.has(t.id));
+        const combinedStrategies = [...migratedStrategies, ...missingDefaults];
         memoryStore = prunePersistentStore({
-          strategies: migratedStrategies,
+          strategies: combinedStrategies,
           lastResults: parsed.lastResults || {},
-          activeStrategyId: parsed.activeStrategyId || migratedStrategies[0].id,
+          activeStrategyId: parsed.activeStrategyId || combinedStrategies[0].id,
           capitalMigratedTo100V1: true,
         });
-        if (needs100Migration) {
+        if (needs100Migration || missingDefaults.length > 0) {
           schedulePersistentStrategyStoreFlush();
         }
       }
@@ -2636,7 +2859,6 @@ export async function refreshCmcIntelligenceData(
     return Number((fallback * (1 + jitter)).toPrecision(6));
   };
 
-  // Optional live fetch from CoinMarketCap Pro API or Keyless Public API
   let remoteListingsMap = new Map<
     string,
     {
@@ -2650,20 +2872,33 @@ export async function refreshCmcIntelligenceData(
     }
   >();
 
+  let liveGlobalMetricsData: Partial<CmcGlobalMetrics> | null = null;
+  let liveExchanges: CmcExchangeRanking[] = [];
+  let liveDexPairs: CmcDexPair[] = [];
+
   try {
     if (cmcKey) {
-      const resp = await fetch(
-        `${cmcBaseUrl}/v1/cryptocurrency/listings/latest?start=1&limit=35&convert=USD`,
-        {
-          headers: {
-            'X-CMC_PRO_API_KEY': cmcKey,
-            Accept: 'application/json',
-          },
-          signal: AbortSignal.timeout(3200),
-        }
-      );
-      if (resp.ok) {
-        const json = (await resp.json()) as any;
+      const [listingsResp, globalResp, exchangesResp, dexResp] = await Promise.all([
+        fetch(`${cmcBaseUrl}/v1/cryptocurrency/listings/latest?start=1&limit=35&convert=USD`, {
+          headers: { 'X-CMC_PRO_API_KEY': cmcKey, Accept: 'application/json' },
+          signal: AbortSignal.timeout(3500),
+        }).catch(() => null),
+        fetch(`${cmcBaseUrl}/v1/global-metrics/quotes/latest?convert=USD`, {
+          headers: { 'X-CMC_PRO_API_KEY': cmcKey, Accept: 'application/json' },
+          signal: AbortSignal.timeout(3500),
+        }).catch(() => null),
+        fetch(`${cmcBaseUrl}/v1/exchange/listings/latest?start=1&limit=10&convert=USD`, {
+          headers: { 'X-CMC_PRO_API_KEY': cmcKey, Accept: 'application/json' },
+          signal: AbortSignal.timeout(3500),
+        }).catch(() => null),
+        fetch(`${cmcBaseUrl}/v4/dex/spot-pairs/latest?limit=10&convert=USD`, {
+          headers: { 'X-CMC_PRO_API_KEY': cmcKey, Accept: 'application/json' },
+          signal: AbortSignal.timeout(3500),
+        }).catch(() => null),
+      ]);
+
+      if (listingsResp && listingsResp.ok) {
+        const json = (await listingsResp.json()) as any;
         if (Array.isArray(json?.data)) {
           for (const item of json.data) {
             const sym = String(item.symbol || '').toUpperCase();
@@ -2680,6 +2915,91 @@ export async function refreshCmcIntelligenceData(
               });
             }
           }
+        }
+      }
+
+      if (globalResp && globalResp.ok) {
+        const gJson = (await globalResp.json()) as any;
+        const gData = gJson?.data;
+        const usdQuote = gData?.quote?.USD;
+        if (gData && usdQuote) {
+          liveGlobalMetricsData = {
+            totalMarketCapUsd: Number(usdQuote.total_market_cap || 0),
+            totalMarketCapChange24hPct: Number(usdQuote.total_market_cap_yesterday_percentage_change || 0),
+            totalVolume24hUsd: Number(usdQuote.total_volume_24h || 0),
+            totalVolumeChange24hPct: Number(usdQuote.total_volume_24h_yesterday_percentage_change || 0),
+            defiMarketCapUsd: Number(usdQuote.defi_market_cap || 0),
+            dexVolume24hUsd: Number(usdQuote.defi_volume_24h || 0),
+            btcDominancePct: Number(gData.btc_dominance || 0),
+            ethDominancePct: Number(gData.eth_dominance || 0),
+            activeCryptocurrencies: Number(gData.active_cryptocurrencies || 0),
+            activeExchanges: Number(gData.active_exchanges || 0),
+            activeMarketPairs: Number(gData.active_market_pairs || 0),
+            isDemo: false,
+          };
+        }
+      }
+
+      if (exchangesResp && exchangesResp.ok) {
+        const eJson = (await exchangesResp.json()) as any;
+        if (Array.isArray(eJson?.data) && eJson.data.length > 0) {
+          liveExchanges = eJson.data.slice(0, 10).map((ex: any, idx: number) => ({
+            rank: Number(ex.rank || idx + 1),
+            exchangeId: String(ex.slug || ex.id || `ex-${idx}`),
+            name: String(ex.name || 'Unknown Exchange'),
+            type: 'CEX' as const,
+            volume24hUsd: Number(ex.quote?.USD?.volume_24h || ex.volume_24h || 0),
+            change24hPct: Number(ex.quote?.USD?.percent_change_volume_24h || 0),
+            liquidityScore: Number(ex.liquidity_score || ex.exchange_score || 0),
+            marketPairsCount: Number(ex.num_market_pairs || 0),
+            weeklyVisits: Number(ex.weekly_visits || 0),
+            proofOfReservesUsd: 0,
+            porVerified: false,
+            topPair: 'BTC/USDT',
+            makerFeeBps: Number(ex.maker_fee ? Number(ex.maker_fee) * 10000 : 0),
+            takerFeeBps: Number(ex.taker_fee ? Number(ex.taker_fee) * 10000 : 0),
+            isDemo: false,
+          }));
+        }
+      }
+
+      if (dexResp && dexResp.ok) {
+        const dJson = (await dexResp.json()) as any;
+        if (Array.isArray(dJson?.data) && dJson.data.length > 0) {
+          liveDexPairs = dJson.data.slice(0, 10).map((pair: any, idx: number) => {
+            const q = Array.isArray(pair.quote) ? pair.quote[0] : pair.quote?.USD || pair.quote || {};
+            const baseSym = String(pair.base_asset_symbol || pair.name?.split('/')[0] || 'TOKEN');
+            const quoteSym = String(pair.quote_asset_symbol || pair.name?.split('/')[1] || 'USD');
+            const netRaw = String(pair.network_slug || 'SOLANA').toUpperCase();
+            const network: CmcDexPair['network'] =
+              netRaw.includes('ETH')
+                ? 'ETHEREUM'
+                : netRaw.includes('BASE')
+                ? 'BASE'
+                : netRaw.includes('BSC') || netRaw.includes('BNB')
+                ? 'BSC'
+                : 'SOLANA';
+            return {
+              id: String(pair.contract_address || `cmc-dex-${idx}`),
+              pairSymbol: String(pair.name || `${baseSym}/${quoteSym}`),
+              baseToken: baseSym,
+              quoteToken: quoteSym,
+              dexName: String(pair.dex_slug || 'DEX'),
+              network,
+              poolAddress: String(pair.contract_address || '—'),
+              priceUsd: Number(q.price || 0),
+              change1hPct: Number(q.percent_change_1h || 0),
+              change24hPct: Number(q.percent_change_24h || 0),
+              liquidityUsd: Number(q.liquidity || 0),
+              volume24hUsd: Number(q.volume_24h || 0),
+              fdvUsd: Number(q.fully_diluted_value || 0),
+              txns24hBuys: Number(q.num_transactions_24h || 0),
+              txns24hSells: 0,
+              feeTierBps: 25,
+              securityScore: 90,
+              isDemo: false,
+            };
+          });
         }
       }
     } else {
@@ -2713,7 +3033,7 @@ export async function refreshCmcIntelligenceData(
       }
     }
   } catch {
-    // Non-fatal: deterministic synchronized market state continues seamlessly
+    // Non-fatal: fallback demo telemetry marked with isDemo: true
   }
 
   // Build Ranked Assets list (mapped directly to terminal symbols so 1-click loads chart & backtest)
@@ -3008,246 +3328,276 @@ export async function refreshCmcIntelligenceData(
       dominancePct: spec.dominancePct,
       turnoverScore: Math.min(99, Math.max(42, Math.round(55 + volumeMcRatioPct * 1.9))),
       tag,
+      isDemo: !remote,
     };
   });
 
   rankedAssets.sort((a, b) => a.cmcRank - b.cmcRank);
 
-  // Build DEX On-Chain Pairs Monitor (Solana, Ethereum, Base, BSC)
-  const dexPairs: CmcDexPair[] = [
-    {
-      id: 'dex-sol-bonk',
-      pairSymbol: 'BONK/SOL',
-      baseToken: 'BONK',
-      quoteToken: 'SOL',
-      dexName: 'Raydium CLMM',
-      network: 'SOLANA',
-      poolAddress: '5P6n...9xQv',
-      priceUsd: priceLookup('BONK/SOL', 0.0000384),
-      change1hPct: Number((1.45 + computeDynamicJitter('bonk-1h', cycle, 0.9)).toFixed(2)),
-      change24hPct: Number((6.82 + computeDynamicJitter('bonk-24h', cycle, 2.1)).toFixed(2)),
-      liquidityUsd: 28_450_000,
-      volume24hUsd: 84_200_000,
-      fdvUsd: 3_420_000_000,
-      txns24hBuys: 29_410 + (cycle % 90),
-      txns24hSells: 24_180 + (cycle % 70),
-      feeTierBps: 25,
-      securityScore: 94,
-    },
-    {
-      id: 'dex-sol-wif',
-      pairSymbol: 'WIF/SOL',
-      baseToken: 'WIF',
-      quoteToken: 'SOL',
-      dexName: 'Raydium Orca Whirlpool',
-      network: 'SOLANA',
-      poolAddress: 'EP2ib...7kLp',
-      priceUsd: priceLookup('WIF/SOL', 3.18),
-      change1hPct: Number((0.92 + computeDynamicJitter('wif-1h', cycle, 0.8)).toFixed(2)),
-      change24hPct: Number((4.75 + computeDynamicJitter('wif-24h', cycle, 1.9)).toFixed(2)),
-      liquidityUsd: 41_900_000,
-      volume24hUsd: 132_600_000,
-      fdvUsd: 3_180_000_000,
-      txns24hBuys: 34_820 + (cycle % 110),
-      txns24hSells: 30_115 + (cycle % 85),
-      feeTierBps: 30,
-      securityScore: 95,
-    },
-    {
-      id: 'dex-eth-pepe',
-      pairSymbol: 'PEPE/WETH',
-      baseToken: 'PEPE',
-      quoteToken: 'WETH',
-      dexName: 'Uniswap v3',
-      network: 'ETHEREUM',
-      poolAddress: '0x1195...2a8c',
-      priceUsd: priceLookup('PEPE/WETH', 0.0000195),
-      change1hPct: Number((0.68 + computeDynamicJitter('pepe-1h', cycle, 0.7)).toFixed(2)),
-      change24hPct: Number((5.14 + computeDynamicJitter('pepe-24h', cycle, 1.8)).toFixed(2)),
-      liquidityUsd: 64_800_000,
-      volume24hUsd: 158_400_000,
-      fdvUsd: 8_200_000_000,
-      txns24hBuys: 14_920 + (cycle % 60),
-      txns24hSells: 12_840 + (cycle % 55),
-      feeTierBps: 30,
-      securityScore: 97,
-    },
-    {
-      id: 'dex-base-brett',
-      pairSymbol: 'BRETT/ETH',
-      baseToken: 'BRETT',
-      quoteToken: 'ETH',
-      dexName: 'Aerodrome SlipStream',
-      network: 'BASE',
-      poolAddress: '0x7c3e...91b4',
-      priceUsd: priceLookup('BRETT/ETH', 0.164),
-      change1hPct: Number((1.84 + computeDynamicJitter('brett-1h', cycle, 1.1)).toFixed(2)),
-      change24hPct: Number((7.95 + computeDynamicJitter('brett-24h', cycle, 2.4)).toFixed(2)),
-      liquidityUsd: 19_650_000,
-      volume24hUsd: 49_800_000,
-      fdvUsd: 1_640_000_000,
-      txns24hBuys: 21_540 + (cycle % 75),
-      txns24hSells: 17_890 + (cycle % 65),
-      feeTierBps: 20,
-      securityScore: 92,
-    },
-    {
-      id: 'dex-base-aero',
-      pairSymbol: 'AERO/USDC',
-      baseToken: 'AERO',
-      quoteToken: 'USDC',
-      dexName: 'Aerodrome v2',
-      network: 'BASE',
-      poolAddress: '0x6cDcb...4f2E',
-      priceUsd: priceLookup('AERO/USDC', 1.42),
-      change1hPct: Number((0.76 + computeDynamicJitter('aero-1h', cycle, 0.65)).toFixed(2)),
-      change24hPct: Number((3.88 + computeDynamicJitter('aero-24h', cycle, 1.5)).toFixed(2)),
-      liquidityUsd: 52_300_000,
-      volume24hUsd: 78_900_000,
-      fdvUsd: 1_890_000_000,
-      txns24hBuys: 18_330 + (cycle % 50),
-      txns24hSells: 15_920 + (cycle % 45),
-      feeTierBps: 15,
-      securityScore: 96,
-    },
-    {
-      id: 'dex-bsc-cake',
-      pairSymbol: 'CAKE/BNB',
-      baseToken: 'CAKE',
-      quoteToken: 'BNB',
-      dexName: 'PancakeSwap v3',
-      network: 'BSC',
-      poolAddress: '0x133B...8e9A',
-      priceUsd: priceLookup('CAKE/BNB', 2.48),
-      change1hPct: Number((0.42 + computeDynamicJitter('cake-1h', cycle, 0.5)).toFixed(2)),
-      change24hPct: Number((2.15 + computeDynamicJitter('cake-24h', cycle, 1.3)).toFixed(2)),
-      liquidityUsd: 38_700_000,
-      volume24hUsd: 54_100_000,
-      fdvUsd: 965_000_000,
-      txns24hBuys: 16_410 + (cycle % 55),
-      txns24hSells: 15_110 + (cycle % 50),
-      feeTierBps: 25,
-      securityScore: 95,
-    },
-  ];
+  // DEX On-Chain Pairs Monitor: use live CMC v4 DEX data when available, otherwise explicitly tag static demo entries isDemo: true
+  const dexIsDemo = liveDexPairs.length === 0;
+  const dexPairs: CmcDexPair[] =
+    liveDexPairs.length > 0
+      ? liveDexPairs
+      : [
+          {
+            id: 'dex-sol-bonk',
+            pairSymbol: 'BONK/SOL',
+            baseToken: 'BONK',
+            quoteToken: 'SOL',
+            dexName: 'Raydium CLMM',
+            network: 'SOLANA',
+            poolAddress: '5P6n...9xQv',
+            priceUsd: priceLookup('BONK/SOL', 0.0000384),
+            change1hPct: Number((1.45 + computeDynamicJitter('bonk-1h', cycle, 0.9)).toFixed(2)),
+            change24hPct: Number((6.82 + computeDynamicJitter('bonk-24h', cycle, 2.1)).toFixed(2)),
+            liquidityUsd: 28_450_000,
+            volume24hUsd: 84_200_000,
+            fdvUsd: 3_420_000_000,
+            txns24hBuys: 29_410 + (cycle % 90),
+            txns24hSells: 24_180 + (cycle % 70),
+            feeTierBps: 25,
+            securityScore: 94,
+            isDemo: true,
+          },
+          {
+            id: 'dex-sol-wif',
+            pairSymbol: 'WIF/SOL',
+            baseToken: 'WIF',
+            quoteToken: 'SOL',
+            dexName: 'Raydium Orca Whirlpool',
+            network: 'SOLANA',
+            poolAddress: 'EP2ib...7kLp',
+            priceUsd: priceLookup('WIF/SOL', 3.18),
+            change1hPct: Number((0.92 + computeDynamicJitter('wif-1h', cycle, 0.8)).toFixed(2)),
+            change24hPct: Number((4.75 + computeDynamicJitter('wif-24h', cycle, 1.9)).toFixed(2)),
+            liquidityUsd: 41_900_000,
+            volume24hUsd: 132_600_000,
+            fdvUsd: 3_180_000_000,
+            txns24hBuys: 34_820 + (cycle % 110),
+            txns24hSells: 30_115 + (cycle % 85),
+            feeTierBps: 30,
+            securityScore: 95,
+            isDemo: true,
+          },
+          {
+            id: 'dex-eth-pepe',
+            pairSymbol: 'PEPE/WETH',
+            baseToken: 'PEPE',
+            quoteToken: 'WETH',
+            dexName: 'Uniswap v3',
+            network: 'ETHEREUM',
+            poolAddress: '0x1195...2a8c',
+            priceUsd: priceLookup('PEPE/WETH', 0.0000195),
+            change1hPct: Number((0.68 + computeDynamicJitter('pepe-1h', cycle, 0.7)).toFixed(2)),
+            change24hPct: Number((5.14 + computeDynamicJitter('pepe-24h', cycle, 1.8)).toFixed(2)),
+            liquidityUsd: 64_800_000,
+            volume24hUsd: 158_400_000,
+            fdvUsd: 8_200_000_000,
+            txns24hBuys: 14_920 + (cycle % 60),
+            txns24hSells: 12_840 + (cycle % 55),
+            feeTierBps: 30,
+            securityScore: 97,
+            isDemo: true,
+          },
+          {
+            id: 'dex-base-brett',
+            pairSymbol: 'BRETT/ETH',
+            baseToken: 'BRETT',
+            quoteToken: 'ETH',
+            dexName: 'Aerodrome SlipStream',
+            network: 'BASE',
+            poolAddress: '0x7c3e...91b4',
+            priceUsd: priceLookup('BRETT/ETH', 0.164),
+            change1hPct: Number((1.84 + computeDynamicJitter('brett-1h', cycle, 1.1)).toFixed(2)),
+            change24hPct: Number((7.95 + computeDynamicJitter('brett-24h', cycle, 2.4)).toFixed(2)),
+            liquidityUsd: 19_650_000,
+            volume24hUsd: 49_800_000,
+            fdvUsd: 1_640_000_000,
+            txns24hBuys: 21_540 + (cycle % 75),
+            txns24hSells: 17_890 + (cycle % 65),
+            feeTierBps: 20,
+            securityScore: 92,
+            isDemo: true,
+          },
+          {
+            id: 'dex-base-aero',
+            pairSymbol: 'AERO/USDC',
+            baseToken: 'AERO',
+            quoteToken: 'USDC',
+            dexName: 'Aerodrome v2',
+            network: 'BASE',
+            poolAddress: '0x6cDcb...4f2E',
+            priceUsd: priceLookup('AERO/USDC', 1.42),
+            change1hPct: Number((0.76 + computeDynamicJitter('aero-1h', cycle, 0.65)).toFixed(2)),
+            change24hPct: Number((3.88 + computeDynamicJitter('aero-24h', cycle, 1.5)).toFixed(2)),
+            liquidityUsd: 52_300_000,
+            volume24hUsd: 78_900_000,
+            fdvUsd: 1_890_000_000,
+            txns24hBuys: 18_330 + (cycle % 50),
+            txns24hSells: 15_920 + (cycle % 45),
+            feeTierBps: 15,
+            securityScore: 96,
+            isDemo: true,
+          },
+          {
+            id: 'dex-bsc-cake',
+            pairSymbol: 'CAKE/BNB',
+            baseToken: 'CAKE',
+            quoteToken: 'BNB',
+            dexName: 'PancakeSwap v3',
+            network: 'BSC',
+            poolAddress: '0x133B...8e9A',
+            priceUsd: priceLookup('CAKE/BNB', 2.48),
+            change1hPct: Number((0.42 + computeDynamicJitter('cake-1h', cycle, 0.5)).toFixed(2)),
+            change24hPct: Number((2.15 + computeDynamicJitter('cake-24h', cycle, 1.3)).toFixed(2)),
+            liquidityUsd: 38_700_000,
+            volume24hUsd: 54_100_000,
+            fdvUsd: 965_000_000,
+            txns24hBuys: 16_410 + (cycle % 55),
+            txns24hSells: 15_110 + (cycle % 50),
+            feeTierBps: 25,
+            securityScore: 95,
+            isDemo: true,
+          },
+        ];
 
-  // Build Exchange Activity, Market Pairs & Liquidity Rankings
-  const exchanges: CmcExchangeRanking[] = [
-    {
-      rank: 1,
-      exchangeId: 'binance',
-      name: 'Binance',
-      type: 'CEX',
-      volume24hUsd: 26_450_000_000,
-      change24hPct: 8.4,
-      liquidityScore: 942,
-      marketPairsCount: 1_785,
-      weeklyVisits: 14_800_000,
-      proofOfReservesUsd: 138_500_000_000,
-      porVerified: true,
-      topPair: 'BTC/USD',
-      makerFeeBps: 2,
-      takerFeeBps: 4,
-    },
-    {
-      rank: 2,
-      exchangeId: 'kraken',
-      name: 'Kraken & Kraken Futures',
-      type: 'CEX',
-      volume24hUsd: 3_480_000_000,
-      change24hPct: 11.2,
-      liquidityScore: 876,
-      marketPairsCount: 942,
-      weeklyVisits: 3_150_000,
-      proofOfReservesUsd: 24_600_000_000,
-      porVerified: true,
-      topPair: 'BTC/USD',
-      makerFeeBps: 2,
-      takerFeeBps: 5,
-    },
-    {
-      rank: 3,
-      exchangeId: 'bybit',
-      name: 'Bybit (CCXT Unified)',
-      type: 'CEX',
-      volume24hUsd: 7_920_000_000,
-      change24hPct: 9.7,
-      liquidityScore: 864,
-      marketPairsCount: 1_160,
-      weeklyVisits: 5_640_000,
-      proofOfReservesUsd: 16_900_000_000,
-      porVerified: true,
-      topPair: 'SOL/USD',
-      makerFeeBps: 1,
-      takerFeeBps: 5.5,
-    },
-    {
-      rank: 4,
-      exchangeId: 'coinbase',
-      name: 'Coinbase Exchange',
-      type: 'CEX',
-      volume24hUsd: 4_890_000_000,
-      change24hPct: 6.1,
-      liquidityScore: 858,
-      marketPairsCount: 448,
-      weeklyVisits: 8_420_000,
-      proofOfReservesUsd: 192_000_000_000,
-      porVerified: true,
-      topPair: 'ETH/USD',
-      makerFeeBps: 4,
-      takerFeeBps: 6,
-    },
-    {
-      rank: 5,
-      exchangeId: 'uniswap-v3',
-      name: 'Uniswap v3 (Ethereum / Base)',
-      type: 'DEX',
-      volume24hUsd: 2_940_000_000,
-      change24hPct: 14.8,
-      liquidityScore: 812,
-      marketPairsCount: 18_450,
-      weeklyVisits: 2_380_000,
-      proofOfReservesUsd: 5_840_000_000,
-      porVerified: true,
-      topPair: 'PEPE/WETH',
-      makerFeeBps: 5,
-      takerFeeBps: 30,
-    },
-    {
-      rank: 6,
-      exchangeId: 'raydium',
-      name: 'Raydium CLMM (Solana)',
-      type: 'DEX',
-      volume24hUsd: 2_410_000_000,
-      change24hPct: 19.4,
-      liquidityScore: 794,
-      marketPairsCount: 42_100,
-      weeklyVisits: 1_950_000,
-      proofOfReservesUsd: 2_190_000_000,
-      porVerified: true,
-      topPair: 'WIF/SOL',
-      makerFeeBps: 0,
-      takerFeeBps: 25,
-    },
-    {
-      rank: 7,
-      exchangeId: 'aerodrome',
-      name: 'Aerodrome SlipStream (Base)',
-      type: 'DEX',
-      volume24hUsd: 1_180_000_000,
-      change24hPct: 22.6,
-      liquidityScore: 768,
-      marketPairsCount: 3_680,
-      weeklyVisits: 820_000,
-      proofOfReservesUsd: 1_420_000_000,
-      porVerified: true,
-      topPair: 'AERO/USDC',
-      makerFeeBps: 0,
-      takerFeeBps: 20,
-    },
-  ];
+  // Exchange Activity, Market Pairs & Liquidity Rankings: mark hardcoded rows explicitly as isDemo: true
+  const exchangesIsDemo = liveExchanges.length === 0;
+  const exchanges: CmcExchangeRanking[] =
+    liveExchanges.length > 0
+      ? liveExchanges
+      : [
+          {
+            rank: 1,
+            exchangeId: 'binance',
+            name: 'Binance',
+            type: 'CEX',
+            volume24hUsd: 26_450_000_000,
+            change24hPct: 8.4,
+            liquidityScore: 942,
+            marketPairsCount: 1_785,
+            weeklyVisits: 14_800_000,
+            proofOfReservesUsd: 138_500_000_000,
+            porVerified: true,
+            topPair: 'BTC/USD',
+            makerFeeBps: 2,
+            takerFeeBps: 4,
+            isDemo: true,
+          },
+          {
+            rank: 2,
+            exchangeId: 'kraken',
+            name: 'Kraken & Kraken Futures',
+            type: 'CEX',
+            volume24hUsd: 3_480_000_000,
+            change24hPct: 11.2,
+            liquidityScore: 876,
+            marketPairsCount: 942,
+            weeklyVisits: 3_150_000,
+            proofOfReservesUsd: 24_600_000_000,
+            porVerified: true,
+            topPair: 'BTC/USD',
+            makerFeeBps: 2,
+            takerFeeBps: 5,
+            isDemo: true,
+          },
+          {
+            rank: 3,
+            exchangeId: 'bybit',
+            name: 'Bybit (CCXT Unified)',
+            type: 'CEX',
+            volume24hUsd: 7_920_000_000,
+            change24hPct: 9.7,
+            liquidityScore: 864,
+            marketPairsCount: 1_160,
+            weeklyVisits: 5_640_000,
+            proofOfReservesUsd: 16_900_000_000,
+            porVerified: true,
+            topPair: 'SOL/USD',
+            makerFeeBps: 1,
+            takerFeeBps: 5.5,
+            isDemo: true,
+          },
+          {
+            rank: 4,
+            exchangeId: 'coinbase',
+            name: 'Coinbase Exchange',
+            type: 'CEX',
+            volume24hUsd: 4_890_000_000,
+            change24hPct: 6.1,
+            liquidityScore: 858,
+            marketPairsCount: 448,
+            weeklyVisits: 8_420_000,
+            proofOfReservesUsd: 192_000_000_000,
+            porVerified: true,
+            topPair: 'ETH/USD',
+            makerFeeBps: 4,
+            takerFeeBps: 6,
+            isDemo: true,
+          },
+          {
+            rank: 5,
+            exchangeId: 'uniswap-v3',
+            name: 'Uniswap v3 (Ethereum / Base)',
+            type: 'DEX',
+            volume24hUsd: 2_940_000_000,
+            change24hPct: 14.8,
+            liquidityScore: 812,
+            marketPairsCount: 18_450,
+            weeklyVisits: 2_380_000,
+            proofOfReservesUsd: 5_840_000_000,
+            porVerified: true,
+            topPair: 'PEPE/WETH',
+            makerFeeBps: 5,
+            takerFeeBps: 30,
+            isDemo: true,
+          },
+          {
+            rank: 6,
+            exchangeId: 'raydium',
+            name: 'Raydium CLMM (Solana)',
+            type: 'DEX',
+            volume24hUsd: 2_410_000_000,
+            change24hPct: 19.4,
+            liquidityScore: 794,
+            marketPairsCount: 42_100,
+            weeklyVisits: 1_950_000,
+            proofOfReservesUsd: 2_190_000_000,
+            porVerified: true,
+            topPair: 'WIF/SOL',
+            makerFeeBps: 0,
+            takerFeeBps: 25,
+            isDemo: true,
+          },
+          {
+            rank: 7,
+            exchangeId: 'aerodrome',
+            name: 'Aerodrome SlipStream (Base)',
+            type: 'DEX',
+            volume24hUsd: 1_180_000_000,
+            change24hPct: 22.6,
+            liquidityScore: 768,
+            marketPairsCount: 3_680,
+            weeklyVisits: 820_000,
+            proofOfReservesUsd: 1_420_000_000,
+            porVerified: true,
+            topPair: 'AERO/USDC',
+            makerFeeBps: 0,
+            takerFeeBps: 20,
+            isDemo: true,
+          },
+        ];
 
-  // Build Headlines, Trends & Community Signals
+  // Derive signal sentiment strictly from real CMC listings when available, otherwise 'UNKNOWN' (never hardcoded 'BULLISH')
+  const deriveSentiment = (baseSym: string): CmcCommunitySignal['sentiment'] => {
+    const live = remoteListingsMap.get(baseSym);
+    if (!live) return 'UNKNOWN';
+    if (live.change24h >= 1.5) return 'BULLISH';
+    if (live.change24h <= -1.5) return 'BEARISH';
+    return 'NEUTRAL';
+  };
+
   const signals: CmcCommunitySignal[] = [
     {
       id: `cmc-sig-1-${cycle}`,
@@ -3255,12 +3605,13 @@ export async function refreshCmcIntelligenceData(
       timeFormatted: formatTimeHms(now - 45_000),
       symbol: 'SOL/USD',
       category: 'DEX_FLOW',
-      headline: 'Solana DEX 24h Volume Surpasses $2.4B Led by WIF/SOL and BONK/SOL CLMM Pools',
+      headline: 'Solana DEX 24h Flow Monitor: WIF/SOL & BONK/SOL CLMM Pools',
       summary:
-        'CoinMarketCap DEXscan telemetry records a +19.4% surge in Raydium CLMM turnover with net positive taker buy pressure.',
-      sentiment: 'BULLISH',
-      bullishVotesPct: 84,
-      source: 'CMC DEXscan & Community',
+        'Demo-Zusammenfassung ohne eigene CMC-DEX-Sentiment-API – Kurs-Delta wird bei verfügbarem Listing dynamisch berechnet.',
+      sentiment: deriveSentiment('SOL'),
+      bullishVotesPct: remoteListingsMap.has('SOL') ? Math.max(10, Math.min(90, Math.round(50 + (remoteListingsMap.get('SOL')?.change24h || 0) * 4))) : 0,
+      source: 'CMC DEXscan (Demo-Template)',
+      isDemo: true,
     },
     {
       id: `cmc-sig-2-${cycle}`,
@@ -3268,12 +3619,13 @@ export async function refreshCmcIntelligenceData(
       timeFormatted: formatTimeHms(now - 115_000),
       symbol: 'TAO/USD',
       category: 'TRENDING',
-      headline: 'AI Sector Momentum: Bittensor (TAO) & Render (RENDER) Enter CMC Top Trending',
+      headline: 'AI Sector Watch: Bittensor (TAO) & Render (RENDER)',
       summary:
-        'AI compute tokens show sustained institutional accumulation and elevated 24h volume-to-market-cap turnover.',
-      sentiment: 'BULLISH',
-      bullishVotesPct: 88,
-      source: 'CMC Trending Engine',
+        'Statisches Beobachtungs-Template; Sentiment nur bei echtem CMC-Quote-Delta berechnet, sonst UNKNOWN.',
+      sentiment: deriveSentiment('TAO'),
+      bullishVotesPct: remoteListingsMap.has('TAO') ? Math.max(10, Math.min(90, Math.round(50 + (remoteListingsMap.get('TAO')?.change24h || 0) * 4))) : 0,
+      source: 'CMC Trending (Demo-Template)',
+      isDemo: true,
     },
     {
       id: `cmc-sig-3-${cycle}`,
@@ -3281,12 +3633,13 @@ export async function refreshCmcIntelligenceData(
       timeFormatted: formatTimeHms(now - 210_000),
       symbol: 'BRETT/ETH',
       category: 'COMMUNITY_VOTE',
-      headline: 'Base L2 Ecosystem Liquidity Expands +22.6% Across Aerodrome SlipStream Pools',
+      headline: 'Base L2 Liquidity Watch: BRETT/ETH & AERO/USDC',
       summary:
-        'On-chain pool depth for BRETT/ETH and AERO/USDC hits weekly high with tight 15–20 bps effective spreads.',
-      sentiment: 'BULLISH',
-      bullishVotesPct: 79,
-      source: 'CMC On-Chain Intelligence',
+        'Demo-Eintrag zur Pool-Struktur-Navigation; Sentiment ist UNKNOWN solange kein echter Live-Feed vorliegt.',
+      sentiment: deriveSentiment('BRETT'),
+      bullishVotesPct: remoteListingsMap.has('BRETT') ? Math.max(10, Math.min(90, Math.round(50 + (remoteListingsMap.get('BRETT')?.change24h || 0) * 4))) : 0,
+      source: 'CMC On-Chain (Demo-Template)',
+      isDemo: true,
     },
     {
       id: `cmc-sig-4-${cycle}`,
@@ -3294,12 +3647,13 @@ export async function refreshCmcIntelligenceData(
       timeFormatted: formatTimeHms(now - 330_000),
       symbol: 'BTC/USD',
       category: 'WHALE_ALERT',
-      headline: 'Exchange Proof-of-Reserves Audit: Net Outflow of 14,200 BTC From Spot Orderbooks',
+      headline: 'Bitcoin Spot Liquidity & Dominance Snapshot',
       summary:
-        'Combined Binance, Kraken, and Coinbase reserve snapshots indicate declining liquid supply alongside 56.4% BTC dominance.',
-      sentiment: 'BULLISH',
-      bullishVotesPct: 82,
-      source: 'CMC Exchange PoR Monitor',
+        'Abgeleitetes BTC-Signal auf Basis des CMC-Listings, falls verfügbar; ansonsten ohne künstliches Sentiment.',
+      sentiment: deriveSentiment('BTC'),
+      bullishVotesPct: remoteListingsMap.has('BTC') ? Math.max(10, Math.min(90, Math.round(50 + (remoteListingsMap.get('BTC')?.change24h || 0) * 4))) : 0,
+      source: 'CMC Market Pulse (Demo-Template)',
+      isDemo: true,
     },
     {
       id: `cmc-sig-5-${cycle}`,
@@ -3307,12 +3661,13 @@ export async function refreshCmcIntelligenceData(
       timeFormatted: formatTimeHms(now - 490_000),
       symbol: 'ONDO/USD',
       category: 'HEADLINE',
-      headline: 'RWA Tokenized Treasury Volume Climbs as ONDO Tests Multi-Week Breakout',
+      headline: 'RWA Sector Watch: Ondo Finance (ONDO/USD)',
       summary:
-        'Real-World Asset category volume rises +16.2% over 24h; ONDO/USD orderbook depth strengthens across Kraken and CCXT.',
-      sentiment: 'BULLISH',
-      bullishVotesPct: 76,
-      source: 'CMC Research & Headlines',
+        'Demo-Referenz für RWA-Segment ohne Live-Sentiment-Endpunkt.',
+      sentiment: deriveSentiment('ONDO'),
+      bullishVotesPct: remoteListingsMap.has('ONDO') ? Math.max(10, Math.min(90, Math.round(50 + (remoteListingsMap.get('ONDO')?.change24h || 0) * 4))) : 0,
+      source: 'CMC Research (Demo-Template)',
+      isDemo: true,
     },
   ];
 
@@ -3332,28 +3687,54 @@ export async function refreshCmcIntelligenceData(
       ? 'FEAR'
       : 'EXTREME FEAR';
 
-  const globalMetrics: CmcGlobalMetrics = {
-    totalMarketCapUsd: 3_214_000_000_000,
-    totalMarketCapChange24hPct: Number((2.35 + computeDynamicJitter('global-mc', cycle, 0.45)).toFixed(2)),
-    totalVolume24hUsd: 118_600_000_000,
-    totalVolumeChange24hPct: Number((11.4 + computeDynamicJitter('global-vol', cycle, 1.8)).toFixed(2)),
-    dexVolume24hUsd: 11_420_000_000,
-    defiMarketCapUsd: 114_800_000_000,
-    btcDominancePct: 56.4,
-    ethDominancePct: 10.3,
-    activeCryptocurrencies: 50_142_800,
-    activeExchanges: 944,
-    activeMarketPairs: 112_640,
-    fearAndGreedIndex,
-    fearAndGreedLabel,
-    altcoinSeasonIndex: 58,
-    updatedAt: now,
-  };
+  const globalMetrics: CmcGlobalMetrics = liveGlobalMetricsData
+    ? {
+        totalMarketCapUsd: liveGlobalMetricsData.totalMarketCapUsd || 0,
+        totalMarketCapChange24hPct: Number((liveGlobalMetricsData.totalMarketCapChange24hPct || 0).toFixed(2)),
+        totalVolume24hUsd: liveGlobalMetricsData.totalVolume24hUsd || 0,
+        totalVolumeChange24hPct: Number((liveGlobalMetricsData.totalVolumeChange24hPct || 0).toFixed(2)),
+        dexVolume24hUsd: liveGlobalMetricsData.dexVolume24hUsd || 0,
+        defiMarketCapUsd: liveGlobalMetricsData.defiMarketCapUsd || 0,
+        btcDominancePct: Number((liveGlobalMetricsData.btcDominancePct || 0).toFixed(2)),
+        ethDominancePct: Number((liveGlobalMetricsData.ethDominancePct || 0).toFixed(2)),
+        activeCryptocurrencies: liveGlobalMetricsData.activeCryptocurrencies || 0,
+        activeExchanges: liveGlobalMetricsData.activeExchanges || 0,
+        activeMarketPairs: liveGlobalMetricsData.activeMarketPairs || 0,
+        fearAndGreedIndex,
+        fearAndGreedLabel,
+        altcoinSeasonIndex: 58,
+        isDemo: false,
+        updatedAt: now,
+      }
+    : {
+        totalMarketCapUsd: 3_214_000_000_000,
+        totalMarketCapChange24hPct: Number((2.35 + computeDynamicJitter('global-mc', cycle, 0.45)).toFixed(2)),
+        totalVolume24hUsd: 118_600_000_000,
+        totalVolumeChange24hPct: Number((11.4 + computeDynamicJitter('global-vol', cycle, 1.8)).toFixed(2)),
+        dexVolume24hUsd: 11_420_000_000,
+        defiMarketCapUsd: 114_800_000_000,
+        btcDominancePct: 56.4,
+        ethDominancePct: 10.3,
+        activeCryptocurrencies: 50_142_800,
+        activeExchanges: 944,
+        activeMarketPairs: 112_640,
+        fearAndGreedIndex,
+        fearAndGreedLabel,
+        altcoinSeasonIndex: 58,
+        isDemo: true,
+        updatedAt: now,
+      };
+
+  const hasLiveListings = remoteListingsMap.size > 0;
 
   cachedCmcPayload = {
     sourceMode: cmcKey ? 'CMC_PRO_API' : 'CMC_PUBLIC_API',
     apiKeyConfigured: Boolean(cmcKey),
     cascadePosition: 3, // 1. Kraken -> 2. CCXT -> 3. CoinMarketCap
+    isDemo: !hasLiveListings,
+    dexIsDemo,
+    exchangesIsDemo,
+    signalsIsDemo: true,
     globalMetrics,
     rankedAssets,
     dexPairs,

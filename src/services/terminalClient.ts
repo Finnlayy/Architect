@@ -1,6 +1,7 @@
 import {
   TimeframeId,
   DataProviderId,
+  DataSourceQuality,
   OHLCVCandle,
   ProviderAttemptTrace,
   StrategyDefinition,
@@ -15,11 +16,24 @@ import {
   KeyTakeawayReport,
   StudioChatMessage,
   StudioLiveChatState,
-  AgentConvergenceDecision,
-  AgentConvergenceState,
-  AgentConvergenceTrigger,
-  AgentExecutionConfig,
+  DualLoopTrigger,
+  MultiAgentDualLoopConfig,
+  MultiAgentDualLoopState,
+  NewsDebateDecision,
+  MissedOpportunityAudit,
+  AgentLessonRule,
+  VoiceAgentMemoryState,
+  VoiceAgentCoachState,
+  VoiceCoachFeedbackEntry,
+  VoiceCoachRating,
+  ExternalVoiceLogEntry,
+  OptimizerBenchmarkReport,
+  WalkForwardAiAuditResponse,
 } from '../types/terminal';
+import {
+  cachedDeduplicatedGet,
+  invalidateMicroCache,
+} from './microFrontendTransport';
 
 const LOCAL_STORAGE_KEY = 'omega_nio_terminal_store_v5';
 
@@ -183,6 +197,123 @@ export const INITIAL_CLIENT_STRATEGIES: StrategyDefinition[] = [
       mfeQuantileTarget: 0.72,
       enableShadowEngine: true,
       maxSpreadBpsGuard: 10,
+      slFirstStrictMode: true,
+    },
+    updatedAt: Date.now(),
+  },
+  {
+    id: 'strat_knn_supertrend_fractal',
+    name: 'KNN SuperTrend + Fractal AI',
+    templateType: 'KNN_SUPERTREND_FRACTAL',
+    idea: '4-Regime Adaptive RSI + 5-Bar Williams Fraktale + ATR-Perzentil-Filter + Euklidisches KNN SuperTrend Voting mit 2R 50% Partial & Anti-Martingale',
+    symbol: 'ETH/USD',
+    timeframe: '5m',
+    lookbackBars: 420,
+    direction: 'BOTH',
+    initialCapital: 100,
+    maxConcurrentTrades: 20,
+    riskPerTradePct: 1.5,
+    leverage: 10,
+    feePct: 0.05,
+    slippageBps: 2,
+    slAtrMult: 1.5,
+    tpRMultiple: 3.4,
+    exitMode: 'TRAILING_STOP',
+    advanced: {
+      fastPeriod: 7,
+      slowPeriod: 21,
+      zScoreThreshold: 1.4,
+      cosPhiThreshold: 0.28,
+      profitLockGivebackR: 0.65,
+      mfeQuantileWindow: 20,
+      mfeQuantileTarget: 0.72,
+      enableShadowEngine: true,
+      maxSpreadBpsGuard: 12,
+      slFirstStrictMode: true,
+      knnLookback: 140,
+      knnK: 7,
+      rsiFastPeriod: 7,
+      atrPercentileLow: 30,
+      atrPercentileHigh: 70,
+      fractalBars: 5,
+      partialTp1R: 2.0,
+      trailingAtrMult: 1.5,
+      antiMartingale: true,
+      minConfidenceScore: 5,
+      volumeMultiplier: 1.2,
+      atrMinPct: 0.12,
+    },
+    updatedAt: Date.now(),
+  },
+  {
+    id: 'strat_story_zone_liquidity',
+    name: 'STRAT-001: Story-Zone Liquidity Breakout',
+    templateType: 'STORY_ZONE_LIQUIDITY',
+    idea: 'Intra-Session Story-Zone Liquidity Sweep auf bestätigten 5-Bar Williams Fraktalen mit VWAP & RVOL-Bestätigung',
+    symbol: 'BTC/USD',
+    timeframe: '5m',
+    lookbackBars: 360,
+    direction: 'BOTH',
+    initialCapital: 100,
+    maxConcurrentTrades: 20,
+    riskPerTradePct: 1.5,
+    leverage: 5,
+    feePct: 0.04,
+    slippageBps: 2,
+    slAtrMult: 1.4,
+    tpRMultiple: 2.6,
+    exitMode: 'TP_LADDER',
+    advanced: {
+      fastPeriod: 9,
+      slowPeriod: 21,
+      zScoreThreshold: 1.5,
+      cosPhiThreshold: 0.3,
+      profitLockGivebackR: 0.6,
+      mfeQuantileWindow: 20,
+      mfeQuantileTarget: 0.7,
+      enableShadowEngine: true,
+      maxSpreadBpsGuard: 10,
+      slFirstStrictMode: true,
+      volumeMultiplier: 1.2,
+      atrMinPct: 0.12,
+      rsiFastPeriod: 7,
+    },
+    updatedAt: Date.now(),
+  },
+  {
+    id: 'strat_neural_scoring_trend',
+    name: 'STRAT-002: Neural Scoring Trend Breakout',
+    templateType: 'NEURAL_SCORING_TREND',
+    idea: 'Multi-Faktor Scoring-Matrix (EMA50/200, SuperTrend, Volumen, ATR %, Komprimierter RSI) optimierbar durch 5-Algo-Optimizer',
+    symbol: 'SOL/USD',
+    timeframe: '1h',
+    lookbackBars: 360,
+    direction: 'BOTH',
+    initialCapital: 100,
+    maxConcurrentTrades: 20,
+    riskPerTradePct: 2.0,
+    leverage: 5,
+    feePct: 0.05,
+    slippageBps: 2,
+    slAtrMult: 1.6,
+    tpRMultiple: 3.0,
+    exitMode: 'TRAILING_STOP',
+    advanced: {
+      fastPeriod: 9,
+      slowPeriod: 21,
+      zScoreThreshold: 1.5,
+      cosPhiThreshold: 0.25,
+      profitLockGivebackR: 0.65,
+      mfeQuantileWindow: 20,
+      mfeQuantileTarget: 0.72,
+      enableShadowEngine: true,
+      maxSpreadBpsGuard: 12,
+      slFirstStrictMode: true,
+      minConfidenceScore: 5,
+      volumeMultiplier: 1.2,
+      rsiFastPeriod: 8,
+      atrMinPct: 0.15,
+      trailingAtrMult: 1.5,
     },
     updatedAt: Date.now(),
   },
@@ -213,11 +344,11 @@ export interface SystemMemoryTelemetry {
 }
 
 export async function fetchSystemMemoryStatus(): Promise<SystemMemoryTelemetry> {
-  const res = await fetch('/api/system/memory', { signal: AbortSignal.timeout(4000) });
-  if (!res.ok) {
-    throw new Error('Memory status fetch failed');
-  }
-  return res.json();
+  return cachedDeduplicatedGet<SystemMemoryTelemetry>(
+    'sys:memory',
+    '/api/system/memory',
+    { ttlMs: 8000, timeoutMs: 4000, errorMessage: 'Memory status fetch failed' }
+  );
 }
 
 export async function triggerSystemGcSweep(): Promise<SystemMemoryTelemetry> {
@@ -228,7 +359,14 @@ export async function triggerSystemGcSweep(): Promise<SystemMemoryTelemetry> {
   if (!res.ok) {
     throw new Error('Memory GC sweep failed');
   }
+  invalidateMicroCache('sys:memory');
   return res.json();
+}
+
+function mergeMissingClientDefaults(strategies: StrategyDefinition[]): StrategyDefinition[] {
+  const existingIds = new Set(strategies.map((s) => s.id));
+  const missing = INITIAL_CLIENT_STRATEGIES.filter((t) => !existingIds.has(t.id));
+  return missing.length > 0 ? [...strategies, ...missing] : strategies;
 }
 
 export function loadLocalStore(): PersistentTerminalStore | null {
@@ -237,14 +375,17 @@ export function loadLocalStore(): PersistentTerminalStore | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as PersistentTerminalStore;
     if (parsed && Array.isArray(parsed.strategies) && parsed.strategies.length > 0) {
-      if (!parsed.capitalMigratedTo100V1) {
+      const mergedList = mergeMissingClientDefaults(parsed.strategies);
+      if (!parsed.capitalMigratedTo100V1 || mergedList.length !== parsed.strategies.length) {
         const migrated: PersistentTerminalStore = {
           ...parsed,
-          strategies: parsed.strategies.map((s) => ({
-            ...s,
-            initialCapital: 100,
-            updatedAt: Date.now(),
-          })),
+          strategies: parsed.capitalMigratedTo100V1
+            ? mergedList
+            : mergedList.map((s) => ({
+                ...s,
+                initialCapital: 100,
+                updatedAt: Date.now(),
+              })),
           capitalMigratedTo100V1: true,
         };
         saveLocalStore(migrated);
@@ -261,7 +402,7 @@ export function loadLocalStore(): PersistentTerminalStore | null {
 export function saveLocalStore(store: PersistentTerminalStore): void {
   try {
     const cappedStrategies = (store.strategies || []).slice(0, 20);
-    const keepIds = new Set(cappedStrategies.slice(0, 5).map((s) => s.id));
+    const keepIds = new Set(cappedStrategies.slice(0, 8).map((s) => s.id));
     if (store.activeStrategyId) keepIds.add(store.activeStrategyId);
 
     const prunedResults: Record<string, BacktestResult> = {};
@@ -269,9 +410,9 @@ export function saveLocalStore(store: PersistentTerminalStore): void {
       if (keepIds.has(id) && res) {
         prunedResults[id] = {
           ...res,
-          candles: Array.isArray(res.candles) ? res.candles.slice(-200) : [],
-          equityCurve: Array.isArray(res.equityCurve) ? res.equityCurve.slice(-200) : [],
-          trades: Array.isArray(res.trades) ? res.trades.slice(-80) : [],
+          candles: Array.isArray(res.candles) ? res.candles.slice(-240) : [],
+          equityCurve: Array.isArray(res.equityCurve) ? res.equityCurve.slice(-240) : [],
+          trades: Array.isArray(res.trades) ? res.trades.slice(-100) : [],
           pipelineEvents: Array.isArray(res.pipelineEvents) ? res.pipelineEvents.slice(0, 30) : [],
         };
       }
@@ -298,7 +439,6 @@ export async function fetchStrategyStore(): Promise<PersistentTerminalStore> {
     if (res.ok) {
       const serverStore: PersistentTerminalStore = await res.json();
       if (local && local.strategies.length > 0) {
-        // Merge local user edits with server store
         const mergedMap = new Map<string, StrategyDefinition>();
         for (const s of serverStore.strategies) mergedMap.set(s.id, s);
         for (const s of local.strategies) {
@@ -308,7 +448,7 @@ export async function fetchStrategyStore(): Promise<PersistentTerminalStore> {
           }
         }
         const merged: PersistentTerminalStore = {
-          strategies: Array.from(mergedMap.values()),
+          strategies: mergeMissingClientDefaults(Array.from(mergedMap.values())),
           lastResults: { ...serverStore.lastResults, ...local.lastResults },
           activeStrategyId: local.activeStrategyId || serverStore.activeStrategyId,
           capitalMigratedTo100V1: true,
@@ -316,8 +456,13 @@ export async function fetchStrategyStore(): Promise<PersistentTerminalStore> {
         saveLocalStore(merged);
         return merged;
       }
-      saveLocalStore({ ...serverStore, capitalMigratedTo100V1: true });
-      return { ...serverStore, capitalMigratedTo100V1: true };
+      const hydrated: PersistentTerminalStore = {
+        ...serverStore,
+        strategies: mergeMissingClientDefaults(serverStore.strategies || []),
+        capitalMigratedTo100V1: true,
+      };
+      saveLocalStore(hydrated);
+      return hydrated;
     }
   } catch {
     // Server offline fallback to local
@@ -427,10 +572,13 @@ export async function fetchOhlcvCascade(
 ): Promise<{
   symbol: string;
   activeProvider: DataProviderId;
+  dataSource: DataSourceQuality;
+  isSynthetic: boolean;
   candles: OHLCVCandle[];
   cascadeTrace: ProviderAttemptTrace[];
 }> {
-  const url = `/api/market/ohlc?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&limit=${limit}`;
+  const cappedLimit = Math.min(2000, Math.max(40, Math.round(limit)));
+  const url = `/api/market/ohlc?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&limit=${cappedLimit}`;
   const res = await fetch(url, { signal });
   const data = await res.json();
   if (!res.ok || !data.success) {
@@ -441,12 +589,16 @@ export async function fetchOhlcvCascade(
 
 export async function executeBacktestJob(
   strategy: StrategyDefinition,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  customCandles?: OHLCVCandle[] | null
 ): Promise<BacktestResult> {
   const res = await fetch('/api/backtest/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ strategy }),
+    body: JSON.stringify({
+      strategy,
+      ...(customCandles && customCandles.length >= 10 ? { customCandles } : {}),
+    }),
     signal,
   });
   const data = await res.json();
@@ -456,12 +608,28 @@ export async function executeBacktestJob(
   return data.result;
 }
 
-export async function fetchScreenerSchedule(): Promise<ScreenerScheduleStatus> {
-  const res = await fetch('/api/screener/schedule');
-  if (!res.ok) {
-    throw new Error('Screener-Status konnte nicht abgerufen werden.');
+export async function requestWalkForwardAiAudit(
+  report: OptimizerBenchmarkReport,
+  model: 'gemini-4-hydrogen' | 'gemini-4-neon' = 'gemini-4-hydrogen'
+): Promise<WalkForwardAiAuditResponse> {
+  const res = await fetch('/api/backtest/walk-forward-audit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ report, model }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.success || !data.audit) {
+    throw new Error(data.error || 'Walk-Forward Diagnose fehlgeschlagen.');
   }
-  return res.json();
+  return data.audit as WalkForwardAiAuditResponse;
+}
+
+export async function fetchScreenerSchedule(): Promise<ScreenerScheduleStatus> {
+  return cachedDeduplicatedGet<ScreenerScheduleStatus>(
+    'screener:schedule',
+    '/api/screener/schedule',
+    { ttlMs: 5000, errorMessage: 'Screener-Status konnte nicht abgerufen werden.' }
+  );
 }
 
 export async function updateScreenerSchedule(options: {
@@ -476,6 +644,7 @@ export async function updateScreenerSchedule(options: {
   if (!res.ok) {
     throw new Error('Screener-Schedule konnte nicht aktualisiert werden.');
   }
+  invalidateMicroCache('screener:schedule');
   return res.json();
 }
 
@@ -484,6 +653,7 @@ export async function triggerScreenerRunNow(): Promise<ScreenerScheduleStatus> {
   if (!res.ok) {
     throw new Error('Screener-Lauf konnte nicht ausgelöst werden.');
   }
+  invalidateMicroCache('screener:schedule');
   return res.json();
 }
 
@@ -500,11 +670,11 @@ export async function triggerEmergencyFlatten(strategyId?: string): Promise<any>
 }
 
 export async function fetchCmcIntelligence(force = false): Promise<CmcIntelligencePayload> {
-  const res = await fetch(`/api/cmc/intelligence${force ? '?force=1' : ''}`);
-  if (!res.ok) {
-    throw new Error('CoinMarketCap Intelligence konnte nicht geladen werden.');
-  }
-  return res.json();
+  return cachedDeduplicatedGet<CmcIntelligencePayload>(
+    'cmc:intelligence',
+    `/api/cmc/intelligence${force ? '?force=1' : ''}`,
+    { ttlMs: 20_000, force, errorMessage: 'CoinMarketCap Intelligence konnte nicht geladen werden.' }
+  );
 }
 
 export async function refreshCmcIntelligence(): Promise<CmcIntelligencePayload> {
@@ -512,15 +682,16 @@ export async function refreshCmcIntelligence(): Promise<CmcIntelligencePayload> 
   if (!res.ok) {
     throw new Error('CoinMarketCap Refresh fehlgeschlagen.');
   }
+  invalidateMicroCache('cmc:intelligence');
   return res.json();
 }
 
 export async function fetchPionexUniverse(force = false): Promise<PionexUniversePayload> {
-  const res = await fetch(`/api/pionex/universe${force ? '?force=1' : ''}`);
-  if (!res.ok) {
-    throw new Error('Pionex USDT-Universum konnte nicht geladen werden.');
-  }
-  return res.json();
+  return cachedDeduplicatedGet<PionexUniversePayload>(
+    'pionex:universe',
+    `/api/pionex/universe${force ? '?force=1' : ''}`,
+    { ttlMs: 12_000, force, errorMessage: 'Pionex USDT-Universum konnte nicht geladen werden.' }
+  );
 }
 
 export async function scanPionexUniverseNow(): Promise<PionexUniversePayload> {
@@ -528,15 +699,16 @@ export async function scanPionexUniverseNow(): Promise<PionexUniversePayload> {
   if (!res.ok) {
     throw new Error('Pionex Universum-Scan fehlgeschlagen.');
   }
+  invalidateMicroCache('pionex:universe');
   return res.json();
 }
 
 export async function fetchFinanceNews(force = false): Promise<FinanceNewsPayload> {
-  const res = await fetch(`/api/news/finance${force ? '?force=1' : ''}`);
-  if (!res.ok) {
-    throw new Error('Yahoo & MSN Finance News konnten nicht geladen werden.');
-  }
-  return res.json();
+  return cachedDeduplicatedGet<FinanceNewsPayload>(
+    'news:finance',
+    `/api/news/finance${force ? '?force=1' : ''}`,
+    { ttlMs: 25_000, force, errorMessage: 'Yahoo & MSN Finance News konnten nicht geladen werden.' }
+  );
 }
 
 export function exportTradesToCsv(result: BacktestResult): void {
@@ -652,6 +824,135 @@ export async function generateBroadcastCommentary(
     throw new Error(json?.error || `Kommentar-API Fehler (${res.status})`);
   }
   return json as CommentaryGenerateResponse;
+}
+
+export async function fetchVoiceAgentMemory(): Promise<VoiceAgentMemoryState | null> {
+  try {
+    const res = await fetch('/api/commentary/agent-state');
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => ({}));
+    return (json?.agentMemory as VoiceAgentMemoryState) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchVoiceCoachState(): Promise<VoiceAgentCoachState | null> {
+  try {
+    const res = await fetch('/api/commentary/coach-state');
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => ({}));
+    return (json?.coachState as VoiceAgentCoachState) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function submitVoiceCoachFeedback(payload: {
+  eventId?: string;
+  symbol?: string;
+  spokenText?: string;
+  rating: Extract<VoiceCoachRating, 'CORRECT' | 'WRONG' | 'TIP'>;
+  tipText?: string;
+}): Promise<{
+  entry: VoiceCoachFeedbackEntry | null;
+  coachState: VoiceAgentCoachState;
+  agentMemory: VoiceAgentMemoryState;
+}> {
+  const res = await fetch('/api/commentary/feedback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `Feedback-API Fehler (${res.status})`);
+  }
+  return {
+    entry: (json?.entry as VoiceCoachFeedbackEntry) || null,
+    coachState: json.coachState as VoiceAgentCoachState,
+    agentMemory: json.agentMemory as VoiceAgentMemoryState,
+  };
+}
+
+export async function updateVoiceAgentDirective(
+  directive: string | null
+): Promise<VoiceAgentMemoryState | null> {
+  const res = await fetch('/api/commentary/directive', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ directive }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `Direktive-API Fehler (${res.status})`);
+  }
+  return (json?.agentMemory as VoiceAgentMemoryState) || null;
+}
+
+export async function transcribeVoicePrompt(
+  audioBase64: string,
+  mimeType = 'audio/webm'
+): Promise<string> {
+  const res = await fetch('/api/commentary/transcribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ audioBase64, mimeType }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `Transkriptions-API Fehler (${res.status})`);
+  }
+  return String(json?.transcript || '').trim();
+}
+
+export async function fetchExternalVoiceLog(
+  consume = true,
+  unreadOnly = true
+): Promise<{ entries: ExternalVoiceLogEntry[]; unreadCount: number; totalCount: number }> {
+  try {
+    const res = await fetch(
+      `/api/commentary/external-log?consume=${consume ? '1' : '0'}&unreadOnly=${unreadOnly ? '1' : '0'}`
+    );
+    if (!res.ok) {
+      return { entries: [], unreadCount: 0, totalCount: 0 };
+    }
+    const json = await res.json().catch(() => ({}));
+    return {
+      entries: Array.isArray(json?.entries) ? (json.entries as ExternalVoiceLogEntry[]) : [],
+      unreadCount: Number(json?.unreadCount || 0),
+      totalCount: Number(json?.totalCount || 0),
+    };
+  } catch {
+    return { entries: [], unreadCount: 0, totalCount: 0 };
+  }
+}
+
+export async function pushExternalVoiceLog(payload: {
+  text?: string;
+  log?: string;
+  symbol?: string;
+  source?: string;
+  priority?: 'NORMAL' | 'CRITICAL';
+}): Promise<{ addedCount: number; unreadCount: number; totalCount: number }> {
+  const res = await fetch('/api/commentary/external-log', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `Externer Input-Log Fehler (${res.status})`);
+  }
+  return {
+    addedCount: Number(json?.addedCount || 0),
+    unreadCount: Number(json?.unreadCount || 0),
+    totalCount: Number(json?.totalCount || 0),
+  };
+}
+
+export async function clearExternalVoiceLog(): Promise<void> {
+  await fetch('/api/commentary/external-log', { method: 'DELETE' }).catch(() => {});
 }
 
 export async function fetchTtsBackendStatus(force = false): Promise<TtsBackendStatus> {
@@ -809,12 +1110,21 @@ export async function toggleStudioAutoAnswer(enabled: boolean): Promise<StudioLi
 
 export async function replyStudioChatQuestion(
   messageId: string,
-  activeSymbol: string
-): Promise<{ message: StudioChatMessage; state: StudioLiveChatState }> {
+  activeSymbol: string,
+  options?: {
+    focusMode?: 'AUTO' | 'CHART' | 'AGENTS' | 'NEWS';
+    chartContext?: import('../types/terminal').StudioChartQaContext | null;
+  }
+): Promise<{ message: import('../types/terminal').StudioChatMessage; state: StudioLiveChatState }> {
   const res = await fetch('/api/studio/chat/reply', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messageId, activeSymbol }),
+    body: JSON.stringify({
+      messageId,
+      activeSymbol,
+      focusMode: options?.focusMode || 'AUTO',
+      chartContext: options?.chartContext || null,
+    }),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -823,45 +1133,91 @@ export async function replyStudioChatQuestion(
   return json;
 }
 
-export async function fetchAgentConvergenceState(): Promise<AgentConvergenceState> {
-  const res = await fetch('/api/agents/convergence');
-  if (!res.ok) {
-    throw new Error(`Agenten-Konvergenz Abruf fehlgeschlagen (${res.status})`);
-  }
-  return res.json();
+export async function fetchMultiAgentDualLoopState(): Promise<MultiAgentDualLoopState> {
+  return cachedDeduplicatedGet<MultiAgentDualLoopState>(
+    'agents:dual-loop',
+    '/api/agents/dual-loop',
+    { ttlMs: 3000, errorMessage: 'Dual-Loop Status Abruf fehlgeschlagen.' }
+  );
 }
 
-export async function updateAgentConvergenceConfig(
-  patch: Partial<AgentExecutionConfig>
-): Promise<{ config: AgentExecutionConfig; state: AgentConvergenceState }> {
-  const res = await fetch('/api/agents/convergence/config', {
+export async function updateMultiAgentDualLoopConfig(
+  patch: Partial<MultiAgentDualLoopConfig>
+): Promise<{ config: MultiAgentDualLoopConfig; state: MultiAgentDualLoopState }> {
+  const res = await fetch('/api/agents/dual-loop/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(json?.error || `Agenten-Konfiguration fehlgeschlagen (${res.status})`);
+    throw new Error(json?.error || `Konfiguration fehlgeschlagen (${res.status})`);
   }
   return json;
 }
 
-export async function evaluateAgentConvergenceNow(payload: {
+export async function runDualLoopDebateNow(payload: {
   activeSymbol: string;
-  teleprompterScript: string;
-  trigger: AgentConvergenceTrigger;
+  headline?: string;
+  newsSource?: string;
+  trigger: DualLoopTrigger;
   strategyId?: string;
   initialCapital?: number;
-}): Promise<{ decision: AgentConvergenceDecision; state: AgentConvergenceState }> {
-  const res = await fetch('/api/agents/convergence/evaluate', {
+}): Promise<{ decision: NewsDebateDecision; state: MultiAgentDualLoopState; deduplicated?: boolean }> {
+  const res = await fetch('/api/agents/dual-loop/debate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(json?.error || `Agenten-Synthese fehlgeschlagen (${res.status})`);
+    throw new Error(json?.error || `News-Debatte fehlgeschlagen (${res.status})`);
   }
   return json;
 }
+
+export async function runDualLoopHindsightAuditNow(
+  activeSymbol: string
+): Promise<{ audit: MissedOpportunityAudit; state: MultiAgentDualLoopState }> {
+  const res = await fetch('/api/agents/dual-loop/hindsight', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ activeSymbol }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `Hindsight-Audit fehlgeschlagen (${res.status})`);
+  }
+  return json;
+}
+
+export async function toggleDualLoopLessonArmed(
+  lessonId: string,
+  armed?: boolean
+): Promise<{ lesson: AgentLessonRule; state: MultiAgentDualLoopState }> {
+  const res = await fetch(`/api/agents/dual-loop/lessons/${encodeURIComponent(lessonId)}/toggle`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(typeof armed === 'boolean' ? { armed } : {}),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `Regel-Toggle fehlgeschlagen (${res.status})`);
+  }
+  return json;
+}
+
+export async function deleteDualLoopLessonRule(
+  lessonId: string
+): Promise<{ deleted: boolean; state: MultiAgentDualLoopState }> {
+  const res = await fetch(`/api/agents/dual-loop/lessons/${encodeURIComponent(lessonId)}`, {
+    method: 'DELETE',
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `Regel-Löschung fehlgeschlagen (${res.status})`);
+  }
+  return json;
+}
+
 

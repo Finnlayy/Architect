@@ -75,7 +75,7 @@ export const TerminalPionexUniverseTab: React.FC<TerminalPionexUniverseTabProps>
   const [marketFilter, setMarketFilter] = useState<MarketFilter>('ALL');
   const [newsFilter, setNewsFilter] = useState<NewsFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [sortBy, setSortBy] = useState<'VOLUME' | 'CHANGE' | 'RVOL'>('VOLUME');
+  const [sortBy, setSortBy] = useState<'VOLUME' | 'CHANGE_5M' | 'CHANGE' | 'RVOL'>('VOLUME');
 
   const filteredTickers = useMemo(() => {
     const raw = pionexData?.tickers || [];
@@ -96,7 +96,9 @@ export const TerminalPionexUniverseTab: React.FC<TerminalPionexUniverseTabProps>
     });
 
     const sorted = [...filtered];
-    if (sortBy === 'CHANGE') {
+    if (sortBy === 'CHANGE_5M') {
+      sorted.sort((a, b) => Math.abs(b.change5mPct ?? 0) - Math.abs(a.change5mPct ?? 0));
+    } else if (sortBy === 'CHANGE') {
       sorted.sort((a, b) => Math.abs(b.change24hPct) - Math.abs(a.change24hPct));
     } else if (sortBy === 'RVOL') {
       sorted.sort((a, b) => b.rvolScore - a.rvolScore);
@@ -228,18 +230,25 @@ export const TerminalPionexUniverseTab: React.FC<TerminalPionexUniverseTabProps>
             <div className="flex items-center gap-2">
               <div className="flex items-center gap-1 text-[10px] font-mono">
                 <span className="text-[#566173]">SORT:</span>
-                {(['VOLUME', 'CHANGE', 'RVOL'] as const).map((mode) => (
+                {(
+                  [
+                    { id: 'VOLUME', label: 'VOLUME' },
+                    { id: 'CHANGE_5M', label: '5M IMPULS' },
+                    { id: 'CHANGE', label: '24H %' },
+                    { id: 'RVOL', label: 'RVOL' },
+                  ] as const
+                ).map((mode) => (
                   <button
-                    key={mode}
+                    key={mode.id}
                     type="button"
-                    onClick={() => setSortBy(mode)}
-                    className={`px-1.5 py-0.5 border text-[9px] ${
-                      sortBy === mode
+                    onClick={() => setSortBy(mode.id)}
+                    className={`px-1.5 py-0.5 border text-[9px] whitespace-nowrap ${
+                      sortBy === mode.id
                         ? 'border-[#00E5FF] text-[#00E5FF] bg-[#00E5FF]/10 font-bold'
                         : 'border-[#1B2230] text-[#8B95A5] hover:text-[#E6EDF3]'
                     }`}
                   >
-                    {mode}
+                    {mode.label}
                   </button>
                 ))}
               </div>
@@ -285,6 +294,7 @@ export const TerminalPionexUniverseTab: React.FC<TerminalPionexUniverseTabProps>
                   <tr>
                     <th className="py-1.5 px-2.5">PAAR / TYP</th>
                     <th className="py-1.5 px-2 text-right">PREIS</th>
+                    <th className="py-1.5 px-2 text-right">5M %</th>
                     <th className="py-1.5 px-2 text-right">24H %</th>
                     <th className="py-1.5 px-2 text-right">RANGE %</th>
                     <th className="py-1.5 px-2 text-right">24H VOL $</th>
@@ -318,6 +328,21 @@ export const TerminalPionexUniverseTab: React.FC<TerminalPionexUniverseTabProps>
                         </td>
                         <td className="py-1.5 px-2 text-right font-semibold">
                           ${formatPrice(t.price)}
+                        </td>
+                        <td
+                          className={`py-1.5 px-2 text-right font-bold ${
+                            typeof t.change5mPct !== 'number'
+                              ? 'text-[#566173]'
+                              : Math.abs(t.change5mPct) < 0.35
+                              ? 'text-[#8B95A5]'
+                              : t.change5mPct >= 0
+                              ? 'text-[#089981]'
+                              : 'text-[#F23645]'
+                          }`}
+                        >
+                          {typeof t.change5mPct === 'number'
+                            ? `${t.change5mPct >= 0 ? '+' : ''}${t.change5mPct.toFixed(2)}%`
+                            : '—'}
                         </td>
                         <td
                           className={`py-1.5 px-2 text-right font-bold ${

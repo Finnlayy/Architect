@@ -66,6 +66,7 @@ let totalCachedBytes = 0;
 const sharedClients = new Map<string, GoogleGenAI>();
 let lastApiKeyUsed = '';
 let preferredAttemptIdx = 0;
+let googleTtsQuotaBlockedUntilMs = 0;
 
 function getGeminiClient(apiVersion?: 'v1beta' | 'v1alpha'): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -184,6 +185,14 @@ export async function synthesizeWithGoogleTts(
       ok: false,
       statusCode: 503,
       reason: 'GEMINI_API_KEY ist auf dem Server nicht konfiguriert.',
+    };
+  }
+
+  if (Date.now() < googleTtsQuotaBlockedUntilMs) {
+    return {
+      ok: false,
+      statusCode: 429,
+      reason: 'Google TTS Spar-Pause nach 429/Quota aktiv — Browser-TTS wird genutzt.',
     };
   }
 
@@ -334,6 +343,13 @@ export async function synthesizeWithGoogleTts(
           ? err.status
           : 502;
       lastErrMessage = err?.message || 'Google Natural Voice API Fehler.';
+      if (
+        lastErrStatus === 429 ||
+        /RESOURCE_EXHAUSTED|quota/i.test(lastErrMessage)
+      ) {
+        googleTtsQuotaBlockedUntilMs = Date.now() + 10 * 60_000;
+        break;
+      }
       const isSchemaOrModelMismatch =
         lastErrStatus === 400 ||
         lastErrStatus === 404 ||
