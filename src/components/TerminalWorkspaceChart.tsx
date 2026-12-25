@@ -1124,24 +1124,6 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
     return out;
   }, [viewMode, visibleCandles, equityCurve, formatXAxisLabel]);
 
-  if (!visibleCandles.length) {
-    return (
-      <div
-        className={`flex-1 bg-[#07090E] border-b border-[#1B2230] flex flex-col items-center justify-center p-6 text-center ${
-          broadcastMode ? 'min-h-[295px]' : 'min-h-[445px]'
-        }`}
-      >
-        <AlertCircle className="w-6 h-6 text-[#8B95A5] mb-2" />
-        <div className="text-xs font-semibold text-[#E6EDF3]">
-          Keine OHLCV-Kerzendaten für {symbol} ({timeframe}) geladen
-        </div>
-        <div className="text-[11px] text-[#8B95A5] mt-1">
-          Wähle links ein Symbol aus der Schnellauswahl oder dem Screener aus.
-        </div>
-      </div>
-    );
-  }
-
   // SVG coordinate constants aliases for render readability
   const W = svgW;
   const H = svgH;
@@ -1365,6 +1347,24 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
         onToggle: () => handleToggleCatalogIndicator(item.id),
       }));
   }, [blueprintIndicators, indicatorActiveMap, handleToggleCatalogIndicator]);
+
+  if (!visibleCandles.length) {
+    return (
+      <div
+        className={`flex-1 bg-[#07090E] border-b border-[#1B2230] flex flex-col items-center justify-center p-6 text-center ${
+          broadcastMode ? 'min-h-[295px]' : 'min-h-[445px]'
+        }`}
+      >
+        <AlertCircle className="w-6 h-6 text-[#8B95A5] mb-2" />
+        <div className="text-xs font-semibold text-[#E6EDF3]">
+          Keine OHLCV-Kerzendaten für {symbol} ({timeframe}) geladen
+        </div>
+        <div className="text-[11px] text-[#8B95A5] mt-1">
+          Wähle links ein Symbol aus der Schnellauswahl oder dem Screener aus.
+        </div>
+      </div>
+    );
+  }
 
   const activeOverlayCount =
     (showEma ? 1 : 0) +
