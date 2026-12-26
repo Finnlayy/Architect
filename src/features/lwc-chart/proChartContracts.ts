@@ -1,5 +1,6 @@
 import type { SanitizedBar } from './lwcDataSanitizer';
 import type { TensorSampleRecord } from '../../shared/tensorLoopContracts';
+import type { PendingConfirmationItem } from '../../services/voiceCommentatorService';
 
 /* ============================================================================
  * OMEGA NIO — PRO CHART CONTRACTS & MAX-REASONING PSEUDOCODE BLUEPRINTS
@@ -21,7 +22,8 @@ import type { TensorSampleRecord } from '../../shared/tensorLoopContracts';
 
 export type ClosedLoopMarkerOutcome =
   | 'invalid_step1' // Strictly hidden — NEVER rendered on chart
-  | 'invalid_step2' // Background Closed-Loop / Step 2 invalidated -> ORANGE dot
+  | 'invalid_step2' // Invalidated after Step 1 -> hidden as well, NEVER rendered on chart
+  | 'step2_pending' // Bars 1+2 confirmed, bar 3 still open -> FADED arrow labelled 2/3
   | 'step3_blue'    // Reached Step 3 (active / XGB-filtered at Step 3) -> BLUE dot
   | 'passed_green'; // Passed all 3 bars & released -> GLOWING GREEN dot
 
@@ -62,9 +64,9 @@ export interface ClosedLoopDotVisualSpec {
   badgeClass: string;
 }
 
-/** Strict filter: Step 1 invalidations are NEVER rendered on the chart. */
+/** Strict filter: a breakout that became invalid at any step is NEVER rendered on the chart. */
 export function shouldRenderClosedLoopMarker(marker: ClosedLoopChartMarker): boolean {
-  return marker.outcome !== 'invalid_step1';
+  return marker.outcome !== 'invalid_step1' && marker.outcome !== 'invalid_step2';
 }
 
 export function getClosedLoopDotSpec(outcome: ClosedLoopMarkerOutcome): ClosedLoopDotVisualSpec {
@@ -85,6 +87,14 @@ export function getClosedLoopDotSpec(outcome: ClosedLoopMarkerOutcome): ClosedLo
         label: 'SCHRITT 3 (XGB / PRÜFUNG)',
         badgeClass: 'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#7DD3FC]',
       };
+    case 'step2_pending':
+      return {
+        fill: '#94A3B8',
+        ring: '#CBD5E1',
+        glow: 'none',
+        label: 'SCHRITT 2/3 · WARTET AUF BAR 3',
+        badgeClass: 'border-[#94A3B8]/60 bg-[#94A3B8]/10 text-[#CBD5E1]',
+      };
     case 'invalid_step2':
     default:
       return {
@@ -99,6 +109,63 @@ export function getClosedLoopDotSpec(outcome: ClosedLoopMarkerOutcome): ClosedLo
 
 function normalizeSym(raw: string): string {
   return (raw || '').replace(/[/\-_:\s]/g, '').toUpperCase().replace(/^XBT/, 'BTC');
+}
+
+function isSameSymbol(a: string, b: string): boolean {
+  return !a || !b || a === b || a.includes(b) || b.includes(a);
+}
+
+/**
+ * Maps running 3-bar checks onto the chart. Only checks with bar 2 confirmed are
+ * shown; a check that fails or finishes leaves `pending` and its arrow disappears.
+ */
+export function mapPendingConfirmationsToChartMarkers(
+  pending: PendingConfirmationItem[],
+  symbol: string,
+  bars: SanitizedBar[]
+): ClosedLoopChartMarker[] {
+  if (!pending.length || !bars.length) return [];
+  const targetSym = normalizeSym(symbol);
+  const out: ClosedLoopChartMarker[] = [];
+
+  for (const p of pending) {
+    if (p.status !== 'PENDING' || p.validBars !== 2) continue;
+    if (!isSameSymbol(normalizeSym(p.symbol), targetSym)) continue;
+
+    const createdSec = Math.floor(p.createdAt / 1000);
+    let bar = bars[0];
+    for (const b of bars) {
+      if (Number(b.time) > createdSec) break;
+      bar = b;
+    }
+
+    out.push({
+      id: p.id,
+      symbol: p.symbol,
+      barTimeSec: Number(bar.time),
+      anchorPrice: p.anchorPrice,
+      bar3Price: p.currentPrice,
+      direction: p.direction,
+      outcome: 'step2_pending',
+      probability: 0, // Not scored before bar 3; the card shows a dash
+      threshold: 0,
+      modelVersion: 0,
+      bar3MovePct: p.moveFromAnchorPct,
+      outcome15mPct: null,
+      finalLabel: null,
+      sourceLabel: p.sourceLabel,
+      headline: p.headline,
+      reason: 'Schritt 2 von 3 bestätigt. Noch kein Signal, Bar 3 steht aus.',
+      createdAtMs: p.createdAt,
+      barChecks: [
+        { barIndex: 1, status: 'PASS', movePct: null, checkedAtMs: p.createdAt },
+        { barIndex: 2, status: 'PASS', movePct: p.moveBar2Pct ?? null, checkedAtMs: null },
+        { barIndex: 3, status: 'PENDING', movePct: null, checkedAtMs: null },
+      ],
+    });
+  }
+
+  return out;
 }
 
 /**
@@ -124,15 +191,7 @@ export function mapTensorSamplesToChartMarkers(
 
   for (const s of samples) {
     const sampleSym = normalizeSym(s.symbol);
-    if (
-      sampleSym &&
-      targetSym &&
-      sampleSym !== targetSym &&
-      !sampleSym.includes(targetSym) &&
-      !targetSym.includes(sampleSym)
-    ) {
-      continue;
-    }
+    if (!isSameSymbol(sampleSym, targetSym)) continue;
 
     const createdSec = Math.floor(s.createdAt / 1000);
     if (createdSec < minBarSec - barStepSec * 2 || createdSec > maxBarSec + barStepSec * 2) {
@@ -157,7 +216,7 @@ export function mapTensorSamplesToChartMarkers(
     } else if (s.decision === 'BLOCKED_MODEL') {
       outcome = 'step3_blue';
     } else {
-      // Distinguish Step 1 invalidation (hidden) vs Step 2 / Closed-Loop background invalidation (orange)
+      // Distinguish Step 1 invalidation vs Step 2 / Closed-Loop background invalidation (both hidden)
       const elapsedSec = Array.isArray(s.features) ? Number(s.features[10] ?? 90) : 90;
       const reasonLower = (s.reason || '').toLowerCase();
       if (reasonLower.includes('bar 1') || reasonLower.includes('schritt 1') || elapsedSec < 35) {
@@ -230,7 +289,7 @@ export function mapTensorSamplesToChartMarkers(
 
 /**
  * Explicitly labeled UI-Preview markers ONLY shown when the user toggles
- * "UI-Vorschau (Grün/Blau/Orange)" in the Object Tree to inspect dot styling
+ * "UI-Vorschau (Schritt 2/Blau/Grün)" in the Object Tree to inspect dot styling
  * and detail popovers before live 3-bar signals arrive.
  */
 export function buildClosedLoopUiPreviewMarkers(
@@ -238,37 +297,37 @@ export function buildClosedLoopUiPreviewMarkers(
   symbol: string
 ): ClosedLoopChartMarker[] {
   if (bars.length < 18) return [];
-  const idxOrange = Math.max(2, bars.length - 16);
+  const idxStep2 = Math.max(2, bars.length - 16);
   const idxBlue = Math.max(4, bars.length - 10);
   const idxGreen = Math.max(6, bars.length - 4);
 
-  const bOrange = bars[idxOrange];
+  const bStep2 = bars[idxStep2];
   const bBlue = bars[idxBlue];
   const bGreen = bars[idxGreen];
 
   return [
     {
-      id: 'ui-preview-orange',
+      id: 'ui-preview-step2',
       symbol,
-      barTimeSec: Number(bOrange.time),
-      anchorPrice: bOrange.open,
-      bar3Price: bOrange.close,
+      barTimeSec: Number(bStep2.time),
+      anchorPrice: bStep2.open,
+      bar3Price: bStep2.close,
       direction: 'DOWN',
-      outcome: 'invalid_step2',
-      probability: 0.34,
-      threshold: 0.55,
-      modelVersion: 1,
-      bar3MovePct: -0.18,
+      outcome: 'step2_pending',
+      probability: 0,
+      threshold: 0,
+      modelVersion: 0,
+      bar3MovePct: 0.18,
       outcome15mPct: null,
-      finalLabel: 0,
+      finalLabel: null,
       sourceLabel: 'UI-VORSCHAU',
-      headline: 'Vorschau: Closed-Loop in Schritt 2 / Hintergrund invalidiert',
-      reason: 'UI-Vorschau (kein Live-Signal): Ausbruch nach Bar 2 zurückgelaufen.',
-      createdAtMs: Number(bOrange.time) * 1000,
+      headline: 'Vorschau: Schritt 2 bestätigt, Schritt 3 offen',
+      reason: 'UI-Vorschau (kein Live-Signal): Bar 3 steht aus.',
+      createdAtMs: Number(bStep2.time) * 1000,
       barChecks: [
-        { barIndex: 1, status: 'PASS', movePct: 0.14, checkedAtMs: Number(bOrange.time) * 1000 - 60_000 },
-        { barIndex: 2, status: 'FAIL', movePct: -0.18, checkedAtMs: Number(bOrange.time) * 1000 - 30_000 },
-        { barIndex: 3, status: 'FAIL', movePct: null, checkedAtMs: null },
+        { barIndex: 1, status: 'PASS', movePct: 0.14, checkedAtMs: Number(bStep2.time) * 1000 - 60_000 },
+        { barIndex: 2, status: 'PASS', movePct: 0.18, checkedAtMs: Number(bStep2.time) * 1000 - 30_000 },
+        { barIndex: 3, status: 'PENDING', movePct: null, checkedAtMs: null },
       ],
       isUiPreview: true,
     },
@@ -333,7 +392,7 @@ export interface ClosedLoopMarkerEngineContract {
    *    poll/SSE `/api/tensor-loop/state` on bar close (never busy-loop).
    * 2. Track intermediate bar-stage state transitions per signal ID:
    *    - On Step 1 failure: set `outcome = 'invalid_step1'` -> MUST NOT render dot.
-   *    - On Step 2 failure OR Layer-2 background invalidation: set `outcome = 'invalid_step2'` -> ORANGE dot.
+   *    - On Step 2 failure OR Layer-2 background invalidation: set `outcome = 'invalid_step2'` -> MUST NOT render dot.
    *    - On Step 3 active check OR Layer-1 XGBoost hold: set `outcome = 'step3_blue'` -> BLUE dot.
    *    - On Step 3 pass + release: set `outcome = 'passed_green'` -> GLOWING GREEN dot.
    * 3. Anchor dot coordinate `(x, y)` on exact `barTimeSec` via `timeScale().timeToCoordinate(t)`:

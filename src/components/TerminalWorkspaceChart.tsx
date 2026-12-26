@@ -81,6 +81,7 @@ import {
   PIONEX_DRAWING_TOOL_GROUPS,
   PIONEX_INDICATOR_CATALOG,
   buildClosedLoopUiPreviewMarkers,
+  mapPendingConfirmationsToChartMarkers,
   mapTensorSamplesToChartMarkers,
   type ChartDrawingObject,
   type ChartPriceBasis,
@@ -90,6 +91,11 @@ import {
   type MtfTimeframeId,
   type PionexChartStyle,
 } from '../features/lwc-chart/proChartContracts';
+
+import {
+  voiceCommentatorService,
+  type PendingConfirmationItem,
+} from '../services/voiceCommentatorService';
 
 const PREDICTION30M_PREFS_KEY = 'omega_prediction30m_prefs_v1';
 
@@ -348,6 +354,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
 
   // Sub-Design A: Closed-Loop 3-Bar Chart Markers & Detail Popover State
   const [tensorLoopState, setTensorLoopState] = useState<TensorLoopStateResponse | null>(null);
+  const [step2Pending, setStep2Pending] = useState<PendingConfirmationItem[]>([]);
   const [showClosedLoopDots, setShowClosedLoopDots] = useState<boolean>(true);
   const [closedLoopUiPreview, setClosedLoopUiPreview] = useState<boolean>(false);
   const [selectedClosedLoopMarkerId, setSelectedClosedLoopMarkerId] = useState<string | null>(null);
@@ -457,6 +464,27 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
       window.clearInterval(id);
     };
   }, [viewMode, symbol]);
+
+  // Running 3-bar checks with bar 2 confirmed -> faded 2/3 arrow
+  useEffect(
+    () =>
+      voiceCommentatorService.subscribe((snap) => {
+        const next = snap.pendingConfirmations.filter((p) => p.validBars === 2);
+        setStep2Pending((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
+      }),
+    []
+  );
+
+  // A finished check is scored on the server: fetch it right away instead of on the next 15 s poll
+  const step2Ids = step2Pending.map((p) => p.id).join(',');
+  useEffect(() => {
+    if (viewMode !== 'PRICE') return;
+    const id = window.setTimeout(async () => {
+      const st = await fetchTensorLoopState();
+      if (st) setTensorLoopState(st);
+    }, 1_500);
+    return () => window.clearTimeout(id);
+  }, [step2Ids, viewMode]);
 
   useEffect(() => {
     setSelectedClosedLoopMarkerId(null);
@@ -1216,10 +1244,13 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   }, [tensorLoopState, symbol, sanitizedLwcBars]);
 
   const effectiveClosedLoopMarkers = useMemo(() => {
-    if (!closedLoopUiPreview) return liveClosedLoopMarkers;
-    const preview = buildClosedLoopUiPreviewMarkers(sanitizedLwcBars, symbol);
-    return [...liveClosedLoopMarkers, ...preview];
-  }, [liveClosedLoopMarkers, closedLoopUiPreview, sanitizedLwcBars, symbol]);
+    const live = [
+      ...liveClosedLoopMarkers,
+      ...mapPendingConfirmationsToChartMarkers(step2Pending, symbol, sanitizedLwcBars),
+    ];
+    if (!closedLoopUiPreview) return live;
+    return [...live, ...buildClosedLoopUiPreviewMarkers(sanitizedLwcBars, symbol)];
+  }, [liveClosedLoopMarkers, step2Pending, closedLoopUiPreview, sanitizedLwcBars, symbol]);
 
   const handleToggleDrawingFlag = useCallback((key: keyof DrawingToolbarFlags) => {
     setDrawingFlags((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -2404,7 +2435,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
             <button
               type="button"
               onClick={() => setClosedLoopUiPreview((v) => !v)}
-              title="Closed-Loop 3-Bar Chart-Punkte (Klick für UI-Vorschau von Grün/Blau/Orange)"
+              title="Closed-Loop 3-Bar Chart-Punkte (Klick für UI-Vorschau von Schritt 2/Blau/Grün)"
               className={`flex items-center gap-1.5 px-1.5 py-0.2 border transition-colors cursor-pointer ${
                 closedLoopUiPreview
                   ? 'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#7DD3FC]'

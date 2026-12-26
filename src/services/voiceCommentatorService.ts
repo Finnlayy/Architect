@@ -108,6 +108,7 @@ export interface PendingConfirmationItem {
   anchorPrice: number;
   currentPrice: number;
   moveFromAnchorPct: number;
+  moveBar2Pct?: number;
   createdAt: number;
   nextCheckDueAt: number;
   headline: string;
@@ -882,6 +883,7 @@ class LiveVoiceCommentatorService {
         anchorPrice: p.anchorPrice,
         currentPrice: p.currentPrice,
         moveFromAnchorPct: p.moveFromAnchorPct,
+        moveBar2Pct: p.moveBar2Pct,
         createdAt: p.createdAt,
         nextCheckDueAt: p.nextCheckDueAt,
         headline: p.headline,

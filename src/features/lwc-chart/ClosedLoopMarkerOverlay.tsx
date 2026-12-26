@@ -131,6 +131,7 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
         const spec = getClosedLoopDotSpec(marker.outcome);
         const isSelected = marker.id === selectedMarkerId;
         const isGreen = marker.outcome === 'passed_green';
+        const isStep2 = marker.outcome === 'step2_pending';
         const isUp = marker.direction === 'UP';
         const size = isSelected ? 18 : 15;
 
@@ -144,7 +145,7 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
               e.stopPropagation();
               onSelectMarker(isSelected ? null : marker.id);
             }}
-            title={`${spec.label} · Ausbruch ${isUp ? 'HOCH ↑' : 'RUNTER ↓'} · p(Valid) ${(marker.probability * 100).toFixed(0)}% (Klick für Details)`}
+            title={`${spec.label} · Ausbruch ${isUp ? 'HOCH ↑' : 'RUNTER ↓'}${isStep2 ? '' : ` · p(Valid) ${(marker.probability * 100).toFixed(0)}%`} (Klick für Details)`}
             className="absolute pointer-events-auto group flex items-center justify-center w-6 h-6 -ml-3 -mt-3 focus:outline-none cursor-pointer"
             style={{
               transform: `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`,
@@ -164,9 +165,7 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
               className={`relative transition-transform duration-150 ${
                 isSelected ? 'scale-115' : 'group-hover:scale-120'
               }`}
-              style={{
-                filter: `drop-shadow(0 0 4px ${spec.fill})`,
-              }}
+              style={isStep2 ? { opacity: 0.5 } : { filter: `drop-shadow(0 0 4px ${spec.fill})` }}
               aria-hidden="true"
             >
               {isUp ? (
@@ -187,6 +186,11 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
                 />
               )}
             </svg>
+            {isStep2 && (
+              <span className="absolute left-full -ml-0.5 font-mono text-[9px] font-semibold leading-none text-[#CBD5E1]">
+                2/3
+              </span>
+            )}
           </button>
         );
       })}
@@ -200,6 +204,7 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
         const left = Math.max(8, Math.min(plotW - popW - 8, x > plotW * 0.58 ? x - popW - 14 : x + 14));
         const top = Math.max(8, Math.min(plotH - popH - 8, y - 28));
         const isUp = marker.direction === 'UP';
+        const isStep2 = marker.outcome === 'step2_pending';
 
         return (
           <div
@@ -300,20 +305,22 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
                 <span className="text-[#64748B]">Tensor p(Valid)</span>
                 <span
                   className={
-                    marker.probability >= marker.threshold
+                    isStep2
+                      ? 'text-[#64748B]'
+                      : marker.probability >= marker.threshold
                       ? 'text-[#4ADE80] font-semibold'
                       : 'text-[#38BDF8] font-semibold'
                   }
                 >
-                  {(marker.probability * 100).toFixed(1)}%
+                  {isStep2 ? '—' : `${(marker.probability * 100).toFixed(1)}%`}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[#64748B]">XGB Schwelle</span>
-                <span className="text-[#CBD5E1]">{(marker.threshold * 100).toFixed(0)}%</span>
+                <span className="text-[#CBD5E1]">{isStep2 ? '—' : `${(marker.threshold * 100).toFixed(0)}%`}</span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#64748B]">Anker → Bar 3</span>
+                <span className="text-[#64748B]">{isStep2 ? 'Anker → Jetzt' : 'Anker → Bar 3'}</span>
                 <span className="text-[#CBD5E1]">
                   {formatLwcPrice(marker.anchorPrice)} → {formatLwcPrice(marker.bar3Price)}
                 </span>
