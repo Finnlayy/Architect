@@ -202,14 +202,6 @@ export const EquityDrawdownHeatmap: React.FC<EquityDrawdownHeatmapProps> = React
     return { text: 'KRITISCHER DRAWDOWN', color: 'text-[#F23645] bg-[#F23645]/20 border-[#F23645]/40 animate-pulse' };
   };
 
-  if (!enrichedData.length) {
-    return (
-      <div className="bg-[#07090E] border border-[#1B2230] p-4 text-center text-xs text-[#8B95A5]">
-        Keine Equity-Kurvendaten verfügbar. Führe einen Backtest aus, um die Drawdown-Heatmap zu visualisieren.
-      </div>
-    );
-  }
-
   // Dimensions for Chart
   const W = 900;
   const H = 220;
@@ -277,6 +269,14 @@ export const EquityDrawdownHeatmap: React.FC<EquityDrawdownHeatmapProps> = React
     path += ' Z';
     return path;
   }, [enrichedData, showUnderwaterFill, eqMinBounded, eqRange]);
+
+  if (!enrichedData.length) {
+    return (
+      <div className="bg-[#07090E] border border-[#1B2230] p-4 text-center text-xs text-[#8B95A5]">
+        Keine Equity-Kurvendaten verfügbar. Führe einen Backtest aus, um die Drawdown-Heatmap zu visualisieren.
+      </div>
+    );
+  }
 
   // Selected or Hovered Point
   const activePt = hoveredIdx !== null && enrichedData[hoveredIdx] ? enrichedData[hoveredIdx] : enrichedData[enrichedData.length - 1];

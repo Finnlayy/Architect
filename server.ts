@@ -21,6 +21,11 @@ process.on('uncaughtException', (err) => {
 process.on('unhandledRejection', (reason: any) => {
   console.error('[24/7 Watchdog] Caught unhandledRejection (server kept alive):', reason?.message || reason);
 });
+import { installGeminiFreeTierGuard } from './src/server/geminiFreeTierGuard';
+import { getPionexStreamPrice, getPionexStreamStatus, PIONEX_STREAM_SYMBOLS, startPionexStream } from './src/server/pionexStream.ts';
+import { baseAssetOf, fetchLiveOrderBook, getLiveQuote, startLiveQuotes } from './src/server/liveQuotes.ts';
+
+installGeminiFreeTierGuard();
 import { KRAKEN_TOOLS_CATALOG } from './src/data/krakenToolsCatalog';
 import {
   KRAKEN_TOP_LEVEL_COMMANDS,
@@ -46,6 +51,7 @@ import {
 } from './src/server/omegaAgent.ts';
 import {
   fetchCascadedMarketData,
+  resolveInstrumentMeta,
   runStrategyBacktest,
   runScheduledScreenerCycle,
   getScreenerScheduleStatus,
@@ -72,8 +78,10 @@ import {
   StrategyPaperBook,
   sanitizeStrategyId,
   getOrCreateStrategyPaperBook,
-  hydrateStrategyBookFromExternalRedis,
   saveStrategyPaperBook,
+  startPaperRedis,
+  paperStoreProblem,
+  isFillStored,
   resetStrategyPaperBook,
   updateStrategyPaperBookCapital,
   setStrategyPaperBracket,
@@ -83,6 +91,13 @@ import {
   getRedisLakeMeta,
   sanitizeCorruptedPaperBooks,
 } from './src/server/redisPaperLake.ts';
+import {
+  applyLiveToBook,
+  getPineLiveSession,
+  startPineLive,
+  stopPineLive,
+  tickPineLive,
+} from './src/server/pineLive.ts';
 import {
   generateLiveAnchorCommentary,
   getVoiceAgentMemoryState,
@@ -102,6 +117,8 @@ import {
   fetchFinanceNewsFeed,
   prunePionexAndNewsCaches,
   getPionexMemoryStats,
+  getCachedPionexTickerPrice,
+  toPionexApiSymbol,
 } from './src/server/pionexAndNewsEngine.ts';
 import {
   getQwenTtsStatus,
@@ -263,7 +280,7 @@ const marketsState: Record<string, MarketState> = {
     bids: [],
     asks: [],
     recentTrades: [],
-    lastUpdated: Date.now(),
+    lastUpdated: 0, // start value, not a live price
   },
   'ETH/USD': {
     symbol: 'ETH/USD',
@@ -277,7 +294,7 @@ const marketsState: Record<string, MarketState> = {
     bids: [],
     asks: [],
     recentTrades: [],
-    lastUpdated: Date.now(),
+    lastUpdated: 0, // start value, not a live price
   },
   'SOL/USD': {
     symbol: 'SOL/USD',
@@ -291,7 +308,7 @@ const marketsState: Record<string, MarketState> = {
     bids: [],
     asks: [],
     recentTrades: [],
-    lastUpdated: Date.now(),
+    lastUpdated: 0, // start value, not a live price
   },
   'NIO/USD': {
     symbol: 'NIO/USD',
@@ -302,20 +319,10 @@ const marketsState: Record<string, MarketState> = {
     volume24h: 12500000,
     spread: 0.01,
     spreadBps: 17.2,
-    bids: [
-      { price: 5.81, size: 2400, total: 2400 },
-      { price: 5.80, size: 3100, total: 5500 },
-      { price: 5.79, size: 1850, total: 7350 },
-    ],
-    asks: [
-      { price: 5.82, size: 1950, total: 1950 },
-      { price: 5.83, size: 2800, total: 4750 },
-      { price: 5.84, size: 3400, total: 8150 },
-    ],
-    recentTrades: [
-      { id: 'NIO-1', price: 5.82, size: 500, side: 'BUY', timestamp: Date.now() - 400 },
-    ],
-    lastUpdated: Date.now(),
+    bids: [],
+    asks: [],
+    recentTrades: [],
+    lastUpdated: 0, // start value, not a live price
   },
   'HYPE/USD': {
     symbol: 'HYPE/USD',
@@ -326,20 +333,10 @@ const marketsState: Record<string, MarketState> = {
     volume24h: 34000000,
     spread: 0.01,
     spreadBps: 1.3,
-    bids: [
-      { price: 77.57, size: 85, total: 85 },
-      { price: 77.56, size: 120, total: 205 },
-      { price: 77.55, size: 95, total: 300 },
-    ],
-    asks: [
-      { price: 77.58, size: 90, total: 90 },
-      { price: 77.59, size: 140, total: 230 },
-      { price: 77.60, size: 110, total: 340 },
-    ],
-    recentTrades: [
-      { id: 'HYPE-1', price: 77.58, size: 25, side: 'BUY', timestamp: Date.now() - 300 },
-    ],
-    lastUpdated: Date.now(),
+    bids: [],
+    asks: [],
+    recentTrades: [],
+    lastUpdated: 0, // start value, not a live price
   },
 };
 
@@ -377,86 +374,7 @@ export interface SwarmBotServerState {
   };
 }
 
-const swarmBotsServerState: SwarmBotServerState[] = [
-  {
-    id: 'BOT-7742',
-    name: 'DCA Bot Alpha',
-    exchange: 'Kraken Futures',
-    status: 'active',
-    pair: 'BTC/USD',
-    currentPrice: 76767.0,
-    entryPrice: 75400.0,
-    direction: 'LONG',
-    leverage: 75,
-    unrealizedPnL: { value: 162.24, percentage: 216.58 },
-    metrics: { investment: 500.0, realizedProfit: 84.2, dcaOrdersTriggered: 247 },
-  },
-  {
-    id: 'BOT-9104',
-    name: 'Alpha-Momentum Worker',
-    exchange: 'Kraken Futures (PF_XBTUSD)',
-    status: 'active',
-    pair: 'BTC/USD',
-    currentPrice: 76767.0,
-    entryPrice: 75200.0,
-    direction: 'LONG',
-    leverage: 25,
-    unrealizedPnL: { value: 520.84, percentage: 52.08 },
-    metrics: { investment: 1000.0, realizedProfit: 74.5, dcaOrdersTriggered: 89 },
-  },
-  {
-    id: 'BOT-3382',
-    name: 'Sigma Mean-Reversion Bot',
-    exchange: 'Kraken Futures (PF_ETHUSD)',
-    status: 'active',
-    pair: 'ETH/USD',
-    currentPrice: 2477.0,
-    entryPrice: 2440.0,
-    direction: 'LONG',
-    leverage: 50,
-    unrealizedPnL: { value: 227.46, percentage: 75.82 },
-    metrics: { investment: 300.0, realizedProfit: 28.9, dcaOrdersTriggered: 112 },
-  },
-  {
-    id: 'BOT-5519',
-    name: 'Deep-RL Arbitrage Bot',
-    exchange: 'Kraken Futures (PF_SOLUSD)',
-    status: 'active',
-    pair: 'SOL/USD',
-    currentPrice: 99.70,
-    entryPrice: 97.50,
-    direction: 'LONG',
-    leverage: 20,
-    unrealizedPnL: { value: 90.26, percentage: 45.13 },
-    metrics: { investment: 200.0, realizedProfit: 19.8, dcaOrdersTriggered: 64 },
-  },
-  {
-    id: 'BOT-1083',
-    name: 'Microstructure Scalp Bot',
-    exchange: 'Kraken Spot / Margin',
-    status: 'active',
-    pair: 'BTC/USD',
-    currentPrice: 76767.0,
-    entryPrice: 75200.0,
-    direction: 'LONG',
-    leverage: 10,
-    unrealizedPnL: { value: 24.07, percentage: 30.09 },
-    metrics: { investment: 80.0, realizedProfit: 6.15, dcaOrdersTriggered: 38 },
-  },
-  {
-    id: 'BOT-6621',
-    name: 'Gamma Hedging Worker',
-    exchange: 'Kraken Derivatives / Futures',
-    status: 'active',
-    pair: 'ETH/USD',
-    currentPrice: 2477.0,
-    entryPrice: 2510.0,
-    direction: 'SHORT',
-    leverage: 20,
-    unrealizedPnL: { value: 39.44, percentage: 26.29 },
-    metrics: { investment: 150.0, realizedProfit: 14.2, dcaOrdersTriggered: 42 },
-  },
-];
+const swarmBotsServerState: SwarmBotServerState[] = [];
 
 const swarmWsClients = new Set<WebSocket>();
 
@@ -1980,7 +1898,8 @@ app.post('/api/studio/chat/reply', async (req: Request, res: Response) => {
       ...snapshot,
       focusMode,
       chartContext,
-      agentDecision: getMultiAgentDualLoopState().latestDebate,
+      agentDecision:
+        getMultiAgentDualLoopState().debateHistory.find((d) => isSameInstrument(d.symbol, activeSymbol)) || null,
     });
     res.json({
       message: updated,
@@ -1995,7 +1914,7 @@ app.post('/api/studio/chat/reply', async (req: Request, res: Response) => {
 // 3g. Dual-Loop Multi-Agent System: News Debates & CCXT vs. Pionex Lead-Lag Learning
 interface PaperSanityCheckResult {
   ok: boolean;
-  code?: 'INVALID_PRICE' | 'PRICE_SANITY_GUARD' | 'SIZE_SANITY_GUARD' | 'PHANTOM_JUMP_GUARD';
+  code?: 'STORE_OFFLINE' | 'NO_LIVE_PRICE' | 'INVALID_PRICE' | 'PRICE_SANITY_GUARD' | 'SIZE_SANITY_GUARD' | 'PHANTOM_JUMP_GUARD';
   reason?: string;
   referencePrice: number;
 }
@@ -2011,6 +1930,20 @@ function validatePaperExecutionPlausibility(params: {
 }): PaperSanityCheckResult {
   const cleanPair = params.symbol.toUpperCase().trim();
   const refPrice = getKrakenMarketPrice(cleanPair);
+
+  const storeProblem = paperStoreProblem();
+  if (storeProblem) {
+    return { ok: false, code: 'STORE_OFFLINE', reason: storeProblem, referencePrice: refPrice };
+  }
+
+  if (refPrice <= 0) {
+    return {
+      ok: false,
+      code: 'NO_LIVE_PRICE',
+      reason: `Kein Live-Kurs für ${cleanPair}. Ohne echten Kurs wird keine Order ausgeführt.`,
+      referencePrice: 0,
+    };
+  }
 
   if (!Number.isFinite(params.execPrice) || params.execPrice <= 0) {
     return {
@@ -2156,10 +2089,10 @@ function executeDualLoopPaperOrder(params: {
   const existingPos = book.positions.find((p) => p.pair === cleanPair);
 
   const authoritativePrice = getKrakenMarketPrice(cleanPair);
-  const execPrice =
-    Number.isFinite(setup.entryPrice) && setup.entryPrice > 0
-      ? setup.entryPrice
-      : authoritativePrice;
+  if (authoritativePrice <= 0) {
+    return buildRecord('BLOCKED', `Kein Live-Kurs für ${cleanPair}. Ohne echten Kurs wird keine Order ausgeführt.`);
+  }
+  const execPrice = authoritativePrice;
   const volDecimals =
     execPrice >= 10000 ? 6 : execPrice >= 100 ? 4 : execPrice >= 1 ? 3 : execPrice >= 0.01 ? 2 : 0;
 
@@ -2823,71 +2756,47 @@ const KRAKEN_TRADABLE_PAIRS: Record<string, { altname: string; wsname: string; b
   'SUIUSD': { altname: 'SUIUSD', wsname: 'SUI/USD', base: 'SUI', quote: 'USD', ordermin: 2.0, costmin: 5.0, pair_decimals: 4, lot_decimals: 8, status: 'online' },
 };
 
+/** True when both names mean the same coin, e.g. BTC/USD and BTCUSDT.P. */
+function isSameInstrument(a: string, b: string): boolean {
+  return baseAssetOf(a) === baseAssetOf(b);
+}
+
+const MARKET_STATE_MAX_AGE_MS = 60_000;
+
+/** Current exchange price, or 0 when there is none. Never an assumed value. */
 function getKrakenMarketPrice(pairOrSymbol: string): number {
-  if (!pairOrSymbol) return 91450;
+  if (!pairOrSymbol) return 0;
   const raw = pairOrSymbol.toUpperCase().trim();
 
-  // 1. Direct match in live WebSocket/REST marketsState
-  if (marketsState[raw] && typeof marketsState[raw].lastPrice === 'number' && marketsState[raw].lastPrice > 0) {
-    return marketsState[raw].lastPrice;
-  }
+  const fromState = (symbol: string): number => {
+    const m = marketsState[symbol];
+    return m && m.lastPrice > 0 && Date.now() - m.lastUpdated <= MARKET_STATE_MAX_AGE_MS ? m.lastPrice : 0;
+  };
 
-  // 2. Match against 7-Provider Scheduled Screener Universe (26 instruments incl. CMC & DEX pairs)
-  try {
-    const screener = getScreenerScheduleStatus();
-    if (screener && Array.isArray(screener.tickers)) {
-      const exactTicker = screener.tickers.find(
-        (t) =>
-          t.symbol.toUpperCase() === raw ||
-          t.symbol.toUpperCase().replace(/\.P$/, '') === raw.replace(/\.P$/, '')
-      );
-      if (exactTicker && exactTicker.price > 0) {
-        return exactTicker.price;
-      }
-    }
-  } catch {
-    // Screener not yet initialized on early boot
-  }
+  const meta = resolveInstrumentMeta(raw);
+  const direct =
+    fromState(raw) || getLiveQuote(raw) || (meta ? fromState(meta.canonical) || getLiveQuote(meta.canonical) : 0);
+  if (direct > 0 || meta) return direct;
 
-  // 3. Canonical Kraken pair lookup (only when base asset matches, never overriding BONK/SOL or BRETT/ETH)
-  const baseAsset = raw.split('/')[0].replace(/\.P$/, '').replace(/USDT$/, '').replace(/USD$/, '');
-  if (baseAsset === 'BTC' || baseAsset === 'XBT' || baseAsset === 'XXBT') {
-    return marketsState['BTC/USD']?.lastPrice || 91450;
-  }
-  if (baseAsset === 'ETH' || baseAsset === 'XETH') {
-    return marketsState['ETH/USD']?.lastPrice || 2740;
-  }
-  if (baseAsset === 'SOL') {
-    return marketsState['SOL/USD']?.lastPrice || 188.5;
-  }
-  if (baseAsset === 'HYPE') {
-    return marketsState['HYPE/USD']?.lastPrice || 26.4;
-  }
-  if (baseAsset === 'NIO') {
-    return marketsState['NIO/USD']?.lastPrice || 5.82;
-  }
-  if (baseAsset === 'AVAX') return 33.8;
-  if (baseAsset === 'XRP') return 1.48;
-  if (baseAsset === 'LINK') return 18.25;
-  if (baseAsset === 'ADA') return 0.785;
-  if (baseAsset === 'DOGE') return 0.365;
-  if (baseAsset === 'SUI') return 3.24;
-  if (baseAsset === 'TON') return 5.64;
-  if (baseAsset === 'RENDER') return 7.82;
-  if (baseAsset === 'TAO') return 518.0;
-  if (baseAsset === 'ONDO') return 1.08;
-  if (baseAsset === 'WIF') return 3.18;
-  if (baseAsset === 'BONK') return 0.0000384;
-  if (baseAsset === 'PEPE') return 0.0000195;
-  if (baseAsset === 'BRETT') return 0.164;
-  if (baseAsset === 'AERO') return 1.42;
-  if (baseAsset === 'CAKE') return 2.48;
-  if (baseAsset === 'ZEC') return 44.2;
-  if (baseAsset === 'NVDA') return 138.6;
-  if (baseAsset === 'AAPL') return 228.4;
-  if (baseAsset === 'EUR') return 1.0542;
-  if (baseAsset === 'XAU') return 2685.0;
-  return 100.0;
+  const pionex = getPionexStreamPrice(toPionexApiSymbol(raw)?.pionexSymbol || '') || getCachedPionexTickerPrice(raw);
+  if (pionex && pionex > 0) return pionex;
+
+  // Same coin quoted in another dollar currency, e.g. BTC/USDC or ADA/USDT
+  const base = baseAssetOf(raw);
+  return fromState(`${base}/USD`) || getLiveQuote(`${base}/USD`);
+}
+
+/** Price for valuing an open position: live, otherwise its last known price. */
+function markPriceOf(pos: { pair: string; current_price?: number; entry_price: number }): number {
+  return getKrakenMarketPrice(pos.pair) || pos.current_price || pos.entry_price;
+}
+
+/** Live price for an order. Asks the candle sources when no ticker covers the symbol. */
+async function requireLivePrice(symbol: string): Promise<number> {
+  const known = getKrakenMarketPrice(symbol);
+  if (known > 0) return known;
+  const data = await fetchCascadedMarketData(symbol, '1m', 40).catch(() => null);
+  return getKrakenMarketPrice(symbol) || data?.candles[data.candles.length - 1]?.close || 0;
 }
 
 // Authoritatively register live price provider into Kraken 181 Leaf Executor
@@ -2927,30 +2836,19 @@ const krakenCliState: KrakenCliState = {
     orders: [],
     history: [],
   },
-  balances: {
-    ZUSD: { balance: 145820.5, currency: 'USD', usd_value: 145820.5, available: 112400.0 },
-    ZEUR: { balance: 42350.0, currency: 'EUR', usd_value: 46210.0, available: 42350.0 },
-    USDT: { balance: 85200.0, currency: 'USDT', usd_value: 85200.0, available: 65000.0 },
-    XXBT: { balance: 4.852011, currency: 'BTC', usd_value: 388160.8, available: 3.25 },
-    XETH: { balance: 45.28, currency: 'ETH', usd_value: 114105.6, available: 32.0 },
-    SOL: { balance: 210.5, currency: 'SOL', usd_value: 31259.25, available: 180.0 },
-  },
-  extendedBalances: {
-    ZUSD: { balance: 145820.5, hold_trade: 33420.5, hold_withdrawal: 0.0, credit: 0.0, credit_used: 0.0, net_available: 112400.0 },
-    USDT: { balance: 85200.0, hold_trade: 20200.0, hold_withdrawal: 0.0, credit: 0.0, credit_used: 0.0, net_available: 65000.0 },
-    XXBT: { balance: 4.852011, hold_trade: 1.602011, hold_withdrawal: 0.0, credit: 0.0, credit_used: 0.0, net_available: 3.25 },
-    XETH: { balance: 45.28, hold_trade: 13.28, hold_withdrawal: 0.0, credit: 0.0, credit_used: 0.0, net_available: 32.0 },
-  },
+  // Filled only by a connected Kraken account; paper money has its own ledger
+  balances: {},
+  extendedBalances: {},
   tradeBalance: {
-    equity: 810756.15,
-    margin_balance: 725400.0,
-    free_margin: 541200.0,
-    initial_margin: 184200.0,
-    maintenance_margin: 92100.0,
-    unrealized_profit_loss: 85356.15,
-    margin_level_pct: 393.81,
-    cost_basis: 630000.0,
-    floating_valuation: 715356.15,
+    equity: 0,
+    margin_balance: 0,
+    free_margin: 0,
+    initial_margin: 0,
+    maintenance_margin: 0,
+    unrealized_profit_loss: 0,
+    margin_level_pct: 0,
+    cost_basis: 0,
+    floating_valuation: 0,
     currency: 'USD',
   },
   positions: [],
@@ -2998,7 +2896,7 @@ function syncPaperLedgerWithMarket() {
       });
     }
 
-    const livePrice = getKrakenMarketPrice(pos.pair);
+    const livePrice = markPriceOf(pos);
     pos.current_price = livePrice;
     const diff = livePrice - pos.entry_price;
     pos.unrealized_pnl = Number((diff * validVol * (pos.type === 'buy' ? 1 : -1)).toFixed(2));
@@ -3043,7 +2941,115 @@ function mirrorBookToCliLedger(book: StrategyPaperBook): void {
   };
 }
 
+const PAPER_TAKER_FEE = 0.0016;
+
+/** Books the exit of a paper position (all of it or `vol`) into cash, realized result and history. */
+function closePaperPosition(
+  book: StrategyPaperBook,
+  pos: StrategyPaperBook['positions'][number],
+  vol: number,
+  price: number,
+  txid: string
+): { vol: number; cost: number; fee: number } {
+  const isShort = pos.type === 'sell' || pos.side === 'SHORT';
+  const share = pos.vol > 0 ? vol / pos.vol : 1;
+  const proceeds = Number((vol * price).toFixed(2));
+  const fee = Number((proceeds * PAPER_TAKER_FEE).toFixed(2));
+  const gross = (price - pos.entry_price) * vol * (isShort ? -1 : 1);
+  const credit = isShort ? Math.max(0, pos.cost * share + gross) : proceeds;
+
+  book.cash = Number((book.cash + credit - fee).toFixed(2));
+  book.realized_pnl = Number((book.realized_pnl + gross - fee).toFixed(2));
+
+  const remaining = Number((pos.vol - vol).toPrecision(12));
+  if (remaining <= pos.vol * 1e-6) {
+    book.positions = book.positions.filter((p) => p !== pos);
+    delete book.brackets[pos.pair];
+  } else {
+    pos.vol = remaining;
+    pos.volume = remaining;
+    pos.cost = Number((remaining * pos.entry_price).toFixed(2));
+  }
+
+  book.trades_count++;
+  book.history.unshift({
+    txid,
+    time: Date.now(),
+    pair: pos.pair,
+    type: isShort ? 'buy' : 'sell',
+    price,
+    vol,
+    cost: proceeds,
+    fee,
+    status: 'filled',
+  });
+  if (book.history.length > 100) book.history.length = 100;
+  return { vol, cost: proceeds, fee };
+}
+
+/**
+ * Stop and target of every paper book, checked on the server so that they also
+ * work while no browser is open. An open browser sees the same level first and
+ * closes the position itself; the server steps in when that did not happen.
+ */
+const bracketHitSince = new Map<string, number>();
+const BRACKET_GRACE_MS = 5_000;
+
+function guardPaperBrackets(): void {
+  for (const book of listAllStrategyPaperBooks()) {
+    if (getPineLiveSession(book.strategyId)?.running) continue;
+    let changed = false;
+    for (const pos of [...book.positions]) {
+      const key = `${book.strategyId}|${pos.pair}|${pos.txid || pos.opened_at}`;
+      const bracket = book.brackets?.[pos.pair];
+      const price = getKrakenMarketPrice(pos.pair);
+      if (!bracket || pos.txid?.startsWith('PINE-') || price <= 0) continue;
+
+      const isLong = bracket.side !== 'SHORT';
+      const hitTp =
+        bracket.takeProfitPrice > 0 &&
+        (isLong ? price >= bracket.takeProfitPrice : price <= bracket.takeProfitPrice);
+      const hitSl =
+        bracket.stopLossPrice > 0 &&
+        (isLong ? price <= bracket.stopLossPrice : price >= bracket.stopLossPrice);
+      if (!hitTp && !hitSl && !bracketHitSince.has(key)) continue;
+
+      const since = bracketHitSince.get(key) ?? Date.now();
+      bracketHitSince.set(key, since);
+      if (Date.now() - since < BRACKET_GRACE_MS) continue;
+      bracketHitSince.delete(key);
+
+      const reason = price >= pos.entry_price === isLong ? 'TP' : 'SL';
+      const txid = `PAPER-${reason}-${Date.now()}-${pos.pair.replace(/[^A-Z0-9]/g, '')}`;
+      const fill = closePaperPosition(book, pos, pos.vol, price, txid);
+      changed = true;
+      paperExecutionBridge.totalOrdersBridged++;
+      paperExecutionBridge.totalVolumeBridgedUsd += fill.cost;
+      paperExecutionBridge.lastExecution = {
+        txid,
+        signalId: `AUTO-${reason}`,
+        symbol: pos.pair,
+        side: isLong ? 'sell' : 'buy',
+        vol: fill.vol,
+        price,
+        cost: fill.cost,
+        fee: fill.fee,
+        executedAt: new Date().toISOString(),
+        route: reason === 'TP' ? 'AUTO_TAKE_PROFIT_GUARD' : 'AUTO_STOP_LOSS_GUARD',
+      };
+      pushJournalEntry({
+        id: `JRN-${txid}`,
+        timestamp: Date.now(),
+        text: `[PAPER BOOK: ${book.strategyId}] ${reason === 'TP' ? 'Take-Profit' : 'Stop-Loss'} ${pos.pair} ${fill.vol} @ $${price}`,
+        txid,
+      });
+    }
+    if (changed) mirrorBookToCliLedger(syncStrategyBookWithMarket(book));
+  }
+}
+
 function syncStrategyBookWithMarket(book: StrategyPaperBook): StrategyPaperBook {
+  applyLiveToBook(book);
   book.positions = (book.positions || []).filter(
     (pos) => Number(pos.vol ?? pos.volume ?? 0) > 0
   );
@@ -3062,10 +3068,7 @@ function syncStrategyBookWithMarket(book: StrategyPaperBook): StrategyPaperBook 
       });
     }
 
-    const krakenPx = getKrakenMarketPrice(pos.pair);
-    const livePrice =
-      marketsState[pos.pair]?.lastPrice ||
-      (krakenPx !== 100.0 ? krakenPx : getSnapshotForSymbol(pos.pair)?.pionexPrice || krakenPx);
+    const livePrice = markPriceOf(pos);
     pos.current_price = livePrice;
     const diff = livePrice - pos.entry_price;
     pos.unrealized_pnl = Number((diff * validVol * (pos.type === 'buy' ? 1 : -1)).toFixed(2));
@@ -3209,44 +3212,11 @@ async function forceKrakenPriceRecalibration() {
     })
   );
 
-  // Step 4: Ensure tightly calibrated bid/ask ladders for any secondary pairs
-  for (const [sym, m] of Object.entries(marketsState)) {
-    if (sym !== 'NIO/USD' && (m.bids.length === 0 || m.asks.length === 0)) {
-      const halfSpread = Math.max(0.0001, (m.spread || (m.lastPrice * 0.0002)) / 2);
-      const b1 = Number((m.lastPrice - halfSpread).toFixed(4));
-      const a1 = Number((m.lastPrice + halfSpread).toFixed(4));
-      m.bids = [
-        { price: b1, size: 50, total: 50 },
-        { price: Number((b1 * 0.999).toFixed(4)), size: 150, total: 200 },
-        { price: Number((b1 * 0.998).toFixed(4)), size: 300, total: 500 },
-      ];
-      m.asks = [
-        { price: a1, size: 50, total: 50 },
-        { price: Number((a1 * 1.001).toFixed(4)), size: 150, total: 200 },
-        { price: Number((a1 * 1.002).toFixed(4)), size: 300, total: 500 },
-      ];
-    }
-  }
-
-  // Step 5: Calibrate NYSE benchmark pair NIO/USD to verified baseline with 0 drift
-  if (marketsState['NIO/USD']) {
-    const nio = marketsState['NIO/USD'];
-    nio.lastPrice = 5.82;
-    nio.high24h = 5.95;
-    nio.low24h = 5.72;
-    nio.spread = 0.01;
-    nio.spreadBps = 17.2;
-    nio.bids = [
-      { price: 5.81, size: 2400, total: 2400 },
-      { price: 5.80, size: 3100, total: 5500 },
-      { price: 5.79, size: 1850, total: 7350 },
-    ];
-    nio.asks = [
-      { price: 5.82, size: 1950, total: 1950 },
-      { price: 5.83, size: 2800, total: 4750 },
-      { price: 5.84, size: 3400, total: 8150 },
-    ];
-    nio.lastUpdated = Date.now();
+  // Step 4: NIO/USD has no Kraken market; it follows the NIO stock contract
+  const nioPrice = getLiveQuote('NIO/USD');
+  if (marketsState['NIO/USD'] && nioPrice > 0) {
+    marketsState['NIO/USD'].lastPrice = nioPrice;
+    marketsState['NIO/USD'].lastUpdated = Date.now();
     recalibratedSymbols.push('NIO/USD');
   }
 
@@ -3892,16 +3862,37 @@ app.post('/api/kraken/cli/situation-cycle', async (req: Request, res: Response) 
     };
   });
 
-  // 3. Selection: one (symbol, module)
-  const candidate = universe[Math.floor(Math.random() * Math.min(universe.length, 5))];
-  const selectedModule = 'strat_alpha_momentum';
-  const action = Math.random() > 0.4 ? 'BUY' : 'SELL';
+  // 3. Selection: the strongest closed-candle signal of the screener among the affordable pairs
+  const signals = getScreenerScheduleStatus()
+    .tickers.filter((t) => t.signalDirection !== 'NEUTRAL' && t.isClosedCandleConfirmed && !t.isSynthetic)
+    .sort((a, b) => Math.abs(b.zScore) - Math.abs(a.zScore));
+  const picked = signals
+    .map((t) => ({ signal: t, pair: universe.find((u) => u.price > 0 && isSameInstrument(u.symbol, t.symbol)) }))
+    .find((x) => x.pair);
+  const candidate = picked?.pair || universe[0];
+  const selectedModule = 'closed_candle_screener';
+  const action: 'BUY' | 'SELL' | 'HOLD' = !picked ? 'HOLD' : picked.signal.signalDirection === 'LONG' ? 'BUY' : 'SELL';
 
   // 4. Act strictly via CLI Command Map
   let actResult: any = null;
   const cycleId = `CYCLE-${Date.now()}`;
 
-  if (mode === 'PAPER') {
+  const heldPosition = krakenCliState.paperLedger.positions.find((p) => p.pair === candidate.symbol);
+  if (mode !== 'PAPER' || action === 'HOLD' || (action === 'SELL' && !heldPosition)) {
+    const reason =
+      mode !== 'PAPER'
+        ? 'Automatische Live-Orders sind gesperrt'
+        : action === 'HOLD'
+          ? 'Kein bestätigtes Signal'
+          : `Verkaufssignal, aber keine offene Position in ${candidate.symbol}`;
+    actResult = {
+      executedVia: 'NONE',
+      cliCommand: reason,
+      cliOutput: { reason },
+      bookChanged: false,
+      newCurrentValue: bookObserved.current_value,
+    };
+  } else {
     // Sizing: risk-budgeted fraction of paper cash
     const targetAllocation = Math.min(bookObserved.available_capital * 0.05, 5000);
     const vol = Math.max(Number((targetAllocation / candidate.price).toFixed(4)), candidate.ordermin);
@@ -3917,51 +3908,15 @@ app.post('/api/kraken/cli/situation-cycle', async (req: Request, res: Response) 
         newCurrentValue: krakenCliState.paperLedger.current_value,
       };
     } else {
-      const hasPos = krakenCliState.paperLedger.positions.find((p) => p.pair === candidate.symbol);
-      if (hasPos) {
-        const sellVol = Math.min(hasPos.vol, vol);
-        const cliRes = await executeKrakenCli('paper', ['sell', candidate.symbol, String(sellVol)], { output: 'json' });
-        actResult = {
-          executedVia: 'kraken paper sell',
-          cliCommand: `kraken paper sell ${candidate.symbol} ${sellVol}`,
-          cliOutput: cliRes.data,
-          txid: cliRes.data?.txid,
-          bookChanged: true,
-          newCurrentValue: krakenCliState.paperLedger.current_value,
-        };
-      } else {
-        const cliRes = await executeKrakenCli('paper', ['buy', candidate.symbol, String(vol)], { output: 'json' });
-        actResult = {
-          executedVia: 'kraken paper buy',
-          cliCommand: `kraken paper buy ${candidate.symbol} ${vol}`,
-          cliOutput: cliRes.data,
-          txid: cliRes.data?.txid,
-          bookChanged: true,
-          newCurrentValue: krakenCliState.paperLedger.current_value,
-        };
-      }
-    }
-  } else {
-    // Live: strictly gated
-    if (candidate.liveEligible) {
-      const vol = candidate.ordermin;
-      const orderAction = action.toLowerCase() === 'sell' ? 'sell' : 'buy';
-      const cliRes = await executeKrakenCli('order', [orderAction, candidate.symbol, String(vol)], { output: 'json', yes: true });
+      const sellVol = Math.min(heldPosition!.vol, vol);
+      const cliRes = await executeKrakenCli('paper', ['sell', candidate.symbol, String(sellVol)], { output: 'json' });
       actResult = {
-        executedVia: `kraken order ${orderAction}`,
-        cliCommand: `kraken --yes order ${orderAction} ${candidate.symbol} ${vol}`,
+        executedVia: 'kraken paper sell',
+        cliCommand: `kraken paper sell ${candidate.symbol} ${sellVol}`,
         cliOutput: cliRes.data,
-        txid: cliRes.data?.txid?.[0],
+        txid: cliRes.data?.txid,
         bookChanged: true,
-        newCurrentValue: krakenCliState.tradeBalance.equity,
-      };
-    } else {
-      actResult = {
-        executedVia: 'NONE (FAIL-CLOSED)',
-        cliCommand: 'Blocked by The Judge M8 Gate: liveEligible condition false',
-        cliOutput: { reason: 'Order volume below costmin or insufficient margin' },
-        bookChanged: false,
-        newCurrentValue: krakenCliState.tradeBalance.equity,
+        newCurrentValue: krakenCliState.paperLedger.current_value,
       };
     }
   }
@@ -3984,7 +3939,7 @@ app.post('/api/kraken/cli/situation-cycle', async (req: Request, res: Response) 
       symbol: candidate.symbol,
       moduleId: selectedModule,
       action,
-      reason: 'Momentum & liquidity check passed M8-Gate threshold',
+      reason: picked ? `${picked.signal.signalTag}, Z-Score ${picked.signal.zScore}` : 'Kein bestätigtes Signal',
     },
     actResult,
     journalEntry,
@@ -4032,6 +3987,9 @@ app.post('/api/kraken/cli/tools/execute', async (req: Request, res: Response) =>
 
     const newBotId = `BOT-${Math.floor(1000 + Math.random() * 9000)}`;
     const currentPrice = getKrakenMarketPrice(pair);
+    if (currentPrice <= 0) {
+      return res.status(503).json({ error: `Kein Live-Kurs für ${pair}. Der Bot wurde nicht gestartet.` });
+    }
 
     const newBot: SwarmBotServerState = {
       id: newBotId,
@@ -4175,6 +4133,9 @@ app.post('/api/kraken/cli/bot-order', async (req: Request, res: Response) => {
   }
 
   const marketPrice = getKrakenMarketPrice(cleanPair);
+  if (marketPrice <= 0) {
+    return res.status(503).json({ error: `Kein Live-Kurs für ${cleanPair}. Ohne echten Kurs wird keine Order ausgeführt.` });
+  }
   const orderPrice = requestedPrice && requestedPrice > 0 ? requestedPrice : marketPrice;
   const orderVol = requestedVolume && requestedVolume > 0 ? requestedVolume : 0.01;
   const cost = Number((orderPrice * orderVol).toFixed(2));
@@ -4230,7 +4191,7 @@ app.post('/api/kraken/cli/bot-order', async (req: Request, res: Response) => {
     // Recalculate NAV
     let posValue = 0;
     for (const pos of krakenCliState.paperLedger.positions) {
-      posValue += pos.vol * getKrakenMarketPrice(pos.pair);
+      posValue += pos.vol * markPriceOf(pos);
     }
     krakenCliState.paperLedger.current_value = Number((krakenCliState.paperLedger.cash + posValue).toFixed(2));
 
@@ -4394,7 +4355,6 @@ app.get('/api/kraken/cli/paper-bridge/status', async (req: Request, res: Respons
   const defaultCap =
     Number.isFinite(reqCapNum) && reqCapNum >= 10 ? reqCapNum : PAPER_BOOK_DEFAULT_CAPITAL;
 
-  await hydrateStrategyBookFromExternalRedis(sid);
   const book = getOrCreateStrategyPaperBook(sid, defaultCap);
   const synced = syncStrategyBookWithMarket(book);
   mirrorBookToCliLedger(synced);
@@ -4425,7 +4385,6 @@ app.get('/api/kraken/cli/paper-bridge/books', async (_req: Request, res: Respons
     for (const s of store.strategies) {
       const sid = sanitizeStrategyId(s.id);
       strategyMap.set(sid, s);
-      await hydrateStrategyBookFromExternalRedis(sid);
       getOrCreateStrategyPaperBook(sid, Number(s.initialCapital) || PAPER_BOOK_DEFAULT_CAPITAL);
     }
 
@@ -4550,7 +4509,7 @@ app.post('/api/kraken/cli/paper-bridge/toggle', (req: Request, res: Response) =>
   });
 });
 
-app.post('/api/kraken/cli/paper-bridge/reset', (req: Request, res: Response) => {
+app.post('/api/kraken/cli/paper-bridge/reset', async (req: Request, res: Response) => {
   const sid = resolveStrategyIdInput(req.body?.strategyId);
   const reqCap = Number(req.body?.initialCapital);
   const resetCap =
@@ -4558,6 +4517,7 @@ app.post('/api/kraken/cli/paper-bridge/reset', (req: Request, res: Response) => 
       ? Math.round(reqCap * 100) / 100
       : PAPER_BOOK_DEFAULT_CAPITAL;
 
+  await stopPineLiveAtMarket(sid);
   const fresh = resetStrategyPaperBook(sid, resetCap);
   mirrorBookToCliLedger(fresh);
 
@@ -4678,7 +4638,6 @@ app.post('/api/kraken/cli/paper-bridge/execute', async (req: Request, res: Respo
     symbol = 'BTC/USD',
     side = 'buy',
     sizeUsd = 50,
-    price: reqPrice,
     executionRoute = 'DIRECT_DMA',
     strategyId: rawStrategyId,
     strategyName = 'The Swarm Alpha',
@@ -4686,14 +4645,26 @@ app.post('/api/kraken/cli/paper-bridge/execute', async (req: Request, res: Respo
   } = req.body;
 
   const sid = resolveStrategyIdInput(rawStrategyId);
+  if (getPineLiveSession(sid)?.running) {
+    return res.status(409).json({
+      error: 'Dieses Papier-Konto wird gerade vom Pine-Skript geführt. Bitte zuerst die Ausführung stoppen.',
+      code: 'PINE_LIVE_ACTIVE',
+    });
+  }
   const reqCapNum = Number(reqInitialCapital);
   const defaultCap =
     Number.isFinite(reqCapNum) && reqCapNum >= 10 ? reqCapNum : PAPER_BOOK_DEFAULT_CAPITAL;
-  const book = getOrCreateStrategyPaperBook(sid, defaultCap);
 
   const cleanPair = String(symbol || 'BTC/USD').toUpperCase().trim();
-  const mktPrice = getKrakenMarketPrice(cleanPair);
-  const execPrice = reqPrice && Number(reqPrice) > 0 ? Number(reqPrice) : mktPrice;
+  const execPrice = await requireLivePrice(cleanPair);
+  // Read the book after the wait: a stop or another order may have changed it meanwhile
+  const book = getOrCreateStrategyPaperBook(sid, defaultCap);
+  if (execPrice <= 0) {
+    return res.status(503).json({
+      error: `Kein Live-Kurs für ${cleanPair}. Ohne echten Kurs wird keine Order ausgeführt.`,
+      code: 'NO_LIVE_PRICE',
+    });
+  }
 
   // Dynamic volume decimals based on price magnitude so volume is never rounded to 0
   const volDecimals =
@@ -4785,7 +4756,8 @@ app.post('/api/kraken/cli/paper-bridge/execute', async (req: Request, res: Respo
         code: 'NO_OPEN_POSITION',
       });
     }
-    const sellVol = Math.min(existingPos.vol, orderVol);
+    // The price moved since the size was chosen: do not leave a crumb behind
+    const sellVol = orderVol >= existingPos.vol * 0.97 ? existingPos.vol : orderVol;
     const sellProceeds = Number((sellVol * execPrice).toFixed(2));
     const sellCheck = validatePaperExecutionPlausibility({
       symbol: cleanPair,
@@ -4802,46 +4774,39 @@ app.post('/api/kraken/cli/paper-bridge/execute', async (req: Request, res: Respo
       });
     }
 
-    const sellFee = Number((sellProceeds * 0.0016).toFixed(2));
-    const realized = Number(((execPrice - existingPos.entry_price) * sellVol - sellFee).toFixed(2));
-    actualFilledVol = sellVol;
-    actualFilledCost = sellProceeds;
-    actualFilledFee = sellFee;
-
-    book.cash = Number((book.cash + sellProceeds - sellFee).toFixed(2));
-    book.realized_pnl = Number((book.realized_pnl + realized).toFixed(2));
-
-    const remainingVol = Number((existingPos.vol - sellVol).toFixed(volDecimals));
-    if (remainingVol <= 0.000001) {
-      book.positions = book.positions.filter((p) => p.pair !== cleanPair);
-      if (book.brackets[cleanPair]) {
-        delete book.brackets[cleanPair];
-      }
-    } else {
-      existingPos.vol = remainingVol;
-      existingPos.volume = remainingVol;
-      existingPos.cost = Number((remainingVol * existingPos.entry_price).toFixed(2));
-    }
+    const fill = closePaperPosition(book, existingPos, sellVol, execPrice, txid);
+    actualFilledVol = fill.vol;
+    actualFilledCost = fill.cost;
+    actualFilledFee = fill.fee;
   }
 
-  book.trades_count++;
-  book.history.unshift({
-    txid,
-    time: Date.now(),
-    pair: cleanPair,
-    type: side.toLowerCase() as 'buy' | 'sell',
-    price: execPrice,
-    vol: actualFilledVol,
-    cost: actualFilledCost,
-    fee: actualFilledFee,
-    status: 'filled',
-  });
-  if (book.history.length > 100) {
-    book.history.length = 100;
+  if (side.toLowerCase() === 'buy') {
+    book.trades_count++;
+    book.history.unshift({
+      txid,
+      time: Date.now(),
+      pair: cleanPair,
+      type: 'buy',
+      price: execPrice,
+      vol: actualFilledVol,
+      cost: actualFilledCost,
+      fee: actualFilledFee,
+      status: 'filled',
+    });
+    if (book.history.length > 100) {
+      book.history.length = 100;
+    }
   }
 
   const syncedBook = syncStrategyBookWithMarket(book);
   mirrorBookToCliLedger(syncedBook);
+
+  if (!(await isFillStored(sid, txid))) {
+    return res.status(503).json({
+      error: 'Redis hat die Buchung nicht bestätigt. Bitte Konto prüfen, bevor du die Order wiederholst.',
+      code: 'BOOKING_NOT_CONFIRMED',
+    });
+  }
 
   const durationMs = Date.now() - startTime;
   paperExecutionBridge.totalOrdersBridged++;
@@ -4928,7 +4893,7 @@ app.post('/api/kraken/cli/sot/cleanup', (req: Request, res: Response) => {
   let totalPositionCurrentValue = 0;
 
   for (const pos of krakenCliState.paperLedger.positions) {
-    const livePrice = getKrakenMarketPrice(pos.pair);
+    const livePrice = markPriceOf(pos);
     pos.current_price = livePrice;
     const diff = livePrice - pos.entry_price;
     pos.unrealized_pnl = Number((diff * pos.vol).toFixed(2));
@@ -5183,7 +5148,7 @@ app.post('/api/kraken/cli/tasks/execute-all', async (req: Request, res: Response
   // 2. Task 2: Cleanup Homemade SoT
   let posValue = 0;
   for (const pos of krakenCliState.paperLedger.positions) {
-    const p = getKrakenMarketPrice(pos.pair);
+    const p = markPriceOf(pos);
     pos.current_price = p;
     pos.unrealized_pnl = Number(((p - pos.entry_price) * pos.vol).toFixed(2));
     posValue += pos.vol * p;
@@ -5343,6 +5308,18 @@ function timeframeDurationMs(tf: string): number {
 }
 
 // 1. Fetch OHLCV Candles via 6-Provider Cascade (Kraken -> CCXT -> Gainium -> Binance -> Alpaca -> Alpha Vantage)
+app.get('/api/market/pionex-stream', (_req: Request, res: Response) => {
+  res.json({ success: true, ...getPionexStreamStatus() });
+});
+
+app.get('/api/market/depth', async (req: Request, res: Response) => {
+  const symbol = String(req.query.symbol || '');
+  const meta = resolveInstrumentMeta(symbol);
+  const book = await fetchLiveOrderBook(meta?.canonical || symbol).catch(() => null);
+  if (!book) return res.status(404).json({ error: `Kein Orderbuch für ${symbol} verfügbar.` });
+  res.json(book);
+});
+
 app.get('/api/market/ohlc', async (req: Request, res: Response) => {
   try {
     const symbol = String(req.query.symbol || 'BTC/USD');
@@ -5718,7 +5695,7 @@ app.get('/api/strategies', (req: Request, res: Response) => {
 });
 
 app.post('/api/strategies', (req: Request, res: Response) => {
-  const { strategy, lastResult, activeStrategyId } = req.body || {};
+  const { strategy, lastResult, activeStrategyId, keepPaperBook } = req.body || {};
   const store = loadPersistentStrategyStore();
   const updatedStrategies = [...store.strategies];
 
@@ -5742,7 +5719,7 @@ app.post('/api/strategies', (req: Request, res: Response) => {
     activeStrategyId: activeStrategyId || strategy?.id || store.activeStrategyId,
   });
 
-  if (strategy?.id && Number.isFinite(Number(strategy.initialCapital))) {
+  if (strategy?.id && !keepPaperBook && Number.isFinite(Number(strategy.initialCapital))) {
     updateStrategyPaperBookCapital(strategy.id, Number(strategy.initialCapital));
   }
 
@@ -5752,8 +5729,9 @@ app.post('/api/strategies', (req: Request, res: Response) => {
   });
 });
 
-app.delete('/api/strategies/:id', (req: Request, res: Response) => {
+app.delete('/api/strategies/:id', async (req: Request, res: Response) => {
   const id = req.params.id;
+  await stopPineLiveAtMarket(id);
   const store = loadPersistentStrategyStore();
   const filtered = store.strategies.filter((s) => s.id !== id);
   const updatedResults = { ...store.lastResults };
@@ -5769,6 +5747,41 @@ app.delete('/api/strategies/:id', (req: Request, res: Response) => {
   });
 });
 
+// 4b. Pine strategies: run on every new candle, paper account only
+const fetchPineCandles = (symbol: string, timeframe: StrategyDefinition['timeframe'], limit: number) =>
+  fetchCascadedMarketData(symbol, timeframe, limit, getKrakenMarketPrice);
+
+async function stopPineLiveAtMarket(strategyId: string) {
+  const session = getPineLiveSession(strategyId);
+  if (!session?.running) return session;
+  const latest = await fetchPineCandles(session.symbol, session.timeframe, 50).catch(() => null);
+  const price = latest && !latest.isSynthetic ? latest.candles[latest.candles.length - 1]?.close : undefined;
+  return stopPineLive(strategyId, Date.now(), price);
+}
+
+app.get('/api/pine/live/:id', (req: Request, res: Response) => {
+  res.json({ success: true, session: getPineLiveSession(req.params.id) });
+});
+
+app.post('/api/pine/live/start', async (req: Request, res: Response) => {
+  try {
+    const strategy = req.body?.strategy as StrategyDefinition;
+    if (!strategy?.id || !strategy.symbol) throw new Error('Ungültige Strategie-Konfiguration übergeben.');
+    if (paperStoreProblem()) throw new Error(paperStoreProblem());
+    res.json({ success: true, session: await startPineLive(strategy, fetchPineCandles) });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Start fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/pine/live/stop', async (req: Request, res: Response) => {
+  try {
+    res.json({ success: true, session: await stopPineLiveAtMarket(String(req.body?.strategyId || '')) });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Stopp fehlgeschlagen.' });
+  }
+});
+
 // 5. Emergency Kill Switch (Cancel All Open Orders & Flatten Open Paper Positions)
 app.post('/api/terminal/emergency-flatten', async (req: Request, res: Response) => {
   const reqSid = req.body?.strategyId;
@@ -5781,21 +5794,24 @@ app.post('/api/terminal/emergency-flatten', async (req: Request, res: Response) 
   let cancelledOrders = 0;
   let lastFlattenedBook: StrategyPaperBook | null = null;
 
-  for (const book of targetBooks) {
-    closedCount += book.positions.length;
+  for (const target of targetBooks) {
+    closedCount += target.positions.length;
+    await stopPineLiveAtMarket(target.strategyId);
+    // Read the book again: stopping the script already booked its own exit
+    const book = getOrCreateStrategyPaperBook(target.strategyId);
     cancelledOrders += book.openOrders.length;
-    let liquidatedValue = 0;
-    for (const pos of book.positions) {
-      const price = getKrakenMarketPrice(pos.pair);
-      liquidatedValue += pos.vol * price;
+    for (const pos of [...book.positions]) {
+      closePaperPosition(
+        book,
+        pos,
+        pos.vol,
+        markPriceOf(pos),
+        `PAPER-FLAT-${Date.now()}-${pos.pair.replace(/[^A-Z0-9]/g, '')}`
+      );
     }
-    book.cash = Number((book.cash + liquidatedValue).toFixed(2));
-    book.current_value = book.cash;
-    book.unrealized_pnl = 0;
-    book.positions = [];
     book.openOrders = [];
     book.brackets = {};
-    lastFlattenedBook = saveStrategyPaperBook(book);
+    lastFlattenedBook = syncStrategyBookWithMarket(book);
   }
 
   if (lastFlattenedBook) {
@@ -6307,6 +6323,10 @@ async function startServer() {
     }
     startPionexBackgroundLoop(25_000);
     void fetchFinanceNewsFeed(false).catch(() => {});
+    startLiveQuotes();
+    startPaperRedis();
+    startPionexStream(PIONEX_STREAM_SYMBOLS);
+    setInterval(guardPaperBrackets, 2_000);
     runScheduledScreenerCycle(getKrakenMarketPrice);
     configureScreenerSchedule({ enabled: true, intervalSec: 15 }, getKrakenMarketPrice);
     // Run Kraken CLI startup verification and balance routing for the orchestrator
@@ -6319,6 +6339,20 @@ async function startServer() {
   setInterval(() => {
     bootstrapKrakenTickerRest().catch(() => {});
   }, 30000);
+
+  // Pine strategies on paper: evaluate each newly closed candle once
+  let isPineLiveBusy = false;
+  setInterval(() => {
+    if (isPineLiveBusy) return;
+    isPineLiveBusy = true;
+    tickPineLive(fetchPineCandles)
+      .catch((err) => {
+        console.warn('[Pine Live] Tick Warnung:', err?.message || err);
+      })
+      .finally(() => {
+        isPineLiveBusy = false;
+      });
+  }, 10000);
 
   // Priority cTrader Live Prop-Challenge Watcher (isolated from Paper Trading, runs every 3s when active)
   let isCtraderPriorityBusy = false;
@@ -6542,56 +6576,6 @@ async function startServer() {
     });
   });
 
-  // Fallback micro-ticker for Swarm Bots: Only active when live Kraken stream is disconnected or paused
-  setInterval(() => {
-    if (swarmWsClients.size === 0) return;
-    // Skip redundant simulated drift when real Kraken live prices are flowing
-    if (krakenWsStatus === 'CONNECTED' && Date.now() - krakenLastMessageAt < 8000) return;
-
-    for (const b of swarmBotsServerState) {
-      if (b.status !== 'active') continue;
-
-      const deltaPercent = (Math.random() - 0.49) * 0.003;
-      b.currentPrice = Number((b.currentPrice * (1 + deltaPercent)).toFixed(b.currentPrice < 10 ? 4 : 2));
-
-      b.unrealizedPnL.value = Number((b.unrealizedPnL.value + (Math.random() - 0.48) * 0.15).toFixed(2));
-      b.unrealizedPnL.percentage = Number(((b.unrealizedPnL.value / b.metrics.investment) * 100).toFixed(2));
-
-      if (Math.random() < 0.12) {
-        b.metrics.dcaOrdersTriggered += 1;
-        b.metrics.realizedProfit = Number((b.metrics.realizedProfit + 0.15).toFixed(2));
-      }
-
-      const tickUpdate = {
-        type: 'TICK_UPDATE',
-        payload: {
-          id: b.id,
-          currentPrice: b.currentPrice,
-          unrealizedPnL: {
-            value: b.unrealizedPnL.value,
-            percentage: b.unrealizedPnL.percentage,
-          },
-          metrics: {
-            investment: b.metrics.investment,
-            realizedProfit: b.metrics.realizedProfit,
-            dcaOrdersTriggered: b.metrics.dcaOrdersTriggered,
-          },
-        },
-      };
-
-      const serialized = JSON.stringify(tickUpdate);
-      for (const client of swarmWsClients) {
-        if (client.readyState === WebSocket.OPEN) {
-          if (client.bufferedAmount > 64 * 1024) continue;
-          try {
-            client.send(serialized);
-          } catch {
-            // ignore
-          }
-        }
-      }
-    }
-  }, 1200);
 
   // Dedicated WebSocket Server on Port 1000 for direct HFT subscribers
   try {

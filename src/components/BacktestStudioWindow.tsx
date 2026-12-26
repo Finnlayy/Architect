@@ -79,6 +79,7 @@ interface BacktestStudioWindowProps {
   customCsvCandles: { fileName: string; candles: OHLCVCandle[] } | null;
   editablePineScript: string;
   onChangeEditablePineScript: (code: string) => void;
+  pineControls: React.ReactNode;
   onSelectStrategy: (strategy: StrategyDefinition) => void;
   onUpdateStrategy: (strategy: StrategyDefinition) => void;
   onCreateNewStrategy: () => void;
@@ -140,6 +141,7 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
   customCsvCandles,
   editablePineScript,
   onChangeEditablePineScript,
+  pineControls,
   onSelectStrategy,
   onUpdateStrategy,
   onCreateNewStrategy,
@@ -428,8 +430,9 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
               isSynthetic={effectiveIsSynthetic}
               candles={candles}
               trades={backtestResult?.trades || []}
+              pine={backtestResult?.pine}
               equityCurve={backtestResult?.equityCurve || []}
-              initialCapital={activeStrategy.initialCapital}
+              initialCapital={backtestResult?.pine ? backtestResult.metrics.initialCapital : activeStrategy.initialCapital}
               selectedTradeId={selectedTradeId}
               onSelectTrade={setSelectedTradeId}
               fastEmaPeriod={activeStrategy.advanced.fastPeriod}
@@ -442,7 +445,7 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
             {backtestResult && (
               <EquityDrawdownHeatmap
                 equityCurve={backtestResult.equityCurve}
-                initialCapital={activeStrategy.initialCapital}
+                initialCapital={backtestResult?.pine ? backtestResult.metrics.initialCapital : activeStrategy.initialCapital}
                 symbol={activeStrategy.symbol}
                 timeframe={activeStrategy.timeframe}
                 showShadowCurve={backtestResult.shadow.enabled}
@@ -1157,10 +1160,10 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
                                 </td>
                                 <td className="py-1 px-1.5 text-right text-[10px]">
                                   <div className={pos.isBreakEven ? 'text-[#00E5FF] font-bold' : 'text-[#F59E0B]'}>
-                                    SL ${formatPrice(pos.stopLossPrice)}{pos.isBreakEven ? ' (BE)' : ''}
+                                    SL {pos.stopLossPrice > 0 ? `$${formatPrice(pos.stopLossPrice)}` : 'laut Skript'}{pos.isBreakEven ? ' (BE)' : ''}
                                   </div>
                                   <div className="text-[#089981]">
-                                    TP ${formatPrice(pos.takeProfitPrice)}
+                                    TP {pos.takeProfitPrice > 0 ? `$${formatPrice(pos.takeProfitPrice)}` : 'laut Skript'}
                                   </div>
                                 </td>
                                 <td
@@ -1246,6 +1249,7 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
                       </button>
                     </div>
                   </div>
+                  {pineControls}
                   <textarea
                     value={pineCode}
                     onChange={(e) => onChangeEditablePineScript(e.target.value)}

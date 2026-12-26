@@ -1914,7 +1914,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
               <>
                 <span aria-hidden="true">·</span>
                 <span>
-                  F&amp;G <strong className="text-[#E6EDF3]">{cmcData.globalMetrics.fearAndGreedIndex}</strong>
+                  F&amp;G <strong className="text-[#E6EDF3]">{cmcData.globalMetrics.fearAndGreedIndex ?? '—'}</strong>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>

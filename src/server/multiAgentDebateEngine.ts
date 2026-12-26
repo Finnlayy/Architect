@@ -162,19 +162,17 @@ function buildCompactDebateContext(input: RunNewsDebateInput): CompactDebateCont
       (n) =>
         n.symbol.toUpperCase().includes(baseAsset) ||
         n.title.toUpperCase().includes(baseAsset)
-    ) || input.news.items[0];
+    );
 
   const headline = cleanText(
     input.headline ||
       matchingNews?.title ||
-      input.cmc.signals?.[0]?.headline ||
       `${sym} Live-Impuls im Multi-Venue Monitor`,
     220
   );
   const newsSource = cleanText(
     input.newsSource ||
       matchingNews?.sourceLabel ||
-      input.cmc.signals?.[0]?.source ||
       'Chronicle Feed',
     40
   );
@@ -188,7 +186,7 @@ function buildCompactDebateContext(input: RunNewsDebateInput): CompactDebateCont
     screenerTicker && Number.isFinite(screenerTicker.price) && screenerTicker.price > 0
       ? screenerTicker.price
       : 0;
-  const authoritativePrice = screenerPrice > 0 ? screenerPrice : liveGetterPrice;
+  const authoritativePrice = liveGetterPrice > 0 ? liveGetterPrice : screenerPrice;
 
   const venueCandidate =
     (lagSnap?.pionexPrice && lagSnap.pionexPrice > 0 ? lagSnap.pionexPrice : 0) ||
@@ -198,7 +196,6 @@ function buildCompactDebateContext(input: RunNewsDebateInput): CompactDebateCont
     venueCandidate > 0 &&
     Number.isFinite(venueCandidate) &&
     (authoritativePrice <= 0 ||
-      authoritativePrice === 100.0 ||
       Math.abs(venueCandidate - authoritativePrice) / authoritativePrice <= 0.25);
 
   const price = venuePlausible ? venueCandidate : authoritativePrice;

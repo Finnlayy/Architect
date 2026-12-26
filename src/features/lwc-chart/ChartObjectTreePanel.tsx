@@ -239,8 +239,8 @@ export const ChartObjectTreePanel: React.FC<ChartObjectTreePanelProps> = React.m
                 S3
               </span>
               <span className="flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
-                S2 Inv
+                <span className="w-2 h-2 rounded-full bg-[#94A3B8] opacity-50" />
+                2/3
               </span>
             </div>
             <button
@@ -252,7 +252,7 @@ export const ChartObjectTreePanel: React.FC<ChartObjectTreePanelProps> = React.m
                   : 'border-[#1B2230] text-[#8B95A5] hover:text-[#E6EDF3]'
               }`}
             >
-              {closedLoopUiPreview ? 'UI-Vorschau (Grün/Blau/Org): AN' : 'UI-Vorschau-Punkte testen'}
+              {closedLoopUiPreview ? 'UI-Vorschau (S2/Blau/Grün): AN' : 'UI-Vorschau-Punkte testen'}
             </button>
           </div>
         </div>

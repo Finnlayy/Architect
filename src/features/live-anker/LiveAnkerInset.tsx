@@ -294,8 +294,8 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
       if (c.high > maxP) maxP = c.high;
     }
     if (quant.cone) {
-      minP = Math.min(minP, quant.cone.lowerFinal);
-      maxP = Math.max(maxP, quant.cone.upperFinal);
+      minP = Math.min(minP, quant.cone.lower[quant.cone.lower.length - 1]);
+      maxP = Math.max(maxP, quant.cone.upper[quant.cone.upper.length - 1]);
     }
     if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
       const mid = visibleCandles[visibleCandles.length - 1].close;
@@ -316,21 +316,35 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
     let bullPoly = '';
     let bearPoly = '';
     let midY = 0;
+    let midPath = '';
+    let horizonX = 0;
+    let horizonY = 0;
+    let coneEndX = 0;
+    let edgePct = { up: 0, down: 0 };
 
     if (quant.cone && quant.cone.upper.length >= 2) {
-      const { upper, lower, anchorPrice } = quant.cone;
+      const { upper, lower, mid, anchorPrice, horizonMinutes } = quant.cone;
       midY = toY(anchorPrice);
       const count = upper.length - 1;
+      // One minute is as wide as one candle, so the forecast has the same time scale as the chart
+      const minuteW = Math.min(stepX, conePlotW / count);
+      const mPts: string[] = [];
       const uPts: string[] = [];
       const lPts: string[] = [];
       for (let i = 0; i <= count; i++) {
-        const x = coneStartX + (i / count) * conePlotW;
+        const x = coneStartX + i * minuteW;
+        mPts.push(`${x.toFixed(1)},${toY(mid[i]).toFixed(1)}`);
         uPts.push(`${x.toFixed(1)},${toY(upper[i]).toFixed(1)}`);
         lPts.push(`${x.toFixed(1)},${toY(lower[i]).toFixed(1)}`);
       }
       coneUpperPath = `M ${uPts.join(' L ')}`;
       coneLowerPath = `M ${lPts.join(' L ')}`;
-      const midEndX = (coneStartX + conePlotW).toFixed(1);
+      midPath = `M ${mPts.join(' L ')}`;
+      horizonX = coneStartX + horizonMinutes * minuteW;
+      horizonY = toY(mid[horizonMinutes]);
+      coneEndX = coneStartX + count * minuteW;
+      edgePct = { up: (upper[count] / anchorPrice - 1) * 100, down: (lower[count] / anchorPrice - 1) * 100 };
+      const midEndX = coneEndX.toFixed(1);
       bullPoly = `${uPts.join(' ')} ${midEndX},${midY.toFixed(1)} ${coneStartX.toFixed(1)},${midY.toFixed(1)}`;
       bearPoly = `${coneStartX.toFixed(1)},${midY.toFixed(1)} ${midEndX},${midY.toFixed(1)} ${[...lPts].reverse().join(' ')}`;
     }
@@ -346,6 +360,11 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
       bullPoly,
       bearPoly,
       midY,
+      midPath,
+      horizonX,
+      horizonY,
+      coneEndX,
+      edgePct,
     };
   }, [visibleCandles, quant.cone, candlePlotW, coneStartX, conePlotW, svgH, padX, padY]);
 
@@ -506,7 +525,7 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
             )}
           </span>
           <span className={quant.cone ? 'text-[#8B95A5]' : 'text-[#566173]'}>
-            {quant.cone ? `HEURISTIC · ${quant.cone.horizonMinutes}m` : 'KEGEL GESPERRT'}
+            {quant.cone ? `HEURISTIC · ${quant.cone.horizonMinutes}m ${quant.cone.midFinalPct >= 0 ? '+' : ''}${quant.cone.midFinalPct.toFixed(2)}%` : 'KEGEL GESPERRT'}
           </span>
         </div>
 
@@ -663,13 +682,16 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
                 <line
                   x1={coneStartX}
                   y1={chartGeometry.midY}
-                  x2={coneStartX + conePlotW}
+                  x2={chartGeometry.coneEndX}
                   y2={chartGeometry.midY}
                   stroke="#E6EDF3"
-                  strokeWidth="1.1"
+                  strokeWidth="0.8"
                   strokeDasharray="3 3"
-                  opacity="0.85"
+                  opacity="0.4"
                 />
+                {/* Expected path, bent by the directional bias; the dot marks the chosen horizon */}
+                <path d={chartGeometry.midPath} fill="none" stroke="#00E5FF" strokeWidth="1.8" />
+                <circle cx={chartGeometry.horizonX} cy={chartGeometry.horizonY} r="2.4" fill="#00E5FF" />
                 <circle
                   cx={coneStartX}
                   cy={chartGeometry.midY}
@@ -678,23 +700,23 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
                 />
                 <text
                   x={coneStartX + conePlotW - 1}
-                  y={Math.max(padY + 6, chartGeometry.toY(quant.cone.upperFinal) - 2)}
+                  y={Math.max(padY + 6, chartGeometry.toY(quant.cone.upper[quant.cone.upper.length - 1]) - 2)}
                   textAnchor="end"
                   fill="#10B981"
                   fontSize="7.5"
                   fontFamily="monospace"
                 >
-                  +{quant.cone.upperFinalPct.toFixed(2)}%
+                  +{chartGeometry.edgePct.up.toFixed(2)}%
                 </text>
                 <text
                   x={coneStartX + conePlotW - 1}
-                  y={Math.min(svgH - 2, chartGeometry.toY(quant.cone.lowerFinal) + 7)}
+                  y={Math.min(svgH - 2, chartGeometry.toY(quant.cone.lower[quant.cone.lower.length - 1]) + 7)}
                   textAnchor="end"
                   fill="#F23645"
                   fontSize="7.5"
                   fontFamily="monospace"
                 >
-                  {quant.cone.lowerFinalPct.toFixed(2)}%
+                  {chartGeometry.edgePct.down.toFixed(2)}%
                 </text>
               </g>
             ) : (

@@ -4,6 +4,7 @@ import {
   DataSourceQuality,
   OHLCVCandle,
   ProviderAttemptTrace,
+  PineLiveSession,
   StrategyDefinition,
   BacktestResult,
   ScreenerScheduleStatus,
@@ -480,7 +481,8 @@ export async function fetchStrategyStore(): Promise<PersistentTerminalStore> {
 export async function persistStrategyToBackend(
   strategy: StrategyDefinition,
   lastResult?: BacktestResult,
-  currentStore?: PersistentTerminalStore
+  currentStore?: PersistentTerminalStore,
+  options?: { keepPaperBook?: boolean }
 ): Promise<PersistentTerminalStore> {
   const baseStore = currentStore || loadLocalStore() || {
     strategies: INITIAL_CLIENT_STRATEGIES,
@@ -517,6 +519,7 @@ export async function persistStrategyToBackend(
         strategy: stamped,
         lastResult,
         activeStrategyId: strategy.id,
+        keepPaperBook: options?.keepPaperBook,
       }),
     });
     if (res.ok) {
@@ -562,6 +565,14 @@ export async function deleteStrategyFromBackend(
   }
 
   return nextStore;
+}
+
+export type BookLevel = { price: number; size: number };
+
+export async function fetchOrderBook(symbol: string): Promise<{ bids: BookLevel[]; asks: BookLevel[] }> {
+  const res = await fetch(`/api/market/depth?symbol=${encodeURIComponent(symbol)}`);
+  if (!res.ok) throw new Error(`Orderbuch für ${symbol} nicht verfügbar.`);
+  return res.json();
 }
 
 export async function fetchOhlcvCascade(
@@ -1221,3 +1232,22 @@ export async function deleteDualLoopLessonRule(
 }
 
 
+
+/** True when a text file is a Pine strategy or indicator. */
+export const looksLikePine = (text: string): boolean =>
+  /^\s*(strategy|indicator|study)\s*\(/m.test(text);
+
+async function pineLiveRequest(path: string, body?: unknown): Promise<PineLiveSession | null> {
+  const res = await fetch(`/api/pine/live/${path}`, body ? {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  } : undefined);
+  const data = await res.json();
+  if (!res.ok || !data.success) throw new Error(data.error || 'Pine-Ausführung nicht erreichbar.');
+  return data.session;
+}
+
+export const fetchPineLive = (strategyId: string) => pineLiveRequest(encodeURIComponent(strategyId));
+export const startPineLive = (strategy: StrategyDefinition) => pineLiveRequest('start', { strategy });
+export const stopPineLive = (strategyId: string) => pineLiveRequest('stop', { strategyId });

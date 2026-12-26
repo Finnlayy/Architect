@@ -5,6 +5,7 @@ import {
   EquityCurvePoint,
   DataProviderId,
   DataSourceQuality,
+  PineRunInfo,
 } from '../types/terminal';
 import { OrderbookData } from '../types/trading';
 import {
@@ -80,6 +81,7 @@ import {
   PIONEX_DRAWING_TOOL_GROUPS,
   PIONEX_INDICATOR_CATALOG,
   buildClosedLoopUiPreviewMarkers,
+  mapPendingConfirmationsToChartMarkers,
   mapTensorSamplesToChartMarkers,
   type ChartDrawingObject,
   type ChartPriceBasis,
@@ -89,6 +91,11 @@ import {
   type MtfTimeframeId,
   type PionexChartStyle,
 } from '../features/lwc-chart/proChartContracts';
+
+import {
+  voiceCommentatorService,
+  type PendingConfirmationItem,
+} from '../services/voiceCommentatorService';
 
 const PREDICTION30M_PREFS_KEY = 'omega_prediction30m_prefs_v1';
 
@@ -169,6 +176,7 @@ interface TerminalWorkspaceChartProps {
   provider: DataProviderId;
   candles: OHLCVCandle[];
   trades: BacktestTrade[];
+  pine?: PineRunInfo;
   equityCurve: EquityCurvePoint[];
   initialCapital: number;
   selectedTradeId: string | null;
@@ -181,6 +189,7 @@ interface TerminalWorkspaceChartProps {
   dataSource?: DataSourceQuality;
   isSynthetic?: boolean;
   liveAnkerHostProfile?: LiveAnkerHostProfile;
+  showCenterQuote?: boolean;
   toolbarRightSlot?: React.ReactNode;
   mtfEnabled?: boolean;
   mtfLayers?: MtfShadowLayerConfig[];
@@ -206,6 +215,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   provider,
   candles,
   trades,
+  pine,
   equityCurve,
   initialCapital,
   selectedTradeId,
@@ -218,6 +228,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   dataSource,
   isSynthetic = false,
   liveAnkerHostProfile,
+  showCenterQuote,
   toolbarRightSlot,
   mtfEnabled: externalMtfEnabled,
   mtfLayers: externalMtfLayers,
@@ -343,6 +354,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
 
   // Sub-Design A: Closed-Loop 3-Bar Chart Markers & Detail Popover State
   const [tensorLoopState, setTensorLoopState] = useState<TensorLoopStateResponse | null>(null);
+  const [step2Pending, setStep2Pending] = useState<PendingConfirmationItem[]>([]);
   const [showClosedLoopDots, setShowClosedLoopDots] = useState<boolean>(true);
   const [closedLoopUiPreview, setClosedLoopUiPreview] = useState<boolean>(false);
   const [selectedClosedLoopMarkerId, setSelectedClosedLoopMarkerId] = useState<string | null>(null);
@@ -452,6 +464,27 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
       window.clearInterval(id);
     };
   }, [viewMode, symbol]);
+
+  // Running 3-bar checks with bar 2 confirmed -> faded 2/3 arrow
+  useEffect(
+    () =>
+      voiceCommentatorService.subscribe((snap) => {
+        const next = snap.pendingConfirmations.filter((p) => p.validBars === 2);
+        setStep2Pending((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
+      }),
+    []
+  );
+
+  // A finished check is scored on the server: fetch it right away instead of on the next 15 s poll
+  const step2Ids = step2Pending.map((p) => p.id).join(',');
+  useEffect(() => {
+    if (viewMode !== 'PRICE') return;
+    const id = window.setTimeout(async () => {
+      const st = await fetchTensorLoopState();
+      if (st) setTensorLoopState(st);
+    }, 1_500);
+    return () => window.clearTimeout(id);
+  }, [step2Ids, viewMode]);
 
   useEffect(() => {
     setSelectedClosedLoopMarkerId(null);
@@ -781,6 +814,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   );
 
   const formatPrice = (val: number) => {
+    if (val > 0 && val < 0.0001) return val.toFixed(9);
     if (val < 0.01) return val.toFixed(6);
     if (val < 2) return val.toFixed(4);
     if (val < 100) return val.toFixed(3);
@@ -796,13 +830,13 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
       if (c.low < min) min = c.low;
       if (c.high > max) max = c.high;
     }
-    if (!broadcastMode && selectedTrade) {
+    if (!broadcastMode && selectedTrade && selectedTrade.stopLossPrice > 0) {
       min = Math.min(min, selectedTrade.stopLossPrice, selectedTrade.takeProfitPrice);
       max = Math.max(max, selectedTrade.stopLossPrice, selectedTrade.takeProfitPrice);
     }
     if (!broadcastMode && showPaperPositionLines && openPaperPositions.length > 0) {
       for (const pos of openPaperPositions) {
-        if (pos.entryPrice > 0) {
+        if (pos.entryPrice > 0 && pos.stopLossPrice > 0) {
           min = Math.min(min, pos.entryPrice, pos.stopLossPrice, pos.takeProfitPrice);
           max = Math.max(max, pos.entryPrice, pos.stopLossPrice, pos.takeProfitPrice);
         }
@@ -1124,24 +1158,6 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
     return out;
   }, [viewMode, visibleCandles, equityCurve, formatXAxisLabel]);
 
-  if (!visibleCandles.length) {
-    return (
-      <div
-        className={`flex-1 bg-[#07090E] border-b border-[#1B2230] flex flex-col items-center justify-center p-6 text-center ${
-          broadcastMode ? 'min-h-[295px]' : 'min-h-[445px]'
-        }`}
-      >
-        <AlertCircle className="w-6 h-6 text-[#8B95A5] mb-2" />
-        <div className="text-xs font-semibold text-[#E6EDF3]">
-          Keine OHLCV-Kerzendaten für {symbol} ({timeframe}) geladen
-        </div>
-        <div className="text-[11px] text-[#8B95A5] mt-1">
-          Wähle links ein Symbol aus der Schnellauswahl oder dem Screener aus.
-        </div>
-      </div>
-    );
-  }
-
   // SVG coordinate constants aliases for render readability
   const W = svgW;
   const H = svgH;
@@ -1229,10 +1245,13 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   }, [tensorLoopState, symbol, sanitizedLwcBars]);
 
   const effectiveClosedLoopMarkers = useMemo(() => {
-    if (!closedLoopUiPreview) return liveClosedLoopMarkers;
-    const preview = buildClosedLoopUiPreviewMarkers(sanitizedLwcBars, symbol);
-    return [...liveClosedLoopMarkers, ...preview];
-  }, [liveClosedLoopMarkers, closedLoopUiPreview, sanitizedLwcBars, symbol]);
+    const live = [
+      ...liveClosedLoopMarkers,
+      ...mapPendingConfirmationsToChartMarkers(step2Pending, symbol, sanitizedLwcBars),
+    ];
+    if (!closedLoopUiPreview) return live;
+    return [...live, ...buildClosedLoopUiPreviewMarkers(sanitizedLwcBars, symbol)];
+  }, [liveClosedLoopMarkers, step2Pending, closedLoopUiPreview, sanitizedLwcBars, symbol]);
 
   const handleToggleDrawingFlag = useCallback((key: keyof DrawingToolbarFlags) => {
     setDrawingFlags((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -1365,6 +1384,24 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
         onToggle: () => handleToggleCatalogIndicator(item.id),
       }));
   }, [blueprintIndicators, indicatorActiveMap, handleToggleCatalogIndicator]);
+
+  if (!visibleCandles.length) {
+    return (
+      <div
+        className={`flex-1 bg-[#07090E] border-b border-[#1B2230] flex flex-col items-center justify-center p-6 text-center ${
+          broadcastMode ? 'min-h-[295px]' : 'min-h-[445px]'
+        }`}
+      >
+        <AlertCircle className="w-6 h-6 text-[#8B95A5] mb-2" />
+        <div className="text-xs font-semibold text-[#E6EDF3]">
+          Keine OHLCV-Kerzendaten für {symbol} ({timeframe}) geladen
+        </div>
+        <div className="text-[11px] text-[#8B95A5] mt-1">
+          Wähle links ein Symbol aus der Schnellauswahl oder dem Screener aus.
+        </div>
+      </div>
+    );
+  }
 
   const activeOverlayCount =
     (showEma ? 1 : 0) +
@@ -2194,6 +2231,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
               timeframe={timeframe}
               bars={sanitizedLwcBars}
               trades={trades}
+              pine={pine}
               equityCurve={equityCurve}
               initialCapital={initialCapital}
               selectedTradeId={selectedTradeId}
@@ -2237,6 +2275,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
               heatmapBands={heatmapBands}
               broadcastMode={broadcastMode}
               compactMode={broadcastMode || effectiveHostProfile === 'LIVESTREAM'}
+              showCenterQuote={showCenterQuote}
               resetSignal={lwcResetSignal}
               onRangeChange={handleLwcRangeChange}
               onCrosshairReadout={setLwcReadout}
@@ -2397,7 +2436,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
             <button
               type="button"
               onClick={() => setClosedLoopUiPreview((v) => !v)}
-              title="Closed-Loop 3-Bar Chart-Punkte (Klick für UI-Vorschau von Grün/Blau/Orange)"
+              title="Closed-Loop 3-Bar Chart-Punkte (Klick für UI-Vorschau von Schritt 2/Blau/Grün)"
               className={`flex items-center gap-1.5 px-1.5 py-0.2 border transition-colors cursor-pointer ${
                 closedLoopUiPreview
                   ? 'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#7DD3FC]'

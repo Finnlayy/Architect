@@ -92,13 +92,14 @@ export type RangeCone = Readonly<{
   atrValue: number;
   atrPct: number;
   kMultiplier: number;
-  upper: readonly number[]; // length === horizonMinutes + 1 (index 0 = P0)
-  mid: readonly number[]; // neutral reference path = P0
+  upper: readonly number[]; // one value per minute for 15 minutes (index 0 = P0)
+  mid: readonly number[]; // expected path: P0 shifted within the band by the directional bias
   lower: readonly number[];
   upperFinal: number;
   lowerFinal: number;
   upperFinalPct: number;
   lowerFinalPct: number;
+  midFinalPct: number; // expected move at the chosen horizon
 }>;
 
 export type DirectionalBias = Readonly<{
