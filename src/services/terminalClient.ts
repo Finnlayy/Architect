@@ -567,6 +567,14 @@ export async function deleteStrategyFromBackend(
   return nextStore;
 }
 
+export type BookLevel = { price: number; size: number };
+
+export async function fetchOrderBook(symbol: string): Promise<{ bids: BookLevel[]; asks: BookLevel[] }> {
+  const res = await fetch(`/api/market/depth?symbol=${encodeURIComponent(symbol)}`);
+  if (!res.ok) throw new Error(`Orderbuch für ${symbol} nicht verfügbar.`);
+  return res.json();
+}
+
 export async function fetchOhlcvCascade(
   symbol: string,
   timeframe: TimeframeId,

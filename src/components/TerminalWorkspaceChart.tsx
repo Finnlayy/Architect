@@ -814,6 +814,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   );
 
   const formatPrice = (val: number) => {
+    if (val > 0 && val < 0.0001) return val.toFixed(9);
     if (val < 0.01) return val.toFixed(6);
     if (val < 2) return val.toFixed(4);
     if (val < 100) return val.toFixed(3);

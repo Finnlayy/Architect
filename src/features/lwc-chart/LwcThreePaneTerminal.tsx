@@ -1128,7 +1128,10 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
 
     // Pane 2 Oscillator + Threshold Lines
     if (oscSeriesRef.current) {
-      const oscData = [...oscillatorBundle.points, ...futureSpace.bars];
+      // The oscillator starts after its warm-up. Empty points keep it under the same candles as pane 1.
+      const oscStart = Number(oscillatorBundle.points[0]?.time ?? Infinity);
+      const oscWarmup = bars.filter((b) => Number(b.time) < oscStart).map((b) => ({ time: b.time }));
+      const oscData = [...oscWarmup, ...oscillatorBundle.points, ...futureSpace.bars];
       oscModeRef.current = oscillatorBundle.mode;
       const activeTheme = getActiveThemeTokens();
       oscSeriesRef.current.setData(oscData);

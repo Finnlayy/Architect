@@ -26,6 +26,8 @@ export interface QuantComputeInput {
   kMultiplier?: number;
 }
 
+/** Length of the drawn forecast; equals the longest selectable horizon. */
+const CONE_MINUTES = 15;
 const DEFAULT_CONE_K = 1.15; // Versioned heuristic volatility band multiplier
 
 function clip(value: number, min: number, max: number): number {
@@ -330,39 +332,6 @@ export function computeLiveAnkerQuantModel(input: QuantComputeInput): QuantReadM
     });
   }
 
-  // Heuristic log-space Target Range Cone (NOT a calibrated confidence interval)
-  const upper: number[] = [p0];
-  const mid: number[] = [p0];
-  const lower: number[] = [p0];
-  const safeAtrPct = Math.max(0.00015, Math.min(0.08, atrPct));
-  for (let h = 1; h <= horizonMinutes; h++) {
-    const w = kMultiplier * safeAtrPct * Math.sqrt(h);
-    const u = p0 * Math.exp(w);
-    const l = p0 * Math.exp(-w);
-    upper.push(u);
-    mid.push(p0);
-    lower.push(Math.max(Number.EPSILON, l));
-  }
-  const upperFinal = upper[upper.length - 1];
-  const lowerFinal = lower[lower.length - 1];
-
-  const cone: RangeCone = Object.freeze({
-    mode: 'HEURISTIC',
-    horizonMinutes,
-    anchorTimeMs: lastFinal.closeTimeMsExclusive,
-    anchorPrice: p0,
-    atrValue: atr14,
-    atrPct: atrPct * 100,
-    kMultiplier,
-    upper,
-    mid,
-    lower,
-    upperFinal,
-    lowerFinal,
-    upperFinalPct: ((upperFinal - p0) / p0) * 100,
-    lowerFinalPct: ((lowerFinal - p0) / p0) * 100,
-  });
-
   // Transparent Directional Bias [-1.00, +1.00] (uncalibrated; zero fake % odds)
   const atrFloor = Math.max(p0 * 0.0001, atr14);
 
@@ -453,6 +422,42 @@ export function computeLiveAnkerQuantModel(input: QuantComputeInput): QuantReadM
     label: biasScore >= 0.15 ? 'BULLISH' : biasScore <= -0.15 ? 'BEARISH' : 'NEUTRAL',
     activeWeightRatio: totalWeightSum > 0 ? validWeightSum / totalWeightSum : 0,
     factors: factorSpecs,
+  });
+
+  // Heuristic log-space Target Range Cone (NOT a calibrated confidence interval)
+  const upper: number[] = [p0];
+  const mid: number[] = [p0];
+  const lower: number[] = [p0];
+  const safeAtrPct = Math.max(0.00015, Math.min(0.08, atrPct));
+  // Drawn for the longest horizon; the chosen one only picks the values that are shown as text
+  for (let h = 1; h <= CONE_MINUTES; h++) {
+    const w = kMultiplier * safeAtrPct * Math.sqrt(h);
+    const u = p0 * Math.exp(w);
+    const l = p0 * Math.exp(-w);
+    upper.push(u);
+    // Expected path: the bias decides how far it leaves the center of the band
+    mid.push(p0 * Math.exp(w * biasScore));
+    lower.push(Math.max(Number.EPSILON, l));
+  }
+  const upperFinal = upper[horizonMinutes];
+  const lowerFinal = lower[horizonMinutes];
+
+  const cone: RangeCone = Object.freeze({
+    mode: 'HEURISTIC',
+    horizonMinutes,
+    anchorTimeMs: lastFinal.closeTimeMsExclusive,
+    anchorPrice: p0,
+    atrValue: atr14,
+    atrPct: atrPct * 100,
+    kMultiplier,
+    upper,
+    mid,
+    lower,
+    upperFinal,
+    lowerFinal,
+    upperFinalPct: ((upperFinal - p0) / p0) * 100,
+    lowerFinalPct: ((lowerFinal - p0) / p0) * 100,
+    midFinalPct: ((mid[horizonMinutes] - p0) / p0) * 100,
   });
 
   // Deterministic Regime classification

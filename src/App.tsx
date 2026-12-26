@@ -32,6 +32,8 @@ import {
   deleteStrategyFromBackend,
   executeBacktestJob,
   fetchOhlcvCascade,
+  fetchOrderBook,
+  type BookLevel,
   fetchScreenerSchedule,
   updateScreenerSchedule,
   triggerScreenerRunNow,
@@ -297,7 +299,22 @@ export function App() {
   // 6. UI Workspace Navigation State
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('TERMINAL');
   const [mtfEnabled, setMtfEnabled] = useState<boolean>(false);
-  const [mtfLayers, setMtfLayers] = useState<MtfShadowLayerConfig[]>([]);
+  // Shadow candles stay selected after a reload
+  const [mtfLayers, setMtfLayers] = useState<MtfShadowLayerConfig[]>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('omega:mtf_layers') || '[]');
+      return Array.isArray(saved) ? saved.filter((l) => l && l.timeframe in MTF_LAYER_PALETTE) : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('omega:mtf_layers', JSON.stringify(mtfLayers));
+    } catch {
+      // storage blocked: the selection lasts until the next reload
+    }
+  }, [mtfLayers]);
   const mtfResetTo15mRef = useRef<(() => void) | null>(null);
 
   const handleToggleMtfEnabled = useCallback(() => {
@@ -1958,9 +1975,8 @@ export function App() {
       if (side === 'buy') {
         const riskPct = Math.max(0.008, Math.min(0.08, (activeStrategy.slAtrMult || 1.8) * 0.008));
         const rewardPct = riskPct * Math.max(1.2, activeStrategy.tpRMultiple || 2.4);
-        const decimals = execPrice < 0.01 ? 6 : execPrice < 1 ? 4 : execPrice < 100 ? 3 : 2;
-        const slPrice = Number((execPrice * (1 - riskPct)).toFixed(decimals));
-        const tpPrice = Number((execPrice * (1 + rewardPct)).toFixed(decimals));
+        const slPrice = Number((execPrice * (1 - riskPct)).toPrecision(7));
+        const tpPrice = Number((execPrice * (1 + rewardPct)).toPrecision(7));
         const targetPair = (res.symbol || targetSymbol).toUpperCase();
         const nextBracket: PaperBookBracketDto = {
           entryPrice: execPrice,
@@ -2185,11 +2201,33 @@ export function App() {
     });
   }, [backtestResult, tradeFilter]);
 
+  // Order book of symbols that the price stream does not carry
+  const [polledBook, setPolledBook] = useState<{ symbol: string; bids: BookLevel[]; asks: BookLevel[] } | null>(null);
+  const streamHasBook = Boolean(wsMarkets[activeStrategy.symbol]?.bids?.length);
+  useEffect(() => {
+    if (streamHasBook) return;
+    const symbol = activeStrategy.symbol;
+    let stopped = false;
+    const load = async () => {
+      const book = await fetchOrderBook(symbol).catch(() => null);
+      if (!stopped) setPolledBook(book ? { symbol, ...book } : null);
+    };
+    void load();
+    const timer = setInterval(load, 5000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [activeStrategy.symbol, streamHasBook]);
+
   // Live L2 Orderbook & Beam of Absorption Calculation (Right Pane)
   const orderbookDepth = useMemo(() => {
-    const wsBook = wsMarkets[activeStrategy.symbol];
-    const lastPrice = candles[candles.length - 1]?.close || activeTickerDossier?.price || 100;
-    const step = lastPrice * 0.0005;
+    const streamBook = wsMarkets[activeStrategy.symbol];
+    const wsBook = streamBook?.bids?.length
+      ? streamBook
+      : polledBook?.symbol === activeStrategy.symbol
+        ? polledBook
+        : null;
 
     const bids: Array<{ price: number; size: number; total: number }> = [];
     const asks: Array<{ price: number; size: number; total: number }> = [];
@@ -2205,26 +2243,6 @@ export function App() {
         aCum += a.size;
         asks.push({ price: a.price, size: a.size, total: aCum });
       });
-    } else {
-      const baseVol = (candles[candles.length - 1]?.volume || 1000) / 80;
-      let bCum = 0;
-      let aCum = 0;
-      for (let i = 1; i <= 7; i++) {
-        const bSize = Number((baseVol * (0.7 + ((i * 3) % 5) * 0.25)).toFixed(3));
-        const aSize = Number((baseVol * (0.65 + ((i * 7) % 5) * 0.22)).toFixed(3));
-        bCum += bSize;
-        aCum += aSize;
-        bids.push({
-          price: Number((lastPrice - step * i).toFixed(lastPrice < 1 ? 5 : 2)),
-          size: bSize,
-          total: Number(bCum.toFixed(3)),
-        });
-        asks.push({
-          price: Number((lastPrice + step * i).toFixed(lastPrice < 1 ? 5 : 2)),
-          size: aSize,
-          total: Number(aCum.toFixed(3)),
-        });
-      }
     }
 
     const totalBidVol = bids[bids.length - 1]?.total || 1;
@@ -2238,7 +2256,7 @@ export function App() {
       bidAbsorptionPct,
       askAbsorptionPct: 100 - bidAbsorptionPct,
     };
-  }, [wsMarkets, activeStrategy.symbol, candles, activeTickerDossier]);
+  }, [wsMarkets, polledBook, activeStrategy.symbol]);
 
   // Real L2 Orderbook snapshot for Chart Heatmap (returns null when unavailable for active symbol)
   const chartLiveOrderbook = useMemo(() => {
@@ -2294,6 +2312,7 @@ export function App() {
   const currentConcurrentCount = paperOpenPositions.length;
 
   const formatPrice = (val: number) => {
+    if (val > 0 && val < 0.0001) return val.toFixed(9);
     if (val < 0.01) return val.toFixed(6);
     if (val < 2) return val.toFixed(4);
     if (val < 100) return val.toFixed(3);
@@ -2325,15 +2344,14 @@ export function App() {
       }
       const riskPct = Math.max(0.008, Math.min(0.08, (activeStrategy.slAtrMult || 1.8) * 0.008));
       const rewardPct = riskPct * Math.max(1.2, activeStrategy.tpRMultiple || 2.4);
-      const decimals = entry < 0.01 ? 6 : entry < 1 ? 4 : entry < 100 ? 3 : 2;
       const stopLossPrice =
         side === 'LONG'
-          ? Number((entry * (1 - riskPct)).toFixed(decimals))
-          : Number((entry * (1 + riskPct)).toFixed(decimals));
+          ? Number((entry * (1 - riskPct)).toPrecision(7))
+          : Number((entry * (1 + riskPct)).toPrecision(7));
       const takeProfitPrice =
         side === 'LONG'
-          ? Number((entry * (1 + rewardPct)).toFixed(decimals))
-          : Number((entry * (1 - rewardPct)).toFixed(decimals));
+          ? Number((entry * (1 + rewardPct)).toPrecision(7))
+          : Number((entry * (1 - rewardPct)).toPrecision(7));
       return {
         entryPrice: entry,
         stopLossPrice,
@@ -3696,7 +3714,7 @@ export function App() {
                       AKTIVES PAPER BOOK: {activeStrategy.name} ({paperOpenPositions.length} / 20 MAX)
                     </span>
                     <span className="text-[10px] text-[#8B95A5] whitespace-nowrap">
-                      {paperBridge?.lakeInfo?.backend === 'REDIS_RESP' ? 'Redis RESP' : 'Redis Data Lake'} ·{' '}
+                      {paperBridge?.lakeInfo?.backend === 'REDIS_OFFLINE' ? 'Redis nicht verbunden' : 'Redis'} ·{' '}
                       <span className="text-[#00E5FF]">
                         {paperBridge?.redisKey || `omega:paper_book:${activeStrategy.id}`}
                       </span>{' '}
@@ -4003,11 +4021,11 @@ export function App() {
             <div className="px-2.5 py-2 border-b border-[#1B2230]">
               <div className="flex justify-between text-[10px] font-mono tabular-nums mb-1">
                 <span className="text-[#089981] font-bold">
-                  BID {orderbookDepth.bidAbsorptionPct}%
+                  BID {orderbookDepth.bids.length ? `${orderbookDepth.bidAbsorptionPct}%` : '—'}
                 </span>
                 <span className="text-[#8B95A5] text-[9px]">ABSORPTION</span>
                 <span className="text-[#F23645] font-bold">
-                  {orderbookDepth.askAbsorptionPct}% ASK
+                  {orderbookDepth.asks.length ? `${orderbookDepth.askAbsorptionPct}%` : '—'} ASK
                 </span>
               </div>
               <div className="w-full h-2 bg-[#F23645]/40 flex overflow-hidden border border-[#1B2230]">

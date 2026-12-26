@@ -24,6 +24,7 @@ import {
   WeightAdjustmentEvent,
 } from '../shared/prediction30mContracts';
 import { OHLCVCandle, TimeframeId } from '../types/terminal';
+import { baseAssetOf } from './liveQuotes';
 import { fetchCascadedMarketData, getScreenerScheduleStatus, getCmcIntelligenceData } from './terminalEngine';
 import { computeInducementAnalysis } from '../engine/inducementAnalysis';
 import {
@@ -566,12 +567,7 @@ function settleForecastsAndTuneWeights(
 
 function summarizeDebateDigest(symbol: string, now: number): DebateVerdictDigest | null {
   const dual = getMultiAgentDualLoopState();
-  const normTarget = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const match =
-    dual.debateHistory.find((d) => {
-      const ds = (d.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      return ds === normTarget || ds.includes(normTarget.slice(0, 3));
-    }) || dual.debateHistory[0];
+  const match = dual.debateHistory.find((d) => baseAssetOf(d.symbol) === baseAssetOf(symbol));
 
   if (!match) return null;
   const ageSec = (now - match.timestamp) / 1000;
@@ -684,12 +680,12 @@ export async function getPrediction30mSnapshot(
   const dataOrigin: 'OBSERVED' | 'SYNTHETIC' =
     (m1Res && !m1Res.isSynthetic) || (m5Res && !m5Res.isSynthetic) ? 'OBSERVED' : 'SYNTHETIC';
 
+  // Same candles as the chart, so the analysis and the chart always show one price
   const anchorPrice =
-    getKrakenPrice(symbol) ||
-    c1[c1.length - 1]?.close ||
-    c5[c5.length - 1]?.close ||
-    c15[c15.length - 1]?.close ||
-    0;
+    c1[c1.length - 1]?.close || c5[c5.length - 1]?.close || c15[c15.length - 1]?.close || 0;
+  if (!(anchorPrice > 0)) {
+    throw new Error(`Für ${symbol} gibt es gerade keine echten Kursdaten. Es wird keine Analyse erstellt.`);
+  }
 
   // 1) MTF Confluence
   const mtf1 = evaluateTimeframe(c1, '1m');
@@ -1000,10 +996,10 @@ export async function runDeepTensorAnalysis(
       mode: 'FALLBACK',
       headline: `${dirLabel} (deterministischer Tensor-Stand)`,
       bias: snapshot.bias,
-      entryWindow1to15m: `Beobachte Rücklauf an ${snapshot.quantumBands.equilibrium.toFixed(2)} mit ${snapshot.activeInducementSummary || 'Struktur-Bestätigung'}.`,
-      targetZone15m: `${snapshot.target15m.toFixed(2)}`,
-      targetZone30m: `${snapshot.target30m.toFixed(2)}`,
-      invalidationNote: `Ungültig unter/über ${snapshot.invalidationPrice.toFixed(2)}`,
+      entryWindow1to15m: `Beobachte Rücklauf an ${Number(snapshot.quantumBands.equilibrium.toPrecision(6))} mit ${snapshot.activeInducementSummary || 'Struktur-Bestätigung'}.`,
+      targetZone15m: `${Number(snapshot.target15m.toPrecision(6))}`,
+      targetZone30m: `${Number(snapshot.target30m.toPrecision(6))}`,
+      invalidationNote: `Ungültig unter/über ${Number(snapshot.invalidationPrice.toPrecision(6))}`,
       meanReversionTakeaway: `Z=${snapshot.quantumBands.zScore}σ (${snapshot.quantumBands.state}), Half-Life ${snapshot.quantumBands.halfLifeBars ?? '—'} Bars.`,
       conflictWarning: snapshot.mtf.some((m) => m.bias !== snapshot.bias && m.bias !== 'NEUTRAL')
         ? 'Uneinheitliche 1m/5m/15m-Signale — Positionsgröße konservativ wählen.'
@@ -1037,9 +1033,9 @@ export async function runDeepTensorAnalysis(
     mtf: snapshot.mtf,
     quanten_baender: snapshot.quantumBands,
     inducement: snapshot.activeInducementSummary,
-    ziel_15m: Number(snapshot.target15m.toFixed(4)),
-    ziel_30m: Number(snapshot.target30m.toFixed(4)),
-    invalidation: Number(snapshot.invalidationPrice.toFixed(4)),
+    ziel_15m: Number(snapshot.target15m.toPrecision(7)),
+    ziel_30m: Number(snapshot.target30m.toPrecision(7)),
+    invalidation: Number(snapshot.invalidationPrice.toPrecision(7)),
     faktoren: snapshot.factors.map((f) => ({
       id: f.id,
       v: f.value,
@@ -1109,9 +1105,9 @@ export async function runDeepTensorAnalysis(
       headline: String(parsed.headline || `${parsedBias} 30m Analyse`).slice(0, 140),
       bias: parsedBias,
       entryWindow1to15m: String(parsed.entryWindow1to15m || '—').slice(0, 260),
-      targetZone15m: String(parsed.targetZone15m || snapshot.target15m.toFixed(2)).slice(0, 90),
-      targetZone30m: String(parsed.targetZone30m || snapshot.target30m.toFixed(2)).slice(0, 90),
-      invalidationNote: String(parsed.invalidationNote || snapshot.invalidationPrice.toFixed(2)).slice(0, 180),
+      targetZone15m: String(parsed.targetZone15m || Number(snapshot.target15m.toPrecision(6))).slice(0, 90),
+      targetZone30m: String(parsed.targetZone30m || Number(snapshot.target30m.toPrecision(6))).slice(0, 90),
+      invalidationNote: String(parsed.invalidationNote || Number(snapshot.invalidationPrice.toPrecision(6))).slice(0, 180),
       meanReversionTakeaway: String(parsed.meanReversionTakeaway || '').slice(0, 220),
       conflictWarning: parsed.conflictWarning ? String(parsed.conflictWarning).slice(0, 200) : null,
       confidenceLabel: String(parsed.confidenceLabel || `${snapshot.confidencePct}%`).slice(0, 60),

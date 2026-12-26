@@ -40,6 +40,7 @@ import {
 } from '../engine/quantStrategyEngine.ts';
 import { runPineBacktest } from './pineRunner.ts';
 import { alignCandlesWithLive } from './pineLive.ts';
+import { getLiveQuote, getLiveSpreadBps, getLiveTurnover, noteLiveQuote } from './liveQuotes.ts';
 
 export const MAX_CONCURRENT_TRADES_HARD_CAP = 20;
 export const DEFAULT_PAPER_INITIAL_CAPITAL = 100.0;
@@ -231,6 +232,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     cmcRank: 9,
     spreadBps: 1.1,
     mexcSymbol: 'TONUSDT',
+    krakenPair: 'TONUSD',
     cmcSlug: 'toncoin',
   },
   'RENDER/USD': {
@@ -244,6 +246,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     marketCapUsd: 3840000000,
     cmcRank: 28,
     spreadBps: 1.4,
+    krakenPair: 'RENDERUSD',
     cmcSlug: 'render',
   },
   'ONDO/USD': {
@@ -257,6 +260,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     marketCapUsd: 3590000000,
     cmcRank: 31,
     spreadBps: 1.2,
+    krakenPair: 'ONDOUSD',
     cmcSlug: 'ondo-finance',
   },
   'TAO/USD': {
@@ -270,6 +274,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     marketCapUsd: 3780000000,
     cmcRank: 29,
     spreadBps: 1.5,
+    krakenPair: 'TAOUSD',
     cmcSlug: 'bittensor',
   },
   'BONK/SOL': {
@@ -283,6 +288,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     marketCapUsd: 2140000000,
     cmcRank: 44,
     spreadBps: 2.2,
+    krakenPair: 'BONKUSD',
     cmcSlug: 'bonk1',
   },
   'BRETT/ETH': {
@@ -296,6 +302,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     marketCapUsd: 1170000000,
     cmcRank: 64,
     spreadBps: 2.5,
+    mexcContract: 'BRETT_USDT',
     cmcSlug: 'based-brett',
   },
   'AERO/USDC': {
@@ -309,6 +316,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     marketCapUsd: 965000000,
     cmcRank: 72,
     spreadBps: 1.8,
+    krakenPair: 'AEROUSD',
     cmcSlug: 'aerodrome-finance',
   },
   'CAKE/BNB': {
@@ -322,6 +330,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     marketCapUsd: 710000000,
     cmcRank: 85,
     spreadBps: 1.7,
+    krakenPair: 'CAKEUSD',
     cmcSlug: 'pancakeswap',
   },
   'WIF/SOL': {
@@ -335,6 +344,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     marketCapUsd: 2330000000,
     cmcRank: 41,
     spreadBps: 2.1,
+    krakenPair: 'WIFUSD',
     cmcSlug: 'dogwifhat',
   },
   'PEPE/WETH': {
@@ -348,6 +358,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     marketCapUsd: 4390000000,
     cmcRank: 24,
     spreadBps: 1.9,
+    krakenPair: 'PEPEUSD',
     cmcSlug: 'pepe',
   },
   // Stage #4: GAINIUM
@@ -437,6 +448,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     volatilityPct: 0.015,
     dailyVolumeUsd: 112000000,
     spreadBps: 0.7,
+    mexcContract: 'NVIDIA_USDT',
   },
   'AAPL': {
     canonical: 'AAPL',
@@ -447,6 +459,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     volatilityPct: 0.009,
     dailyVolumeUsd: 78000000,
     spreadBps: 0.5,
+    mexcContract: 'AAPLSTOCK_USDT',
   },
   // Stage #7: ALPHA VANTAGE
   'EUR/USD': {
@@ -458,6 +471,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     volatilityPct: 0.004,
     dailyVolumeUsd: 145000000,
     spreadBps: 0.3,
+    krakenPair: 'EURUSD',
   },
   'XAU/USD': {
     canonical: 'XAU/USD',
@@ -468,6 +482,7 @@ export const MULTI_SOURCE_UNIVERSE: Record<string, KnownInstrumentMeta> = {
     volatilityPct: 0.007,
     dailyVolumeUsd: 92000000,
     spreadBps: 0.6,
+    mexcContract: 'XAU_USDT',
   },
 };
 
@@ -696,107 +711,10 @@ export function resolveInstrumentMeta(rawSymbol: string): KnownInstrumentMeta | 
   return null;
 }
 
-// Deterministic hash seed for reproducible market series when exchange cache is used
-function hashString(str: string): number {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-function createSeededRng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s += 0x6d2b79f5;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/**
- * Generates provider-calibrated OHLCV candles anchored to the current live price
- */
-function buildCalibratedProviderCandles(
-  meta: KnownInstrumentMeta,
-  timeframe: TimeframeId,
-  limit: number,
-  liveAnchorPrice?: number
-): OHLCVCandle[] {
-  const count = Math.max(60, Math.min(2000, limit));
-  const stepMs = TIMEFRAME_MS[timeframe] || 300000;
-  const nowAligned = Math.floor(Date.now() / stepMs) * stepMs;
-  const targetEndPrice = liveAnchorPrice && liveAnchorPrice > 0 ? liveAnchorPrice : meta.basePrice;
-
-  const tfScale =
-    timeframe === '1m'
-      ? 0.35
-      : timeframe === '5m'
-      ? 0.65
-      : timeframe === '15m'
-      ? 1.0
-      : timeframe === '1h'
-      ? 1.65
-      : timeframe === '4h'
-      ? 2.8
-      : 4.5;
-  const barVol = meta.volatilityPct * tfScale;
-
-  const rng = createSeededRng(hashString(`${meta.canonical}_${timeframe}_${meta.primaryProvider}`));
-
-  // Build relative log-returns with realistic regime cycles (trending + consolidation bursts)
-  const returns: number[] = [];
-  let regimeDrift = 0.0004;
-  for (let i = 0; i < count; i++) {
-    if (i % 28 === 0) {
-      regimeDrift = (rng() - 0.48) * barVol * 0.45;
-    }
-    const shock = (rng() - 0.5) * 2 * barVol;
-    returns.push(regimeDrift + shock);
-  }
-
-  // Forward build raw prices then scale to match exact targetEndPrice at final bar
-  const rawPrices: number[] = [targetEndPrice];
-  for (let i = 1; i < count; i++) {
-    const prev = rawPrices[i - 1];
-    rawPrices.push(Math.max(targetEndPrice * 0.05, prev * (1 + returns[i])));
-  }
-  const scaleRatio = targetEndPrice / rawPrices[rawPrices.length - 1];
-  const decimals = targetEndPrice < 0.05 ? 6 : targetEndPrice < 2 ? 4 : targetEndPrice < 50 ? 3 : 2;
-
-  const candles: OHLCVCandle[] = [];
-  for (let i = 0; i < count; i++) {
-    const time = nowAligned - (count - 1 - i) * stepMs;
-    const close = Number((rawPrices[i] * scaleRatio).toFixed(decimals));
-    const open =
-      i === 0
-        ? Number((close * (1 - returns[0] * 0.5)).toFixed(decimals))
-        : candles[i - 1].close;
-
-    const bodyMax = Math.max(open, close);
-    const bodyMin = Math.min(open, close);
-    const upperWick = bodyMax * barVol * (0.2 + rng() * 0.85);
-    const lowerWick = bodyMin * barVol * (0.2 + rng() * 0.85);
-
-    const high = Number((bodyMax + upperWick).toFixed(decimals));
-    const low = Number(Math.max(0.000001, bodyMin - lowerWick).toFixed(decimals));
-    const volSpike = rng() > 0.86 ? 2.4 + rng() * 1.8 : 0.6 + rng() * 0.9;
-    const baseBarVolume = (meta.dailyVolumeUsd / Math.max(1, (24 * 3600000) / stepMs)) / close;
-    const volume = Number((baseBarVolume * volSpike).toFixed(2));
-
-    candles.push({
-      time,
-      open,
-      high,
-      low,
-      close,
-      volume,
-    });
-  }
-
-  return enrichCandlesWithIndicators(candles, 9, 21);
+/** A pair that an exchange delisted still answers with old candles; those are not the current market. */
+function isStaleSeries(candles: OHLCVCandle[], timeframe: TimeframeId): boolean {
+  const last = candles[candles.length - 1];
+  return !last || Date.now() - last.time > 4 * TIMEFRAME_MS[timeframe] + 60 * 60 * 1000;
 }
 
 /**
@@ -857,10 +775,10 @@ export function enrichCandlesWithIndicators(
 
     return {
       ...c,
-      vwap: Number(vwap.toFixed(6)),
-      emaFast: Number(emaFast.toFixed(6)),
-      emaSlow: Number(emaSlow.toFixed(6)),
-      atr: Number(atr.toFixed(6)),
+      vwap: Number(vwap.toPrecision(10)),
+      emaFast: Number(emaFast.toPrecision(10)),
+      emaSlow: Number(emaSlow.toPrecision(10)),
+      atr: Number(atr.toPrecision(10)),
       zScore: Number(zScore.toFixed(2)),
       cosPhi,
     };
@@ -873,6 +791,36 @@ export function enrichCandlesWithIndicators(
  * Explicit final fallback: SYNTHETIC (never reported as SUCCESS / LIVE).
  */
 export async function fetchCascadedMarketData(
+  rawSymbol: string,
+  timeframe: TimeframeId,
+  limit: number = 300,
+  livePriceGetter?: (sym: string) => number | undefined
+): ReturnType<typeof runMarketDataCascade> {
+  const res = await runMarketDataCascade(rawSymbol, timeframe, limit, livePriceGetter);
+  // PEPEUSDT.P is quoted per 1000 PEPE; only the 1000PEPE contract already uses that unit.
+  const usedEndpoint = res.cascadeTrace[res.cascadeTrace.length - 1]?.endpoint || '';
+  if (res.symbol === 'PEPEUSDT.P' && !usedEndpoint.includes('1000PEPE')) {
+    res.candles = enrichCandlesWithIndicators(
+      res.candles.map((c) => ({
+        time: c.time,
+        open: Number((c.open * 1000).toPrecision(10)),
+        high: Number((c.high * 1000).toPrecision(10)),
+        low: Number((c.low * 1000).toPrecision(10)),
+        close: Number((c.close * 1000).toPrecision(10)),
+        volume: c.volume / 1000,
+      }))
+    );
+  }
+  const last = res.candles[res.candles.length - 1];
+  if (last && !isStaleSeries(res.candles, timeframe)) {
+    // A pair outside the ticker list gets its order price from the candles that the chart shows.
+    const symbol = rawSymbol.toUpperCase().trim();
+    if (!resolveInstrumentMeta(symbol)) noteLiveQuote(symbol, last.close);
+  }
+  return res;
+}
+
+async function runMarketDataCascade(
   rawSymbol: string,
   timeframe: TimeframeId,
   limit: number = 300,
@@ -1124,7 +1072,7 @@ export async function fetchCascadedMarketData(
                 volume: Math.max(0, parseFloat(r[5] || '1')),
               }))
               .filter((c) => c.high >= c.low && c.low > 0 && c.open > 0 && c.close > 0);
-            if (rawCandles.length >= 20) {
+            if (rawCandles.length >= 20 && !isStaleSeries(rawCandles, timeframe)) {
               const enriched = enrichCandlesWithIndicators(rawCandles);
               cascadeTrace.push({
                 provider: 'BINANCE',
@@ -1160,52 +1108,6 @@ export async function fetchCascadedMarketData(
       });
     }
 
-    // Check Pionex ticker cache only as a last-resort synthetic price anchor if ALL real OHLCV feeds failed
-    let cachedPionexPrice = getCachedPionexTickerPrice(rawSymbol);
-    if (!cachedPionexPrice) {
-      await scanPionexUniverse(false).catch(() => null);
-      cachedPionexPrice = getCachedPionexTickerPrice(rawSymbol);
-    }
-
-    if (cachedPionexPrice && cachedPionexPrice > 0) {
-      const tSynth = Date.now();
-      const mappedPionex = toPionexApiSymbol(rawSymbol);
-      const cleanUpper = rawSymbol.trim().toUpperCase();
-      const canonicalSym = mappedPionex
-        ? mappedPionex.marketType === 'PERP'
-          ? `${mappedPionex.baseAsset}USDT.P`
-          : `${mappedPionex.baseAsset}/USDT`
-        : cleanUpper;
-      const syntheticMeta: KnownInstrumentMeta = {
-        canonical: canonicalSym,
-        name: `Pionex ${canonicalSym}`,
-        primaryProvider: 'PIONEX',
-        category: canonicalSym.endsWith('.P') ? 'CRYPTO_PERP' : 'CRYPTO_SPOT',
-        basePrice: cachedPionexPrice,
-        volatilityPct: 0.022,
-        dailyVolumeUsd: 1_500_000,
-        spreadBps: 1.5,
-      };
-      const candles = buildCalibratedProviderCandles(syntheticMeta, timeframe, limit, cachedPionexPrice);
-      cascadeTrace.push({
-        provider: 'PIONEX',
-        attemptedAt: tSynth,
-        latencyMs: Math.max(0, Date.now() - tSynth),
-        status: 'SYNTHETIC',
-        endpoint: 'internal://synthetic-calibrated-series',
-        message: `Echtzeit-Klines für ${syntheticMeta.canonical} nicht verfügbar – synthetische Kerzen auf Ticker-Basis (NICHT LIVE).`,
-        candlesCount: candles.length,
-      });
-      return finalizeOhlcvResult(timeframe, {
-        symbol: syntheticMeta.canonical,
-        activeProvider: 'PIONEX',
-        dataSource: 'SYNTHETIC',
-        isSynthetic: true,
-        candles,
-        cascadeTrace,
-      });
-    }
-
     // Unknown symbol: report exact cascade rejection
     const remainingProviders: { id: DataProviderId; endpoint: string }[] = [
       { id: 'KRAKEN', endpoint: 'https://api.kraken.com/0/public/OHLC' },
@@ -1232,14 +1134,13 @@ export async function fetchCascadedMarketData(
     );
   }
 
-  const liveAnchor = livePriceGetter ? livePriceGetter(meta.canonical) : undefined;
   const isCryptoInstrument =
     meta.category === 'CRYPTO_SPOT' || meta.category === 'CRYPTO_PERP' || meta.category === 'CRYPTO_DEX';
 
   // Step 1: KRAKEN
   const t1 = Date.now();
   let krakenNote = `${meta.canonical} nicht direkt auf Kraken Spot – Kaskade schaltet weiter auf CCXT.`;
-  if (meta.primaryProvider === 'KRAKEN' || (meta.krakenPair && !meta.canonical.endsWith('.P') && meta.primaryProvider !== 'CMC')) {
+  if (meta.primaryProvider === 'KRAKEN' || (meta.krakenPair && !meta.canonical.endsWith('.P'))) {
     try {
       const interval = KRAKEN_INTERVAL_MAP[timeframe] || 15;
       const url = `https://api.kraken.com/0/public/OHLC?pair=${meta.krakenPair || 'XBTUSD'}&interval=${interval}`;
@@ -1375,7 +1276,10 @@ export async function fetchCascadedMarketData(
   let mexcNote = `${meta.canonical} nicht für MEXC qualifiziert – Kaskade schaltet weiter auf CoinMarketCap.`;
 
   if (isMexcCandidate) {
-    const isPerp = meta.canonical.endsWith('.P') || meta.category === 'CRYPTO_PERP';
+    const isPerp =
+      meta.canonical.endsWith('.P') ||
+      meta.category === 'CRYPTO_PERP' ||
+      Boolean(meta.mexcContract && !meta.mexcSymbol);
     const mexcSymbol =
       meta.mexcSymbol ||
       meta.canonical.replace('.P', '').replace('/USDT', 'USDT').replace('/USD', 'USDT').replace('/', '');
@@ -1672,7 +1576,7 @@ export async function fetchCascadedMarketData(
               volume: parseFloat(r[5]),
             }))
             .filter((c) => c.high >= c.low && c.low > 0 && c.open > 0 && c.close > 0);
-          if (candles.length >= 20) {
+          if (candles.length >= 20 && !isStaleSeries(candles, timeframe)) {
             const enriched = enrichCandlesWithIndicators(candles);
             cascadeTrace.push({
               provider: 'BINANCE',
@@ -1944,27 +1848,9 @@ export async function fetchCascadedMarketData(
     message: avNote,
   });
 
-  // Final Fallback: EXPLICIT SYNTHETIC SERIES (never masked as SUCCESS / LIVE)
-  const tSynth = Date.now();
-  const candles = buildCalibratedProviderCandles(meta, timeframe, limit, liveAnchor);
-  cascadeTrace.push({
-    provider: meta.primaryProvider,
-    attemptedAt: tSynth,
-    latencyMs: Math.max(0, Date.now() - tSynth),
-    status: 'SYNTHETIC',
-    endpoint: 'internal://synthetic-calibrated-series',
-    message: `Alle Echtzeit-Provider nicht verfügbar – synthetische Kalibrierungs-Kerzen aktiv (NICHT LIVE).`,
-    candlesCount: candles.length,
-  });
-
-  return finalizeOhlcvResult(timeframe, {
-    symbol: meta.canonical,
-    activeProvider: meta.primaryProvider,
-    dataSource: 'SYNTHETIC',
-    isSynthetic: true,
-    candles,
-    cascadeTrace,
-  });
+  throw new Error(
+    `Für ${meta.canonical} (${timeframe}) liefert gerade keine Börse echte Kerzen. Es werden keine Ersatzkurse angezeigt.`
+  );
 }
 
 /**
@@ -2117,60 +2003,113 @@ function formatTimeHms(ts: number): string {
   return d.toTimeString().split(' ')[0];
 }
 
+const SCREENER_TF: TimeframeId = '15m';
+const SCREENER_TF_MS = 15 * 60 * 1000;
+const screenerSeries = new Map<string, { candles: OHLCVCandle[]; barTime: number; triedAt: number }>();
+const screenerLastSignal = new Map<string, string>();
+let screenerFillRunning = false;
+
+/** Loads the closed 15m candles of every instrument once per bar, one after the other. */
+async function fillScreenerSeries(): Promise<void> {
+  if (screenerFillRunning) return;
+  screenerFillRunning = true;
+  try {
+    for (const meta of Object.values(MULTI_SOURCE_UNIVERSE)) {
+      const now = Date.now();
+      const lastClosedBar = (Math.floor(now / SCREENER_TF_MS) - 1) * SCREENER_TF_MS;
+      const have = screenerSeries.get(meta.canonical);
+      if (have && (have.barTime >= lastClosedBar || now - have.triedAt < 60_000)) continue;
+      try {
+        const res = await fetchCascadedMarketData(meta.canonical, SCREENER_TF, 160);
+        const closed = res.candles.filter((c) => c.time <= lastClosedBar);
+        if (closed.length < 30) throw new Error('zu wenige geschlossene Kerzen');
+        screenerSeries.set(meta.canonical, {
+          candles: closed,
+          barTime: closed[closed.length - 1].time,
+          triedAt: now,
+        });
+      } catch (err: any) {
+        screenerSeries.set(meta.canonical, {
+          candles: have?.candles || [],
+          barTime: have?.barTime || 0,
+          triedAt: now,
+        });
+        console.warn(`[Screener] ${meta.canonical}: ${err?.message || err}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+  } finally {
+    screenerFillRunning = false;
+  }
+}
+
+/**
+ * Screener rows from live prices and closed 15m candles. An instrument without
+ * a live price or without current candles is left out.
+ */
 export function runScheduledScreenerCycle(
   livePriceGetter?: (sym: string) => number | undefined
 ): ScreenerScheduleStatus {
   const now = Date.now();
   screenerTotalRuns++;
   screenerLastRunAt = now;
+  void fillScreenerSeries();
 
   const updatedTickers: ScreenerTickerRow[] = [];
+  const sig = (n: number) => Number(n.toPrecision(6));
 
   for (const meta of Object.values(MULTI_SOURCE_UNIVERSE)) {
-    const livePrice = livePriceGetter ? livePriceGetter(meta.canonical) : undefined;
-    const jitter = (Math.random() - 0.492) * meta.volatilityPct * 0.25;
-    const base = livePrice && livePrice > 0 ? livePrice : meta.basePrice;
-    const decimals = base < 0.05 ? 6 : base < 2 ? 4 : base < 50 ? 3 : 2;
-    const price = Number((base * (1 + jitter)).toFixed(decimals));
+    const price = livePriceGetter?.(meta.canonical) || getLiveQuote(meta.canonical);
+    const series = screenerSeries.get(meta.canonical);
+    if (!(price > 0) || !series || series.candles.length < 30) continue;
+    if (now - series.barTime > 4 * SCREENER_TF_MS) continue;
 
-    const vwap = Number((price * (1 + (Math.random() - 0.51) * 0.006)).toFixed(decimals));
-    const atr = Number((price * meta.volatilityPct).toFixed(decimals));
-    const high24h = Number((Math.max(price, base * (1 + meta.volatilityPct * 1.4))).toFixed(decimals));
-    const low24h = Number((Math.min(price, base * (1 - meta.volatilityPct * 1.3))).toFixed(decimals));
-    const change24hPct = Number((((price - base * 0.988) / (base * 0.988)) * 100 + (Math.random() - 0.48) * 1.8).toFixed(2));
-    const rvol = Number((0.85 + Math.random() * 2.6).toFixed(2));
-    const zScore = Number((((price - vwap) / Math.max(0.00001, atr * 0.6))).toFixed(2));
-    const cosPhi = Number(Math.min(0.98, Math.max(0.18, Math.abs(zScore) / 2.4 + 0.32)).toFixed(2));
+    const bars = series.candles;
+    const last = bars[bars.length - 1];
+    const prev = bars[bars.length - 2];
+    const day = bars.slice(-96);
+    const before = bars.slice(-21, -1);
+    const avgVolume = before.reduce((acc, c) => acc + c.volume, 0) / before.length;
+    const rvol = avgVolume > 0 ? Number((last.volume / avgVolume).toFixed(2)) : 0;
+    const priorHigh = Math.max(...day.slice(0, -1).map((c) => c.high));
+    const high24h = sig(Math.max(price, priorHigh, last.high));
+    const low24h = sig(Math.min(price, ...day.map((c) => c.low)));
+    const change24hPct = Number(((price / day[0].open - 1) * 100).toFixed(2));
+    const vwap = sig(last.vwap ?? last.close);
+    const atr = sig(last.atr ?? 0);
+    const zScore = last.zScore ?? 0;
+    const cosPhi = last.cosPhi ?? 0;
+    const barUp = last.close >= last.open;
+    const crossedVwap =
+      prev.vwap !== undefined &&
+      last.vwap !== undefined &&
+      prev.close >= prev.vwap !== last.close >= last.vwap;
 
     let signalTag: ScreenerTickerRow['signalTag'] = 'NORMAL';
     let signalDirection: ScreenerTickerRow['signalDirection'] = 'NEUTRAL';
 
     if (rvol >= 2.35) {
       signalTag = 'RVOL SPIKE';
-      signalDirection = change24hPct >= 0 ? 'LONG' : 'SHORT';
-    } else if (price >= high24h * 0.996) {
+      signalDirection = barUp ? 'LONG' : 'SHORT';
+    } else if (last.close > priorHigh) {
       signalTag = 'HIGH OF DAY';
       signalDirection = 'LONG';
     } else if (Math.abs(zScore) >= 1.75) {
       signalTag = 'Z-SCORE BREAK';
       signalDirection = zScore > 0 ? 'LONG' : 'SHORT';
-    } else if (Math.abs((price - vwap) / vwap) <= 0.0022) {
+    } else if (crossedVwap) {
       signalTag = 'VWAP CROSS';
-      signalDirection = price >= vwap ? 'LONG' : 'SHORT';
+      signalDirection = last.close >= (last.vwap ?? 0) ? 'LONG' : 'SHORT';
     } else if (cosPhi >= 0.78) {
       signalTag = 'SHADOW FLIP';
-      signalDirection = change24hPct >= 0 ? 'LONG' : 'SHORT';
-    }
-
-    if (meta.category === 'CRYPTO_DEX' && rvol >= 1.35 && signalTag === 'NORMAL') {
+      signalDirection = (last.emaFast ?? 0) >= (last.emaSlow ?? 0) ? 'LONG' : 'SHORT';
+    } else if (meta.category === 'CRYPTO_DEX' && rvol >= 1.35) {
       signalTag = 'DEX LIQUIDITY';
-      signalDirection = change24hPct >= 0 ? 'LONG' : 'SHORT';
-    } else if (meta.primaryProvider === 'CMC' && Math.abs(change24hPct) >= 2.2 && signalTag === 'NORMAL') {
+      signalDirection = barUp ? 'LONG' : 'SHORT';
+    } else if (meta.primaryProvider === 'CMC' && Math.abs(change24hPct) >= 2.2) {
       signalTag = 'CMC TRENDING';
       signalDirection = change24hPct >= 0 ? 'LONG' : 'SHORT';
     }
-
-    const isSyntheticTicker = true; // Screener cycle synthesizes random jitter around base/cached prices without closed OHLCV bars
 
     updatedTickers.push({
       symbol: meta.canonical,
@@ -2179,9 +2118,9 @@ export function runScheduledScreenerCycle(
       category: meta.category,
       price,
       change24hPct,
-      volume24hUsd: Math.round(meta.dailyVolumeUsd * (0.9 + rvol * 0.15)),
+      volume24hUsd: getLiveTurnover(meta.canonical) || Math.round(day.reduce((acc, c) => acc + c.volume * c.close, 0)),
       rvol,
-      spreadBps: meta.spreadBps,
+      spreadBps: getLiveSpreadBps(meta.canonical),
       high24h,
       low24h,
       vwap,
@@ -2190,15 +2129,16 @@ export function runScheduledScreenerCycle(
       cosPhi,
       signalTag,
       signalDirection,
-      cmcRank: meta.cmcRank,
-      marketCapUsd: meta.marketCapUsd,
-      isSynthetic: isSyntheticTicker,
-      isClosedCandleConfirmed: false,
+      isSynthetic: false,
+      isClosedCandleConfirmed: true,
       updatedAt: now,
     });
 
-    // Emit into Chronicle of Events for notable signals
-    if (signalTag !== 'NORMAL' && Math.random() > 0.35) {
+    // One chronicle entry per instrument when its signal changes, not on every cycle
+    const signalKey = `${signalTag}|${signalDirection}`;
+    const known = screenerLastSignal.get(meta.canonical);
+    screenerLastSignal.set(meta.canonical, signalKey);
+    if (signalTag !== 'NORMAL' && known !== signalKey) {
       const evType: ChronicleAnomalyEvent['eventType'] =
         signalTag === 'VWAP CROSS'
           ? 'VWAP'
@@ -2216,39 +2156,34 @@ export function runScheduledScreenerCycle(
 
       const headline =
         signalTag === 'VWAP CROSS'
-          ? `${meta.canonical} crossed ${price >= vwap ? 'above' : 'below'} VWAP @ $${price}`
+          ? `${meta.canonical} crossed ${signalDirection === 'LONG' ? 'above' : 'below'} VWAP @ $${last.close}`
           : signalTag === 'HIGH OF DAY'
-          ? `${meta.canonical} testing High of Day breakout @ $${price}`
+          ? `${meta.canonical} closed above the 24h high @ $${last.close}`
           : signalTag === 'RVOL SPIKE'
           ? `${meta.canonical} RVOL Spike (${rvol}x avg) · Heavy activity`
           : signalTag === 'Z-SCORE BREAK'
-          ? `${meta.canonical} Spread Z-Score ${zScore > 0 ? '+' : ''}${zScore}σ excursion`
+          ? `${meta.canonical} Z-Score ${zScore > 0 ? '+' : ''}${zScore}σ excursion`
           : signalTag === 'DEX LIQUIDITY'
-          ? `${meta.canonical} On-Chain DEX Pool Liquidity Surge (${rvol}x RVOL)`
+          ? `${meta.canonical} volume above average (${rvol}x RVOL)`
           : signalTag === 'CMC TRENDING'
-          ? `${meta.canonical} CoinMarketCap Rank #${meta.cmcRank || '—'} Momentum (+${change24hPct.toFixed(2)}%)`
-          : `${meta.canonical} Shadow Trailing Stop broken · cos(φ)=${cosPhi}`;
+          ? `${meta.canonical} 24h Momentum (${change24hPct > 0 ? '+' : ''}${change24hPct.toFixed(2)}%)`
+          : `${meta.canonical} strong ${signalDirection === 'LONG' ? 'up' : 'down'} trend · cos(φ)=${cosPhi}`;
 
       liveChronicleEvents.unshift({
-        id: `CHR-${now}-${meta.canonical}-${Math.floor(Math.random() * 1000)}`,
+        id: `CHR-${last.time}-${meta.canonical}-${evType}`,
         timestamp: now,
         timeFormatted: formatTimeHms(now),
         symbol: meta.canonical,
         provider: meta.primaryProvider,
         eventType: evType,
         headline,
-        detail: `${meta.primaryProvider}${meta.cmcRank ? ` · CMC #${meta.cmcRank}` : ''} · RVOL ${rvol}x · Spread ${meta.spreadBps} bps · cos(φ) ${cosPhi}`,
+        detail: `15m · RVOL ${rvol}x · cos(φ) ${cosPhi}`,
         price,
         rvol,
         changePct: change24hPct,
-        severity:
-          signalDirection === 'LONG'
-            ? 'BULLISH'
-            : signalDirection === 'SHORT'
-            ? 'BEARISH'
-            : 'NEUTRAL',
-        isSynthetic: true,
-        isClosedCandleConfirmed: false,
+        severity: signalDirection === 'LONG' ? 'BULLISH' : 'BEARISH',
+        isSynthetic: false,
+        isClosedCandleConfirmed: true,
       });
     }
   }
