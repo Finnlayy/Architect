@@ -39,6 +39,8 @@ interface StoredSession extends PineLiveSession {
   tradeFrom: number;
   candles: OHLCVCandle[];
   lastPrice: number;
+  /** Open of the bar the last run filled orders at. The exchange may still correct it afterwards. */
+  fillBar?: { time: number; open: number };
 }
 
 type FetchCandles = (
@@ -87,8 +89,15 @@ const slim = (c: OHLCVCandle): OHLCVCandle => ({
 export function getPineLiveSession(strategyId: string): PineLiveSession | null {
   const s = store().get(sanitizeStrategyId(strategyId));
   if (!s) return null;
-  const { source: _s, inputs: _i, candles: _c, initialCapital: _k, provider: _p, lastPrice: _l, tradeFrom: _t, ...view } = s;
+  const { source: _s, inputs: _i, candles: _c, initialCapital: _k, provider: _p, lastPrice: _l, tradeFrom: _t, fillBar: _f, ...view } = s;
   return view;
+}
+
+/** Orders were filled at the open known at that moment, so that open stays part of the session's candle. */
+function withFillOpen(s: StoredSession, c: OHLCVCandle): OHLCVCandle {
+  if (s.fillBar?.time !== c.time) return c;
+  const { open } = s.fillBar;
+  return { ...c, open, high: Math.max(c.high, open), low: Math.min(c.low, open) };
 }
 
 /** Turns the engine's trades into paper trades. Trades opened before the start are not executed. */
@@ -242,7 +251,7 @@ async function tickSession(s: StoredSession, fetchCandles: FetchCandles, now: nu
   if (s.candles.length + fresh.length > MAX_CANDLES) {
     throw new Error(`Grenze von ${MAX_CANDLES} Kerzen erreicht. Bitte die Strategie neu starten.`);
   }
-  const candles = [...s.candles, ...fresh.map(slim)];
+  const candles = [...s.candles, ...fresh.map((c) => withFillOpen(s, slim(c)))];
   const { raw } = await executePine(s.source, [...candles, forming], {
     symbol: s.symbol,
     timeframe: s.timeframe,
@@ -251,10 +260,11 @@ async function tickSession(s: StoredSession, fetchCandles: FetchCandles, now: nu
     now,
   });
   if (!s.running) return false; // stopped while the script was running
+  s.lastPrice = forming.close; // also the closing price if applyRun stops the session
   applyRun(s, raw);
   s.candles = candles;
   s.lastBarTime = candles[candles.length - 1].time;
-  s.lastPrice = forming.close;
+  s.fillBar = { time: forming.time, open: forming.open };
   s.lastError = null;
   return true;
 }
@@ -308,7 +318,7 @@ export function alignCandlesWithLive(
   ) {
     return candles;
   }
-  const newer = candles.filter((c) => c.time > s.lastBarTime);
+  const newer = candles.filter((c) => c.time > s.lastBarTime).map((c) => withFillOpen(s, c));
   if (!candles.some((c) => c.time === s.lastBarTime)) return candles;
   return [...s.candles, ...newer];
 }
