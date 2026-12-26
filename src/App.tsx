@@ -5,6 +5,7 @@ import {
   TimeframeId,
   TradeDirectionMode,
   ExitModeId,
+  PineLiveSession,
   StrategyDefinition,
   BacktestResult,
   ScreenerTickerRow,
@@ -41,6 +42,10 @@ import {
   exportTradesToCsv,
   exportStrategyAndResultToJson,
   exportPineScriptFile,
+  fetchPineLive,
+  looksLikePine,
+  startPineLive,
+  stopPineLive,
   fetchSystemMemoryStatus,
   triggerSystemGcSweep,
   SystemMemoryTelemetry,
@@ -61,6 +66,7 @@ import {
   PaperBookBracketDto,
 } from './services/krakenCliProxyRegistry';
 import { useKrakenStream } from './hooks/useKrakenStream';
+import { PineControls } from './components/PineControls';
 import { TerminalWorkspaceChart, ChartOpenPaperPosition } from './components/TerminalWorkspaceChart';
 import {
   MTF_LAYER_PALETTE,
@@ -348,6 +354,9 @@ export function App() {
     initialLocal?.lastResults?.[activeStrategy.id]?.pineScriptV6 || ''
   );
   const [pineCopied, setPineCopied] = useState<boolean>(false);
+  const [pineLive, setPineLive] = useState<PineLiveSession | null>(null);
+  // Last script put into the editor by the app, so a recalculation never overwrites typed text
+  const lastPineRef = useRef({ strategyId: activeStrategy.id, code: editablePineScript });
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState<boolean>(false);
   const [isPaperLedgersOpen, setIsPaperLedgersOpen] = useState<boolean>(false);
   const [appTheme, setAppTheme] = useState<AppThemeId>(() => loadSavedThemeId());
@@ -613,6 +622,8 @@ export function App() {
         ...activeStrategy,
         id: `drive-${file.id.slice(0, 8)}`,
         name: file.name.replace(/\.[^/.]+$/, ''),
+        pineSource: looksLikePine(content) ? content : undefined,
+        pineInputs: undefined,
         idea: content.slice(0, 180).replace(/\s+/g, ' ').trim() || `Drive Blueprint: ${file.name}`,
         initialCapital: 100,
         maxConcurrentTrades: 20,
@@ -1333,7 +1344,11 @@ export function App() {
       );
       setCascadeTrace(result.cascadeTrace);
       setLastDataTimestamp(result.executedAt);
-      setEditablePineScript(result.pineScriptV6);
+      const lastPine = lastPineRef.current;
+      setEditablePineScript((prev) =>
+        prev && prev !== lastPine.code && lastPine.strategyId === targetStrat.id ? prev : result.pineScriptV6
+      );
+      lastPineRef.current = { strategyId: targetStrat.id, code: result.pineScriptV6 };
       setSelectedTradeId(null);
       if (resolvedStrat !== targetStrat) {
         setActiveStrategy(resolvedStrat);
@@ -1380,6 +1395,8 @@ export function App() {
         }
         appendLog('Job durch Benutzer abgebrochen (AbortController).');
       } else {
+        // Trades of another logic must not stay on the chart as if the script had made them
+        if (targetStrat.pineSource && !options?.silent) setBacktestResult(null);
         if (!options?.silent) {
           arcadeSoundEngine.play('CRITICAL_ALARM');
           const msg = err.message || 'Unbekannter Fehler bei Backtest-Ausführung.';
@@ -1395,6 +1412,93 @@ export function App() {
       }
     }
   };
+
+  // Own Pine script: it generates the signals of the active strategy
+  const applyPineSource = (
+    pineSource: string | undefined,
+    pineInputs?: StrategyDefinition['pineInputs']
+  ) => {
+    const updated: StrategyDefinition = {
+      ...activeStrategyRef.current,
+      pineSource,
+      pineInputs,
+      updatedAt: Date.now(),
+    };
+    lastPineRef.current = { strategyId: updated.id, code: pineSource || '' };
+    setEditablePineScript(pineSource || '');
+    setActiveStrategy(updated);
+    setStrategies((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    void handleRunBacktest(updated, { forceRestart: true });
+  };
+
+  const handleLoadPineFile = async (file: File) => {
+    const text = await file.text();
+    if (!looksLikePine(text)) {
+      setErrorBanner(`"${file.name}" enthält kein Pine-Skript (strategy() oder indicator() fehlt).`);
+      return;
+    }
+    applyPineSource(text);
+  };
+
+  const handleTogglePineLive = async () => {
+    const strat = activeStrategyRef.current;
+    try {
+      const session = pineLive?.running ? await stopPineLive(strat.id) : await startPineLive(strat);
+      setPineLive(session);
+      const bridge = await fetchPaperBridgeStatus(strat.id, strat.initialCapital).catch(() => null);
+      if (bridge) setPaperBridge(bridge);
+      appendLog(
+        session?.running
+          ? `Pine-Ausführung gestartet (Papier): "${strat.name}" auf ${session.symbol} (${session.timeframe}).`
+          : `Pine-Ausführung gestoppt: "${strat.name}".`
+      );
+    } catch (err: any) {
+      arcadeSoundEngine.play('WARNING_MEME');
+      setErrorBanner(err.message);
+    }
+  };
+
+  // Follow the running Pine strategy and redraw chart and backtest after each new candle
+  useEffect(() => {
+    let active = true;
+    let lastBar: number | null = null;
+    setPineLive(null);
+    const check = async () => {
+      const session = await fetchPineLive(activeStrategy.id).catch(() => undefined);
+      if (!active || session === undefined) return;
+      setPineLive(session);
+      if (session?.running && lastBar !== null && session.lastBarTime !== lastBar) {
+        void handleRunBacktest(undefined, { silent: true, forceRestart: true });
+      }
+      lastBar = session?.lastBarTime ?? null;
+    };
+    void check();
+    const timer = setInterval(() => void check(), 10000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStrategy.id]);
+
+  const pineControls = (
+    <PineControls
+      isApplied={Boolean(activeStrategy.pineSource)}
+      isDirty={editablePineScript !== (activeStrategy.pineSource || '')}
+      isBusy={isJobRunning}
+      pine={backtestResult?.strategyId === activeStrategy.id ? backtestResult.pine : undefined}
+      tradesCount={backtestResult?.trades.length ?? 0}
+      inputs={activeStrategy.pineInputs || {}}
+      live={pineLive}
+      onApply={() => applyPineSource(editablePineScript)}
+      onLoadFile={(file) => void handleLoadPineFile(file)}
+      onReset={() => applyPineSource(undefined)}
+      onChangeInput={(id, value) =>
+        applyPineSource(activeStrategy.pineSource, { ...activeStrategy.pineInputs, [id]: value })
+      }
+      onToggleLive={() => void handleTogglePineLive()}
+    />
+  );
 
   // Cancel Running Job
   const handleCancelJob = () => {
@@ -2075,7 +2179,17 @@ export function App() {
 
   // Resolve or deterministically compute SL & TP bracket for any open Paper position (scoped to Strategy Book)
   const resolvePaperBracket = useCallback(
-    (pos: { pair: string; entry_price: number; side?: string; type?: string }) => {
+    (pos: { pair: string; entry_price: number; side?: string; type?: string; txid?: string }) => {
+      // The Pine script decides about the exit, so there is no level to show or to guard
+      if (pos.txid?.startsWith('PINE-')) {
+        return {
+          entryPrice: Number(pos.entry_price),
+          stopLossPrice: 0,
+          takeProfitPrice: 0,
+          isBreakEven: false,
+          side: pos.side === 'SHORT' ? ('SHORT' as const) : ('LONG' as const),
+        };
+      }
       const upperPair = pos.pair.toUpperCase();
       const serverBracket = paperBridge?.paperLedger?.brackets?.[upperPair];
       const localBracket = paperBrackets[`${activeStrategy.id}::${upperPair}`];
@@ -2188,7 +2302,7 @@ export function App() {
 
     for (const pos of paperOpenPositions) {
       const pair = pos.pair;
-      if (!pair || autoClosingPairsRef.current.has(pair)) continue;
+      if (!pair || pos.txid?.startsWith('PINE-') || autoClosingPairsRef.current.has(pair)) continue;
 
       const bracket = resolvePaperBracket(pos);
       const liveWsPrice = wsMarkets[pair]?.lastPrice;
@@ -2838,8 +2952,11 @@ export function App() {
               isSynthetic={customCsvCandles ? false : chartIsSynthetic}
               candles={candles}
               trades={backtestResult?.trades || []}
+              pine={backtestResult?.pine}
               equityCurve={backtestResult?.equityCurve || []}
-              initialCapital={activeStrategy.initialCapital}
+              initialCapital={
+                backtestResult?.pine ? backtestResult.metrics.initialCapital : activeStrategy.initialCapital
+              }
               selectedTradeId={selectedTradeId}
               onSelectTrade={setSelectedTradeId}
               fastEmaPeriod={activeStrategy.advanced.fastPeriod}
@@ -3545,11 +3662,11 @@ export function App() {
                                         : 'text-[#F59E0B]'
                                     }
                                   >
-                                    SL: ${formatPrice(bracket.stopLossPrice)}
+                                    SL: {bracket.stopLossPrice > 0 ? `$${formatPrice(bracket.stopLossPrice)}` : 'laut Skript'}
                                     {bracket.isBreakEven ? ' (BE)' : ''}
                                   </div>
                                   <div className="text-[#089981]">
-                                    TP: ${formatPrice(bracket.takeProfitPrice)}
+                                    TP: {bracket.takeProfitPrice > 0 ? `$${formatPrice(bracket.takeProfitPrice)}` : 'laut Skript'}
                                   </div>
                                 </td>
                                 <td
@@ -3648,6 +3765,7 @@ export function App() {
                     </button>
                   </div>
                 </div>
+                {pineControls}
                 <textarea
                   aria-label="Pine Script v6 Code Editor"
                   value={editablePineScript}
@@ -3995,6 +4113,7 @@ export function App() {
             customCsvCandles={customCsvCandles}
             editablePineScript={editablePineScript}
             onChangeEditablePineScript={setEditablePineScript}
+            pineControls={pineControls}
             onSelectStrategy={(strat) => {
               setActiveStrategy(strat);
               void handleRunBacktest(strat);

@@ -5,6 +5,7 @@ import {
   EquityCurvePoint,
   DataProviderId,
   DataSourceQuality,
+  PineRunInfo,
 } from '../types/terminal';
 import { OrderbookData } from '../types/trading';
 import {
@@ -169,6 +170,7 @@ interface TerminalWorkspaceChartProps {
   provider: DataProviderId;
   candles: OHLCVCandle[];
   trades: BacktestTrade[];
+  pine?: PineRunInfo;
   equityCurve: EquityCurvePoint[];
   initialCapital: number;
   selectedTradeId: string | null;
@@ -206,6 +208,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   provider,
   candles,
   trades,
+  pine,
   equityCurve,
   initialCapital,
   selectedTradeId,
@@ -796,13 +799,13 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
       if (c.low < min) min = c.low;
       if (c.high > max) max = c.high;
     }
-    if (!broadcastMode && selectedTrade) {
+    if (!broadcastMode && selectedTrade && selectedTrade.stopLossPrice > 0) {
       min = Math.min(min, selectedTrade.stopLossPrice, selectedTrade.takeProfitPrice);
       max = Math.max(max, selectedTrade.stopLossPrice, selectedTrade.takeProfitPrice);
     }
     if (!broadcastMode && showPaperPositionLines && openPaperPositions.length > 0) {
       for (const pos of openPaperPositions) {
-        if (pos.entryPrice > 0) {
+        if (pos.entryPrice > 0 && pos.stopLossPrice > 0) {
           min = Math.min(min, pos.entryPrice, pos.stopLossPrice, pos.takeProfitPrice);
           max = Math.max(max, pos.entryPrice, pos.stopLossPrice, pos.takeProfitPrice);
         }
@@ -2194,6 +2197,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
               timeframe={timeframe}
               bars={sanitizedLwcBars}
               trades={trades}
+              pine={pine}
               equityCurve={equityCurve}
               initialCapital={initialCapital}
               selectedTradeId={selectedTradeId}

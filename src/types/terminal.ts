@@ -97,7 +97,76 @@ export interface StrategyDefinition {
   tpRMultiple: number; // e.g., 2.5R
   exitMode: ExitModeId;
   advanced: StrategyAdvancedParams;
+  /** Own Pine Script (v5/v6). When set, it generates the signals instead of the built-in template. */
+  pineSource?: string;
+  /** Overrides for the script's input.*() values, keyed by input id. */
+  pineInputs?: Record<string, PineInputValue>;
   updatedAt: number;
+}
+
+export type PineInputValue = string | number | boolean;
+
+export interface PineInputMeta {
+  id: string;
+  title: string;
+  type: string;
+  defval: PineInputValue;
+  options?: PineInputValue[];
+  minval?: number;
+  maxval?: number;
+  step?: number;
+}
+
+export interface PinePlotLine {
+  title: string;
+  color: string;
+  /** Leave gaps where the script plots na (plot.style_linebr). */
+  breaks: boolean;
+  points: Array<{ time: number; value: number; color?: string }>;
+}
+
+export interface PinePlotShape {
+  time: number;
+  position: 'aboveBar' | 'belowBar';
+  shape: 'arrowUp' | 'arrowDown' | 'circle' | 'square';
+  color: string;
+  text: string;
+}
+
+export interface PineRunInfo {
+  title: string;
+  kind: 'strategy' | 'indicator';
+  overlay: boolean;
+  lines: PinePlotLine[];
+  shapes: PinePlotShape[];
+  inputs: PineInputMeta[];
+  warnings: string[];
+  openTrades: number;
+}
+
+export interface PineLiveTrade {
+  key: string;
+  side: 'LONG' | 'SHORT';
+  entryTime: number;
+  entryPrice: number;
+  quantity: number;
+  fee: number;
+  exitTime?: number;
+  exitPrice?: number;
+  netPnl?: number;
+}
+
+export interface PineLiveSession {
+  strategyId: string;
+  strategyName: string;
+  symbol: string;
+  timeframe: TimeframeId;
+  running: boolean;
+  startedAt: number;
+  lastBarTime: number;
+  lastCheckedAt: number;
+  lastError: string | null;
+  trades: PineLiveTrade[];
 }
 
 export interface BacktestTrade {
@@ -123,7 +192,7 @@ export interface BacktestTrade {
   rMultiple: number;
   mfePct: number;
   maePct: number;
-  exitReason: 'TP' | 'SL' | 'TRAIL' | 'EARLY_OPP' | 'END_OF_DATA';
+  exitReason: 'TP' | 'SL' | 'TRAIL' | 'EARLY_OPP' | 'END_OF_DATA' | 'SIGNAL';
   reasonDetail: string;
   cosPhiAtEntry: number;
   concurrentSlot: number; // 1..20
@@ -217,6 +286,7 @@ export interface BacktestPerformanceMetrics {
     TRAIL: number;
     EARLY_OPP: number;
     END_OF_DATA: number;
+    SIGNAL?: number;
   };
 }
 
@@ -239,6 +309,7 @@ export interface BacktestResult {
   metrics: BacktestPerformanceMetrics;
   shadow: ShadowEngineSummary;
   pineScriptV6: string;
+  pine?: PineRunInfo;
 }
 
 export type OptimizerAlgorithmId = 'ESG' | 'GA' | 'SA' | 'PSO' | 'BO';

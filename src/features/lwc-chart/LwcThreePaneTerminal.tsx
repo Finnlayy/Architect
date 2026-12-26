@@ -45,6 +45,8 @@ import type {
   BacktestTrade,
   DataSourceQuality,
   EquityCurvePoint,
+  PinePlotLine,
+  PineRunInfo,
 } from '../../types/terminal';
 import type { OrderbookData } from '../../types/trading';
 import type {
@@ -174,6 +176,7 @@ interface LwcThreePaneTerminalProps {
   priceBasis?: ChartPriceBasis;
   mtfLayers?: MtfShadowLayerConfig[];
   mtfCandleStyleMode?: 'UNIFIED' | 'INDIVIDUAL';
+  pine?: PineRunInfo;
   closedLoopMarkers?: ClosedLoopChartMarker[];
   showClosedLoopDots?: boolean;
   selectedClosedLoopMarkerId?: string | null;
@@ -235,6 +238,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   timeframe,
   bars,
   trades,
+  pine,
   equityCurve,
   initialCapital,
   selectedTradeId,
@@ -419,6 +423,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const emaFastSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const emaSlowSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const pineSeriesRef = useRef<ISeriesApi<'Line'>[]>([]);
   const markerPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const positionPriceLinesRef = useRef<IPriceLine[]>([]);
 
@@ -988,6 +993,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       emaFastSeriesRef.current = null;
       emaSlowSeriesRef.current = null;
       vwapSeriesRef.current = null;
+      pineSeriesRef.current = [];
       markerPluginRef.current = null;
       oscSeriesRef.current = null;
       oscMarkerPluginRef.current = null;
@@ -1087,9 +1093,35 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     );
 
     const markers = overlayConfig.showTradeMarkers
-      ? buildTradeSeriesMarkers(bars, trades, selectedTradeId)
+      ? buildTradeSeriesMarkers(bars, trades, selectedTradeId, pine?.shapes)
       : [];
     markerPluginRef.current?.setMarkers(markers);
+
+    // Lines plotted by the user's own Pine script
+    const pineLines = pine?.lines || [];
+    while (pineSeriesRef.current.length > pineLines.length) {
+      c1.removeSeries(pineSeriesRef.current.pop()!);
+    }
+    pineLines.forEach((line, i) => {
+      const series = (pineSeriesRef.current[i] ??= c1.addSeries(LineSeries, {
+        lineWidth: 1,
+        lastValueVisible: false,
+        priceLineVisible: false,
+        crosshairMarkerVisible: false,
+        autoscaleInfoProvider: () => null,
+      }));
+      series.applyOptions({ color: line.color });
+      const bySec = new Map<number, PinePlotLine['points'][number]>(
+        line.points.map((p) => [Math.floor(p.time / 1000), p])
+      );
+      series.setData(
+        bars.flatMap((b) => {
+          const p = bySec.get(Number(b.time));
+          if (!p) return line.breaks ? [{ time: b.time }] : [];
+          return [{ time: b.time, value: p.value, ...(p.color ? { color: p.color } : {}) }];
+        })
+      );
+    });
 
     // Pane 2 Oscillator + Threshold Lines
     if (oscSeriesRef.current) {
@@ -1163,6 +1195,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     effectiveBars,
     futureSpace.bars,
     trades,
+    pine,
     selectedTradeId,
     fastEmaPeriod,
     slowEmaPeriod,
@@ -1337,7 +1370,11 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
           lineStyle: LineStyle.Solid,
           axisLabelVisible: true,
           title: `#${selectedTrade.tradeNumber} ENTRY`,
-        }),
+        })
+      );
+    }
+    if (!broadcastMode && selectedTrade && selectedTrade.stopLossPrice > 0) {
+      created.push(
         candleSeries.createPriceLine({
           price: selectedTrade.stopLossPrice,
           color: '#F23645',

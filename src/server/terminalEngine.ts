@@ -34,9 +34,12 @@ import {
   triggerAsyncExternalFeedWarmup,
 } from './pionexAndNewsEngine.ts';
 import {
+  enrichCandlesQuant,
   generatePineScriptV6Strict,
   simulateStrategyDeterministic,
 } from '../engine/quantStrategyEngine.ts';
+import { runPineBacktest } from './pineRunner.ts';
+import { alignCandlesWithLive } from './pineLive.ts';
 
 export const MAX_CONCURRENT_TRADES_HARD_CAP = 20;
 export const DEFAULT_PAPER_INITIAL_CAPITAL = 100.0;
@@ -2033,6 +2036,42 @@ export async function runStrategyBacktest(
     isSynthetic = fetched.isSynthetic;
     rawCandles = fetched.candles;
     cascadeTrace = fetched.cascadeTrace;
+  }
+
+  if (strategy.pineSource?.trim()) {
+    if (!customCandles) rawCandles = alignCandlesWithLive(strategy, symbol, activeProvider, rawCandles);
+    const run = await runPineBacktest(strategy, rawCandles, activeProvider, symbol);
+    return {
+      runId: `RUN-${Date.now()}`,
+      strategyId: strategy.id,
+      strategyName: strategy.name,
+      symbol,
+      timeframe: strategy.timeframe,
+      activeProvider,
+      dataSource,
+      isSynthetic,
+      cascadeTrace,
+      executedAt: Date.now(),
+      executionDurationMs: Math.max(8, Date.now() - startTime),
+      candles: enrichCandlesQuant(
+        rawCandles,
+        strategy.advanced.fastPeriod,
+        strategy.advanced.slowPeriod
+      ),
+      ...run,
+      shadow: {
+        enabled: false,
+        currentCosPhi: 0,
+        phaseState: 'REACTIVE_CHOP',
+        inverseNetPnlUsd: 0,
+        inverseReturnPct: 0,
+        inverseWinRatePct: 0,
+        shadowStopsBrokenCount: 0,
+        adaptiveMfeQuantileR: 0,
+        recommendation: 'Shadow-Gegenlauf ist bei eigenen Pine-Skripten nicht aktiv.',
+      },
+      pineScriptV6: strategy.pineSource,
+    };
   }
 
   const sim = simulateStrategyDeterministic(rawCandles, strategy, activeProvider, symbol, {

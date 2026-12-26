@@ -4,6 +4,7 @@ import {
   DataSourceQuality,
   OHLCVCandle,
   ProviderAttemptTrace,
+  PineLiveSession,
   StrategyDefinition,
   BacktestResult,
   ScreenerScheduleStatus,
@@ -1221,3 +1222,22 @@ export async function deleteDualLoopLessonRule(
 }
 
 
+
+/** True when a text file is a Pine strategy or indicator. */
+export const looksLikePine = (text: string): boolean =>
+  /^\s*(strategy|indicator|study)\s*\(/m.test(text);
+
+async function pineLiveRequest(path: string, body?: unknown): Promise<PineLiveSession | null> {
+  const res = await fetch(`/api/pine/live/${path}`, body ? {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  } : undefined);
+  const data = await res.json();
+  if (!res.ok || !data.success) throw new Error(data.error || 'Pine-Ausführung nicht erreichbar.');
+  return data.session;
+}
+
+export const fetchPineLive = (strategyId: string) => pineLiveRequest(encodeURIComponent(strategyId));
+export const startPineLive = (strategy: StrategyDefinition) => pineLiveRequest('start', { strategy });
+export const stopPineLive = (strategyId: string) => pineLiveRequest('stop', { strategyId });

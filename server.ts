@@ -84,6 +84,13 @@ import {
   sanitizeCorruptedPaperBooks,
 } from './src/server/redisPaperLake.ts';
 import {
+  applyLiveToBook,
+  getPineLiveSession,
+  startPineLive,
+  stopPineLive,
+  tickPineLive,
+} from './src/server/pineLive.ts';
+import {
   generateLiveAnchorCommentary,
   getVoiceAgentMemoryState,
   getVoiceAgentCoachState,
@@ -3044,6 +3051,7 @@ function mirrorBookToCliLedger(book: StrategyPaperBook): void {
 }
 
 function syncStrategyBookWithMarket(book: StrategyPaperBook): StrategyPaperBook {
+  applyLiveToBook(book);
   book.positions = (book.positions || []).filter(
     (pos) => Number(pos.vol ?? pos.volume ?? 0) > 0
   );
@@ -4550,7 +4558,7 @@ app.post('/api/kraken/cli/paper-bridge/toggle', (req: Request, res: Response) =>
   });
 });
 
-app.post('/api/kraken/cli/paper-bridge/reset', (req: Request, res: Response) => {
+app.post('/api/kraken/cli/paper-bridge/reset', async (req: Request, res: Response) => {
   const sid = resolveStrategyIdInput(req.body?.strategyId);
   const reqCap = Number(req.body?.initialCapital);
   const resetCap =
@@ -4558,6 +4566,7 @@ app.post('/api/kraken/cli/paper-bridge/reset', (req: Request, res: Response) => 
       ? Math.round(reqCap * 100) / 100
       : PAPER_BOOK_DEFAULT_CAPITAL;
 
+  await stopPineLiveAtMarket(sid);
   const fresh = resetStrategyPaperBook(sid, resetCap);
   mirrorBookToCliLedger(fresh);
 
@@ -4686,6 +4695,12 @@ app.post('/api/kraken/cli/paper-bridge/execute', async (req: Request, res: Respo
   } = req.body;
 
   const sid = resolveStrategyIdInput(rawStrategyId);
+  if (getPineLiveSession(sid)?.running) {
+    return res.status(409).json({
+      error: 'Dieses Papier-Konto wird gerade vom Pine-Skript geführt. Bitte zuerst die Ausführung stoppen.',
+      code: 'PINE_LIVE_ACTIVE',
+    });
+  }
   const reqCapNum = Number(reqInitialCapital);
   const defaultCap =
     Number.isFinite(reqCapNum) && reqCapNum >= 10 ? reqCapNum : PAPER_BOOK_DEFAULT_CAPITAL;
@@ -5752,8 +5767,9 @@ app.post('/api/strategies', (req: Request, res: Response) => {
   });
 });
 
-app.delete('/api/strategies/:id', (req: Request, res: Response) => {
+app.delete('/api/strategies/:id', async (req: Request, res: Response) => {
   const id = req.params.id;
+  await stopPineLiveAtMarket(id);
   const store = loadPersistentStrategyStore();
   const filtered = store.strategies.filter((s) => s.id !== id);
   const updatedResults = { ...store.lastResults };
@@ -5767,6 +5783,40 @@ app.delete('/api/strategies/:id', (req: Request, res: Response) => {
     success: true,
     store: saved,
   });
+});
+
+// 4b. Pine strategies: run on every new candle, paper account only
+const fetchPineCandles = (symbol: string, timeframe: StrategyDefinition['timeframe'], limit: number) =>
+  fetchCascadedMarketData(symbol, timeframe, limit, getKrakenMarketPrice);
+
+async function stopPineLiveAtMarket(strategyId: string) {
+  const session = getPineLiveSession(strategyId);
+  if (!session?.running) return session;
+  const latest = await fetchPineCandles(session.symbol, session.timeframe, 50).catch(() => null);
+  const price = latest && !latest.isSynthetic ? latest.candles[latest.candles.length - 1]?.close : undefined;
+  return stopPineLive(strategyId, Date.now(), price);
+}
+
+app.get('/api/pine/live/:id', (req: Request, res: Response) => {
+  res.json({ success: true, session: getPineLiveSession(req.params.id) });
+});
+
+app.post('/api/pine/live/start', async (req: Request, res: Response) => {
+  try {
+    const strategy = req.body?.strategy as StrategyDefinition;
+    if (!strategy?.id || !strategy.symbol) throw new Error('Ungültige Strategie-Konfiguration übergeben.');
+    res.json({ success: true, session: await startPineLive(strategy, fetchPineCandles) });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Start fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/pine/live/stop', async (req: Request, res: Response) => {
+  try {
+    res.json({ success: true, session: await stopPineLiveAtMarket(String(req.body?.strategyId || '')) });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Stopp fehlgeschlagen.' });
+  }
 });
 
 // 5. Emergency Kill Switch (Cancel All Open Orders & Flatten Open Paper Positions)
@@ -5783,6 +5833,7 @@ app.post('/api/terminal/emergency-flatten', async (req: Request, res: Response) 
 
   for (const book of targetBooks) {
     closedCount += book.positions.length;
+    await stopPineLiveAtMarket(book.strategyId);
     cancelledOrders += book.openOrders.length;
     let liquidatedValue = 0;
     for (const pos of book.positions) {
@@ -6319,6 +6370,20 @@ async function startServer() {
   setInterval(() => {
     bootstrapKrakenTickerRest().catch(() => {});
   }, 30000);
+
+  // Pine strategies on paper: evaluate each newly closed candle once
+  let isPineLiveBusy = false;
+  setInterval(() => {
+    if (isPineLiveBusy) return;
+    isPineLiveBusy = true;
+    tickPineLive(fetchPineCandles)
+      .catch((err) => {
+        console.warn('[Pine Live] Tick Warnung:', err?.message || err);
+      })
+      .finally(() => {
+        isPineLiveBusy = false;
+      });
+  }, 10000);
 
   // Priority cTrader Live Prop-Challenge Watcher (isolated from Paper Trading, runs every 3s when active)
   let isCtraderPriorityBusy = false;
