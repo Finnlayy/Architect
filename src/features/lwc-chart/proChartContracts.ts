@@ -107,7 +107,7 @@ export function getClosedLoopDotSpec(outcome: ClosedLoopMarkerOutcome): ClosedLo
   }
 }
 
-function normalizeSym(raw: string): string {
+export function normalizeSym(raw: string): string {
   return (raw || '').replace(/[/\-_:\s]/g, '').toUpperCase().replace(/^XBT/, 'BTC');
 }
 

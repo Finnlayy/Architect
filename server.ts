@@ -21,6 +21,9 @@ process.on('uncaughtException', (err) => {
 process.on('unhandledRejection', (reason: any) => {
   console.error('[24/7 Watchdog] Caught unhandledRejection (server kept alive):', reason?.message || reason);
 });
+import { installGeminiFreeTierGuard } from './src/server/geminiFreeTierGuard';
+
+installGeminiFreeTierGuard();
 import { KRAKEN_TOOLS_CATALOG } from './src/data/krakenToolsCatalog';
 import {
   KRAKEN_TOP_LEVEL_COMMANDS,
@@ -5733,7 +5736,7 @@ app.get('/api/strategies', (req: Request, res: Response) => {
 });
 
 app.post('/api/strategies', (req: Request, res: Response) => {
-  const { strategy, lastResult, activeStrategyId } = req.body || {};
+  const { strategy, lastResult, activeStrategyId, keepPaperBook } = req.body || {};
   const store = loadPersistentStrategyStore();
   const updatedStrategies = [...store.strategies];
 
@@ -5757,7 +5760,7 @@ app.post('/api/strategies', (req: Request, res: Response) => {
     activeStrategyId: activeStrategyId || strategy?.id || store.activeStrategyId,
   });
 
-  if (strategy?.id && Number.isFinite(Number(strategy.initialCapital))) {
+  if (strategy?.id && !keepPaperBook && Number.isFinite(Number(strategy.initialCapital))) {
     updateStrategyPaperBookCapital(strategy.id, Number(strategy.initialCapital));
   }
 

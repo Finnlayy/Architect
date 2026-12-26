@@ -9,5 +9,6 @@ coverage/
 .hermes/
 .omega_redis_paper_lake.json*
 .omega_pine_live.json*
+.omega_gemini_usage.json
 # Local secrets written by `elevenlabs onboard`
 /.env

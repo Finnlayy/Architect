@@ -481,7 +481,8 @@ export async function fetchStrategyStore(): Promise<PersistentTerminalStore> {
 export async function persistStrategyToBackend(
   strategy: StrategyDefinition,
   lastResult?: BacktestResult,
-  currentStore?: PersistentTerminalStore
+  currentStore?: PersistentTerminalStore,
+  options?: { keepPaperBook?: boolean }
 ): Promise<PersistentTerminalStore> {
   const baseStore = currentStore || loadLocalStore() || {
     strategies: INITIAL_CLIENT_STRATEGIES,
@@ -518,6 +519,7 @@ export async function persistStrategyToBackend(
         strategy: stamped,
         lastResult,
         activeStrategyId: strategy.id,
+        keepPaperBook: options?.keepPaperBook,
       }),
     });
     if (res.ok) {

@@ -8,6 +8,7 @@ import {
   PineLiveSession,
   StrategyDefinition,
   BacktestResult,
+  BacktestTrade,
   ScreenerTickerRow,
   ChronicleAnomalyEvent,
   ScreenerScheduleStatus,
@@ -30,6 +31,7 @@ import {
   persistStrategyToBackend,
   deleteStrategyFromBackend,
   executeBacktestJob,
+  fetchOhlcvCascade,
   fetchScreenerSchedule,
   updateScreenerSchedule,
   triggerScreenerRunNow,
@@ -72,7 +74,9 @@ import {
   MTF_LAYER_PALETTE,
   type MtfShadowLayerConfig,
   type MtfTimeframeId,
+  normalizeSym,
 } from './features/lwc-chart/proChartContracts';
+import { enrichCandlesQuant, generatePineScriptV6Strict } from './engine/quantStrategyEngine';
 import { MicroFrontendBoundary } from './components/MicroFrontendBoundary';
 import { isDocumentVisible } from './services/microFrontendTransport';
 import type { StudioPaperPositionItem } from './components/BacktestStudioWindow';
@@ -345,6 +349,8 @@ export function App() {
     fileName: string;
     candles: OHLCVCandle[];
   } | null>(null);
+  const candleLoadRef = useRef<AbortController | null>(null);
+  const quietChartLoadRef = useRef(false);
   const customCsvCandlesRef = useRef<{ fileName: string; candles: OHLCVCandle[] } | null>(null);
   customCsvCandlesRef.current = customCsvCandles;
   const [bottomTab, setBottomTab] = useState<BottomDockTab>('TRADES');
@@ -630,12 +636,11 @@ export function App() {
         updatedAt: Date.now(),
       };
       setStrategies((prev) => [newStrat, ...prev.filter((s) => s.id !== newStrat.id)]);
-      setActiveStrategy(newStrat);
+      selectStrategy(newStrat);
       setIsDriveModalOpen(false);
       arcadeSoundEngine.play('SUCCESS_FANFARE');
       setStatusNotice(`Google Drive Blueprint "${file.name}" als Strategie geladen.`);
       appendLog(`Google Drive Blueprint "${file.name}" importiert.`);
-      await handleRunBacktest(newStrat);
     } catch (err: any) {
       arcadeSoundEngine.play('WARNING_MEME');
       setDriveError(err.message || 'Datei konnte nicht geladen werden.');
@@ -648,7 +653,7 @@ export function App() {
   useEffect(() => {
     const existing = loadLocalStore();
     const map = existing?.lastResults || {};
-    if (backtestResult) {
+    if (backtestResult?.strategyId === activeStrategy.id) {
       map[activeStrategy.id] = backtestResult;
     }
     saveLocalStore({
@@ -658,7 +663,7 @@ export function App() {
     });
   }, [activeStrategy.id, strategies, backtestResult]);
 
-  // Initial Load: Fetch strategies, scheduled screener, CMC intelligence, isolated paper bridge, memory watchdog, and run initial backtest
+  // Initial Load: Fetch strategies, scheduled screener, CMC intelligence, isolated paper bridge, memory watchdog
   useEffect(() => {
     let mounted = true;
     async function bootstrap() {
@@ -741,7 +746,6 @@ export function App() {
       }
     }
     bootstrap();
-    handleRunBacktest(activeStrategy);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1362,18 +1366,18 @@ export function App() {
       });
 
       if (!options?.silent) {
+        // A backtest never trades: its notice must not look or sound like a filled order
+        arcadeSoundEngine.play('UI_FEEDBACK');
         if (result.metrics.netProfitUsd >= 0) {
-          arcadeSoundEngine.play('TAKE_PROFIT');
           pushNotification(
-            'TAKE_PROFIT',
+            'UI_FEEDBACK',
             `Backtest Gewinn: ${targetStrat.symbol} (${targetStrat.timeframe})`,
             `Net PnL: +$${result.metrics.netProfitUsd.toFixed(2)} (+${result.metrics.netReturnPct.toFixed(2)}%) · Win-Rate: ${result.metrics.winRatePct}%`,
             targetStrat.symbol
           );
         } else {
-          arcadeSoundEngine.play('STOP_LOSS');
           pushNotification(
-            'STOP_LOSS',
+            'UI_FEEDBACK',
             `Backtest Drawdown: ${targetStrat.symbol} (${targetStrat.timeframe})`,
             `Net PnL: -$${Math.abs(result.metrics.netProfitUsd).toFixed(2)} (${result.metrics.netReturnPct.toFixed(2)}%) · Win-Rate: ${result.metrics.winRatePct}%`,
             targetStrat.symbol
@@ -1411,6 +1415,82 @@ export function App() {
         abortControllerRef.current = null;
       }
     }
+  };
+
+  // Switching strategy, symbol or timeframe only loads candles. Backtests start on request, never from here.
+  const loadChartCandles = async (strat: StrategyDefinition, options?: { silent?: boolean }) => {
+    candleLoadRef.current?.abort();
+    const controller = new AbortController();
+    candleLoadRef.current = controller;
+    if (!options?.silent) setErrorBanner(null);
+    try {
+      const custom = customCsvCandlesRef.current;
+      const data = custom
+        ? null
+        : await fetchOhlcvCascade(
+            strat.symbol,
+            strat.timeframe,
+            strat.lookbackBars || 300,
+            controller.signal
+          );
+      if (candleLoadRef.current !== controller) return;
+      setCandles(
+        enrichCandlesQuant(
+          data?.candles ?? custom?.candles ?? [],
+          strat.advanced.fastPeriod,
+          strat.advanced.slowPeriod
+        )
+      );
+      setLastDataTimestamp(Date.now());
+      if (!data) return;
+      setActiveProvider(data.activeProvider);
+      setChartDataSource(data.isSynthetic ? 'SYNTHETIC' : data.dataSource || 'LIVE');
+      setChartIsSynthetic(data.isSynthetic);
+      setCascadeTrace(data.cascadeTrace || []);
+    } catch (err: any) {
+      if (candleLoadRef.current !== controller || err?.name === 'AbortError') return;
+      if (!options?.silent) setErrorBanner(err.message);
+      appendLog(`FEHLER: ${err.message}`);
+    }
+  };
+
+  useEffect(() => {
+    const strat = activeStrategyRef.current;
+    const silent = quietChartLoadRef.current;
+    quietChartLoadRef.current = false;
+    // Trades of another symbol or timeframe do not belong on this chart
+    setBacktestResult((prev) =>
+      prev &&
+      prev.strategyId === strat.id &&
+      prev.timeframe === strat.timeframe &&
+      normalizeSym(prev.symbol) === normalizeSym(strat.symbol)
+        ? prev
+        : null
+    );
+    setSelectedTradeId(null);
+    const code = strat.pineSource || generatePineScriptV6Strict(strat);
+    const lastPine = lastPineRef.current;
+    setEditablePineScript((prev) =>
+      prev && prev !== lastPine.code && lastPine.strategyId === strat.id ? prev : code
+    );
+    lastPineRef.current = { strategyId: strat.id, code };
+    const timer = window.setTimeout(() => void loadChartCandles(strat, { silent }), 120);
+    return () => {
+      clearTimeout(timer);
+      candleLoadRef.current?.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStrategy.id, activeStrategy.symbol, activeStrategy.timeframe, customCsvCandles]);
+
+  const selectStrategy = (strat: StrategyDefinition) => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+      setIsJobRunning(false);
+      setJobStageLabel('BEREIT');
+    }
+    setActiveStrategy(strat);
+    void persistStrategyToBackend(strat, undefined, undefined, { keepPaperBook: true });
   };
 
   // Own Pine script: it generates the signals of the active strategy
@@ -1458,7 +1538,7 @@ export function App() {
     }
   };
 
-  // Follow the running Pine strategy and redraw chart and backtest after each new candle
+  // Follow the running Pine strategy and load the chart candles after each new candle
   useEffect(() => {
     let active = true;
     let lastBar: number | null = null;
@@ -1468,7 +1548,7 @@ export function App() {
       if (!active || session === undefined) return;
       setPineLive(session);
       if (session?.running && lastBar !== null && session.lastBarTime !== lastBar) {
-        void handleRunBacktest(undefined, { silent: true, forceRestart: true });
+        void loadChartCandles(activeStrategyRef.current, { silent: true });
       }
       lastBar = session?.lastBarTime ?? null;
     };
@@ -1480,6 +1560,54 @@ export function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeStrategy.id]);
+
+  // While a Pine strategy runs, the chart shows its real paper executions instead of simulated ones
+  const chartTrades = useMemo<BacktestTrade[]>(() => {
+    const simulated = backtestResult?.trades || [];
+    if (
+      !pineLive?.running ||
+      pineLive.timeframe !== activeStrategy.timeframe ||
+      normalizeSym(pineLive.symbol) !== normalizeSym(activeStrategy.symbol)
+    ) {
+      return simulated;
+    }
+    const last = candles[candles.length - 1];
+    const executed = pineLive.trades.map((t, i): BacktestTrade => {
+      const exitPrice = t.exitPrice ?? last?.close ?? t.entryPrice;
+      const gross = (exitPrice - t.entryPrice) * t.quantity * (t.side === 'LONG' ? 1 : -1);
+      const net = t.netPnl ?? gross - t.fee;
+      const notional = t.entryPrice * t.quantity;
+      return {
+        id: `live-${t.key}`,
+        tradeNumber: i + 1,
+        symbol: pineLive.symbol,
+        provider: activeProvider,
+        side: t.side,
+        entryTime: t.entryTime,
+        exitTime: t.exitTime ?? Math.max(t.entryTime, last?.time ?? 0),
+        entryPrice: t.entryPrice,
+        exitPrice,
+        stopLossPrice: 0,
+        takeProfitPrice: 0,
+        quantity: t.quantity,
+        notionalUsd: notional,
+        sizePctEquity: 0,
+        grossPnlUsd: gross,
+        feeUsd: t.fee,
+        slippageUsd: 0,
+        netPnlUsd: net,
+        returnPct: notional ? (net / notional) * 100 : 0,
+        rMultiple: 0,
+        mfePct: 0,
+        maePct: 0,
+        exitReason: t.exitTime === undefined ? 'END_OF_DATA' : 'SIGNAL',
+        reasonDetail: 'Papier-Ausführung',
+        cosPhiAtEntry: 0,
+        concurrentSlot: 1,
+      };
+    });
+    return [...simulated.filter((t) => t.exitTime <= pineLive.startedAt), ...executed];
+  }, [backtestResult, pineLive, candles, activeStrategy.symbol, activeStrategy.timeframe, activeProvider]);
 
   const pineControls = (
     <PineControls
@@ -1526,11 +1654,9 @@ export function App() {
       timeframe: newTimeframe,
       updatedAt: Date.now(),
     };
-    setActiveStrategy(updated);
-    await handleRunBacktest(updated, {
-      ...options,
-      forceRestart: options?.forceRestart ?? true,
-    });
+    quietChartLoadRef.current = Boolean(options?.silent);
+    selectStrategy(updated);
+    setStrategies((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
   };
 
   mtfResetTo15mRef.current = () => {
@@ -1678,10 +1804,9 @@ export function App() {
     const idToDelete = activeStrategy.id;
     const nextStore = await deleteStrategyFromBackend(idToDelete);
     setStrategies(nextStore.strategies);
-    setActiveStrategy(nextStore.strategies[0]);
+    selectStrategy(nextStore.strategies[0]);
     arcadeSoundEngine.play('WARNING_MEME');
     appendLog(`Strategie "${activeStrategy.name}" gelöscht.`);
-    await handleRunBacktest(nextStore.strategies[0]);
   };
 
   // Import Strategy JSON File
@@ -1713,7 +1838,6 @@ export function App() {
         setActiveStrategy(normalized);
         arcadeSoundEngine.play('SUCCESS_FANFARE');
         setStatusNotice(`Strategie "${normalized.name}" erfolgreich importiert.`);
-        await handleRunBacktest(normalized);
       } catch (err: any) {
         arcadeSoundEngine.play('WARNING_MEME');
         setErrorBanner(`JSON-Import fehlgeschlagen: ${err.message}`);
@@ -1739,7 +1863,6 @@ export function App() {
     arcadeSoundEngine.play('SUCCESS_FANFARE');
     setStatusNotice(noticeMsg);
     appendLog(`[OPTIMIZER TRANSFER] ${noticeMsg}`);
-    void handleRunBacktest(updatedStrategy, { forceRestart: true });
   };
 
   // Screener Manual Scan & Schedule Toggle
@@ -2757,8 +2880,7 @@ export function App() {
               onChange={(e) => {
                 const found = strategies.find((s) => s.id === e.target.value);
                 if (found) {
-                  setActiveStrategy(found);
-                  handleRunBacktest(found);
+                  selectStrategy(found);
                 }
               }}
               className="w-full bg-[#0C1017] border border-[#1B2230] text-[#E6EDF3] px-2 py-1 text-xs font-semibold focus:outline-none focus:border-[#00E5FF]"
@@ -2951,7 +3073,7 @@ export function App() {
               dataSource={customCsvCandles ? 'LIVE' : chartDataSource}
               isSynthetic={customCsvCandles ? false : chartIsSynthetic}
               candles={candles}
-              trades={backtestResult?.trades || []}
+              trades={chartTrades}
               pine={backtestResult?.pine}
               equityCurve={backtestResult?.equityCurve || []}
               initialCapital={
@@ -3977,8 +4099,7 @@ export function App() {
                   (s.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'default') === sid
               );
               if (found) {
-                setActiveStrategy(found);
-                void handleRunBacktest(found);
+                selectStrategy(found);
                 arcadeSoundEngine.play('UI_FEEDBACK');
                 setStatusNotice(`Paper Ledger gewechselt auf "${found.name}".`);
                 setTimeout(() => setStatusNotice(null), 3000);
@@ -4115,10 +4236,7 @@ export function App() {
             editablePineScript={editablePineScript}
             onChangeEditablePineScript={setEditablePineScript}
             pineControls={pineControls}
-            onSelectStrategy={(strat) => {
-              setActiveStrategy(strat);
-              void handleRunBacktest(strat);
-            }}
+            onSelectStrategy={selectStrategy}
             onUpdateStrategy={setActiveStrategy}
             onCreateNewStrategy={handleCreateNewStrategy}
             onSaveStrategy={handleSaveStrategy}
