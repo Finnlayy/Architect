@@ -183,6 +183,7 @@ interface TerminalWorkspaceChartProps {
   dataSource?: DataSourceQuality;
   isSynthetic?: boolean;
   liveAnkerHostProfile?: LiveAnkerHostProfile;
+  showCenterQuote?: boolean;
   toolbarRightSlot?: React.ReactNode;
   mtfEnabled?: boolean;
   mtfLayers?: MtfShadowLayerConfig[];
@@ -221,6 +222,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   dataSource,
   isSynthetic = false,
   liveAnkerHostProfile,
+  showCenterQuote,
   toolbarRightSlot,
   mtfEnabled: externalMtfEnabled,
   mtfLayers: externalMtfLayers,
@@ -2241,6 +2243,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
               heatmapBands={heatmapBands}
               broadcastMode={broadcastMode}
               compactMode={broadcastMode || effectiveHostProfile === 'LIVESTREAM'}
+              showCenterQuote={showCenterQuote}
               resetSignal={lwcResetSignal}
               onRangeChange={handleLwcRangeChange}
               onCrosshairReadout={setLwcReadout}

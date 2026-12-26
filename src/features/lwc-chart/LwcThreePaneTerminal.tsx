@@ -168,6 +168,8 @@ interface LwcThreePaneTerminalProps {
   heatmapBands: OrderbookHeatmapBand[];
   broadcastMode: boolean;
   compactMode: boolean;
+  /** Large symbol and live price at the top center of the chart. */
+  showCenterQuote?: boolean;
   resetSignal: number;
   onRangeChange?: (visibleStartIdx: number, visibleEndIdx: number, isZoomedOrPanned: boolean) => void;
   onCrosshairReadout?: (readout: LwcCrosshairReadout | null) => void;
@@ -264,6 +266,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   heatmapBands,
   broadcastMode,
   compactMode,
+  showCenterQuote = false,
   resetSignal,
   onRangeChange,
   onCrosshairReadout,
@@ -2336,6 +2339,19 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {showCenterQuote && lastBarClose !== null && (
+          <div
+            data-testid="center-quote"
+            className="absolute top-1.5 z-20 -translate-x-1/2 flex items-baseline gap-2 px-2.5 py-0.5 bg-[#07090E]/90 border border-[#1B2230] pointer-events-none font-mono tabular-nums whitespace-nowrap"
+            style={{ left: projection.plotW > 0 ? projection.plotW / 2 : '50%' }}
+          >
+            <span className="text-sm font-semibold text-[#E6EDF3]">{symbol}</span>
+            <span className="text-base font-bold text-[#00E5FF]">
+              {formatLwcPrice(lastBarClose, priceFormatSpec.precision)}
+            </span>
           </div>
         )}
 

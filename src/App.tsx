@@ -2964,6 +2964,7 @@ export function App() {
               openPaperPositions={chartOpenPaperPositions}
               liveOrderbook={chartLiveOrderbook}
               liveAnkerHostProfile="TERMINAL"
+              showCenterQuote
               mtfEnabled={mtfEnabled}
               mtfLayers={mtfLayers}
               onToggleMtfEnabled={handleToggleMtfEnabled}
