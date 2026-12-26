@@ -194,6 +194,7 @@ interface ProjectionState {
   visibleFrom: number;
   visibleTo: number;
   barSpacing: number;
+  priceScaleSig: string; // changes whenever the price scale moves
   version: number;
 }
 
@@ -473,6 +474,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     visibleFrom: 0,
     visibleTo: 0,
     barSpacing: 6,
+    priceScaleSig: '',
     version: 0,
   });
 
@@ -554,6 +556,8 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const futureBarsCountRef = useRef<number>(futureSpace.futureBarsCount);
   futureBarsCountRef.current = futureSpace.futureBarsCount;
 
+  const lastPriceScaleSigRef = useRef<string>('');
+  const scheduleProjectionSyncRef = useRef<() => void>(() => {});
   const scheduleProjectionSync = useCallback(() => {
     if (projectionRafRef.current !== null) return;
     projectionRafRef.current = requestAnimationFrame(() => {
@@ -584,6 +588,9 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       const nextAnchorX = anchorCoord !== null && Number.isFinite(anchorCoord) ? anchorCoord : null;
       const nextEndX = endCoord !== null && Number.isFinite(endCoord) ? endCoord : null;
       const nextLiveY = liveY !== null && Number.isFinite(liveY) ? liveY : null;
+      const priceScaleSig = [series.coordinateToPrice(0), series.coordinateToPrice(plotH)]
+        .map((v) => (v === null ? '-' : Number(v).toPrecision(7)))
+        .join(':');
       const nextFrom = logicalRange?.from ?? 0;
       const nextTo = logicalRange?.to ?? currBars.length;
 
@@ -596,7 +603,8 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
           Math.abs((prev.livePriceY ?? -1) - (nextLiveY ?? -1)) < 0.5 &&
           Math.abs(prev.visibleFrom - nextFrom) < 0.15 &&
           Math.abs(prev.visibleTo - nextTo) < 0.15 &&
-          Math.abs(prev.barSpacing - barSpacing) < 0.05;
+          Math.abs(prev.barSpacing - barSpacing) < 0.05 &&
+          prev.priceScaleSig === priceScaleSig;
         if (same) return prev;
         return {
           plotW,
@@ -607,9 +615,16 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
           visibleFrom: nextFrom,
           visibleTo: nextTo,
           barSpacing,
+          priceScaleSig,
           version: prev.version + 1,
         };
       });
+
+      // The chart fits its price scale while painting, so look again until it stands still
+      if (lastPriceScaleSigRef.current !== priceScaleSig) {
+        lastPriceScaleSigRef.current = priceScaleSig;
+        scheduleProjectionSyncRef.current();
+      }
 
       const cb = onRangeChangeRef.current;
       if (logicalRange && currBars.length > 0 && cb) {
@@ -628,6 +643,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       }
     });
   }, []);
+  scheduleProjectionSyncRef.current = scheduleProjectionSync;
 
   const applyDefaultVisibleRange = useCallback(() => {
     const chart = chart1Ref.current;
@@ -1501,7 +1517,9 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     if (!series || !Number.isFinite(price)) return -9999;
     const coord = series.priceToCoordinate(price);
     return coord !== null && Number.isFinite(coord) ? coord : -9999;
-  }, []);
+    // A new function on every scale change makes the memoized overlays draw again
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projection.version]);
 
   const hasValidProjection =
     projection.plotW > 80 && projection.plotH > 80 && bars.length > 0;

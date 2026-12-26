@@ -1763,7 +1763,7 @@ async function runMarketDataCascade(
     } else {
       avEndpoint =
         timeframe === '1d'
-          ? `${avBaseUrl}/query?function=TIME_SERIES_DAILY&symbol=${encodeURIComponent(meta.canonical)}&outputsize=full`
+          ? `${avBaseUrl}/query?function=TIME_SERIES_DAILY&symbol=${encodeURIComponent(meta.canonical)}&outputsize=compact`
           : `${avBaseUrl}/query?function=TIME_SERIES_INTRADAY&symbol=${encodeURIComponent(meta.canonical)}&interval=${avInterval}&outputsize=full`;
     }
 
