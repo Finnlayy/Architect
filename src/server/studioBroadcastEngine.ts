@@ -257,20 +257,14 @@ function buildDeterministicRecommendations(
   keyHeadlines: KeyTakeawayHeadline[],
   fearGreed: number
 ): KeyTakeawayTradeRecommendation[] {
-  const candidates = topMovers.length > 0
-    ? topMovers
-    : [
-        { symbol: 'BTC/USD', price: 76767, changePct: 1.2, note: 'Benchmark Leader' },
-        { symbol: 'ETH/USD', price: 2477, changePct: -0.4, note: 'Major L1' },
-        { symbol: 'SOL/USD', price: 99.7, changePct: 3.1, note: 'Momentum Leader' },
-        { symbol: 'HYPE/USD', price: 77.58, changePct: 2.4, note: 'Perp Flow' },
-        { symbol: 'NIO/USD', price: 5.82, changePct: 0.8, note: 'Equities Watch' },
-      ];
+  // Without real movers there is nothing to recommend
+  const candidates = topMovers.filter((m) => m.price > 0);
+  if (candidates.length === 0) return [];
 
   const recs: KeyTakeawayTradeRecommendation[] = [];
   for (let i = 0; i < 5; i++) {
     const m = candidates[i % candidates.length];
-    const price = m.price > 0 ? m.price : 100;
+    const price = m.price;
     const isBullish = m.changePct >= 0 || (m.changePct > -0.6 && fearGreed >= 48);
     const direction: 'LONG' | 'SHORT' = isBullish ? 'LONG' : 'SHORT';
     const slDist = price * (Math.abs(m.changePct) > 4 ? 0.016 : 0.011);
@@ -489,6 +483,7 @@ export async function generate30MinKeyTakeaway(
       for (let i = 0; i < 5; i++) {
         const item = rawRecs[i];
         const fb = fallbackRecs[i];
+        if (!fb) break;
         if (item && typeof item === 'object' && !containsBlockedTerm(JSON.stringify(item))) {
           const dir = String(item.direction || '').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
           const conf = String(item.confidence || '').toUpperCase() === 'HIGH' ? 'HIGH' : 'MEDIUM';

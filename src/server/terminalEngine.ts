@@ -2809,6 +2809,21 @@ export async function getCmcIntelligenceData(
   return refreshCmcIntelligenceData(livePriceGetter);
 }
 
+let fearAndGreedCache: { value: number; fetchedAt: number } | null = null;
+
+/** The published Crypto Fear & Greed Index (alternative.me, updated once a day). */
+async function fetchFearAndGreedIndex(): Promise<number | null> {
+  if (fearAndGreedCache && Date.now() - fearAndGreedCache.fetchedAt < 30 * 60_000) return fearAndGreedCache.value;
+  try {
+    const res = await fetch('https://api.alternative.me/fng/?limit=1', { signal: AbortSignal.timeout(4000) });
+    const value = Number(((await res.json()) as any)?.data?.[0]?.value);
+    if (res.ok && value >= 0 && value <= 100) fearAndGreedCache = { value, fetchedAt: Date.now() };
+  } catch {
+    // keep the last published value
+  }
+  return fearAndGreedCache?.value ?? null;
+}
+
 export async function refreshCmcIntelligenceData(
   livePriceGetter?: (sym: string) => number | undefined
 ): Promise<CmcIntelligencePayload> {
@@ -3253,7 +3268,9 @@ export async function refreshCmcIntelligenceData(
     },
   ];
 
-  const rankedAssets: CmcRankedAsset[] = baseRankedSpec.map((spec) => {
+  // With real listings, only coins that are in them are shown
+  const rankedSpec = remoteListingsMap.size > 0 ? baseRankedSpec.filter((s) => remoteListingsMap.has(s.baseSym)) : baseRankedSpec;
+  const rankedAssets: CmcRankedAsset[] = rankedSpec.map((spec) => {
     const remote = remoteListingsMap.get(spec.baseSym);
     const screenerRow = liveScreenerTickers.find((r) => r.symbol === spec.symbol);
     const livePrice = remote?.price || priceLookup(spec.symbol, spec.fallbackPrice);
@@ -3646,12 +3663,11 @@ export async function refreshCmcIntelligenceData(
   ];
 
   // Global Market Metrics + Fear & Greed Index
-  const avgTopChange =
-    rankedAssets.slice(0, 10).reduce((acc, item) => acc + item.change24hPct, 0) /
-    Math.max(1, Math.min(10, rankedAssets.length));
-  const fearAndGreedIndex = Math.min(92, Math.max(18, Math.round(64 + avgTopChange * 2.2)));
+  const fearAndGreedIndex = await fetchFearAndGreedIndex();
   const fearAndGreedLabel: CmcGlobalMetrics['fearAndGreedLabel'] =
-    fearAndGreedIndex >= 75
+    fearAndGreedIndex === null
+      ? 'UNBEKANNT'
+      : fearAndGreedIndex >= 75
       ? 'EXTREME GREED'
       : fearAndGreedIndex >= 55
       ? 'GREED'
@@ -3676,7 +3692,6 @@ export async function refreshCmcIntelligenceData(
         activeMarketPairs: liveGlobalMetricsData.activeMarketPairs || 0,
         fearAndGreedIndex,
         fearAndGreedLabel,
-        altcoinSeasonIndex: 58,
         isDemo: false,
         updatedAt: now,
       }
@@ -3694,7 +3709,6 @@ export async function refreshCmcIntelligenceData(
         activeMarketPairs: 112_640,
         fearAndGreedIndex,
         fearAndGreedLabel,
-        altcoinSeasonIndex: 58,
         isDemo: true,
         updatedAt: now,
       };

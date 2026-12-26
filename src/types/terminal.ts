@@ -536,9 +536,8 @@ export interface CmcGlobalMetrics {
   activeCryptocurrencies: number;
   activeExchanges: number;
   activeMarketPairs: number;
-  fearAndGreedIndex: number; // 0..100
-  fearAndGreedLabel: 'EXTREME FEAR' | 'FEAR' | 'NEUTRAL' | 'GREED' | 'EXTREME GREED';
-  altcoinSeasonIndex: number;
+  fearAndGreedIndex: number | null; // 0..100, null while the index source is unreachable
+  fearAndGreedLabel: 'EXTREME FEAR' | 'FEAR' | 'NEUTRAL' | 'GREED' | 'EXTREME GREED' | 'UNBEKANNT';
   isDemo?: boolean;
   updatedAt: number;
 }
