@@ -86,7 +86,11 @@ import {
 import { ChevronDown, ChevronUp, Info, Sparkles } from 'lucide-react';
 import { MtfShadowOverlaySvg } from './MtfShadowOverlaySvg';
 import { ClosedLoopMarkerOverlay } from './ClosedLoopMarkerOverlay';
-import { PatternGlowOverlaySvg } from './PatternGlowOverlaySvg';
+import { detectVisiblePatternGlowHits, PatternGlowOverlaySvg } from './PatternGlowOverlaySvg';
+import {
+  buildPatternCandleColorByIndex,
+  toPatternAwareCandlePoint,
+} from './patternCandleColors';
 import { buildCandleSeqMatrix, closedBarsOnly } from '../../server/predictionFeatureEngine';
 import {
   transformBarsToHeikinAshi,
@@ -565,6 +569,22 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const effectiveBars = useMemo(
     () => (chartStyle === 'heikin_ashi' ? transformBarsToHeikinAshi(bars) : bars),
     [bars, chartStyle]
+  );
+
+  const patternCandleHits = useMemo(
+    () => detectVisiblePatternGlowHits(bars, inducementAnalysis, inducementStartIndex),
+    [bars, inducementAnalysis, inducementStartIndex]
+  );
+  const patternColorByIndex = useMemo(
+    () => buildPatternCandleColorByIndex(patternCandleHits),
+    [patternCandleHits]
+  );
+  const patternColorSig = useMemo(
+    () =>
+      Array.from(patternColorByIndex.entries())
+        .map(([idx, color]) => `${idx}:${color}`)
+        .join('|'),
+    [patternColorByIndex]
   );
 
   const priceFormatSpec = useMemo(() => inferPricePrecision(bars), [bars]);
@@ -1102,7 +1122,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
 
     const lastBar = effectiveBars[effectiveBars.length - 1];
     const firstBar = effectiveBars[0];
-    const seriesSig = `${symbol}::${timeframe}::${paneLayout}::${chartStyle}::${priceFormatSpec.precision}::${effectiveBars.length}::${firstBar?.time ?? 0}`;
+    const seriesSig = `${symbol}::${timeframe}::${paneLayout}::${chartStyle}::${priceFormatSpec.precision}::${effectiveBars.length}::${firstBar?.time ?? 0}::${patternColorSig}`;
     const isSameSeriesShape = lastSeriesSigRef.current === seriesSig && effectiveBars.length > 0;
 
     const activeThemeForStyle = getActiveThemeTokens();
@@ -1126,21 +1146,17 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     if (isSameSeriesShape && lastBar) {
       // Only update the active tail candle without resetting the whole chart canvas
       try {
-        candleSeries.update({
-          time: lastBar.time,
-          open: lastBar.open,
-          high: lastBar.high,
-          low: lastBar.low,
-          close: lastBar.close,
-        });
+        candleSeries.update(
+          toPatternAwareCandlePoint(
+            lastBar,
+            isHollowStyle,
+            patternColorByIndex.get(effectiveBars.length - 1) ?? null
+          )
+        );
       } catch {
-        const candleData = effectiveBars.map((b) => ({
-          time: b.time,
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close,
-        }));
+        const candleData = effectiveBars.map((b, idx) =>
+          toPatternAwareCandlePoint(b, isHollowStyle, patternColorByIndex.get(idx) ?? null)
+        );
         candleSeries.setData([...candleData, ...futureSpace.bars]);
       }
       liveBarRef.current = { ...lastBar };
@@ -1150,13 +1166,9 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       }
     } else {
       lastSeriesSigRef.current = seriesSig;
-      const candleData = effectiveBars.map((b) => ({
-        time: b.time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      }));
+      const candleData = effectiveBars.map((b, idx) =>
+        toPatternAwareCandlePoint(b, isHollowStyle, patternColorByIndex.get(idx) ?? null)
+      );
       // Append invisible future whitespace bars so the 30m forecast cone sits in real chart space
       candleSeries.setData([...candleData, ...futureSpace.bars]);
       liveBarRef.current = lastBar ? { ...lastBar } : null;
@@ -1285,6 +1297,8 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     bars,
     effectiveBars,
     futureSpace.bars,
+    patternColorByIndex,
+    patternColorSig,
     trades,
     pine,
     selectedTradeId,

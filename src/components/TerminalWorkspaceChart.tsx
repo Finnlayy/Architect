@@ -80,7 +80,6 @@ import {
   MTF_TIMEFRAME_SECONDS,
   PIONEX_DRAWING_TOOL_GROUPS,
   PIONEX_INDICATOR_CATALOG,
-  buildClosedLoopUiPreviewMarkers,
   mapPendingConfirmationsToChartMarkers,
   mapTensorSamplesToChartMarkers,
   type ChartDrawingObject,
@@ -356,8 +355,8 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   const [tensorLoopState, setTensorLoopState] = useState<TensorLoopStateResponse | null>(null);
   const [step2Pending, setStep2Pending] = useState<PendingConfirmationItem[]>([]);
   const [showClosedLoopDots, setShowClosedLoopDots] = useState<boolean>(true);
-  const [closedLoopUiPreview, setClosedLoopUiPreview] = useState<boolean>(false);
   const [selectedClosedLoopMarkerId, setSelectedClosedLoopMarkerId] = useState<string | null>(null);
+  const closedLoopHistoryIdRef = useRef<string>('');
 
   // Sub-Design B: Local Fallback MTF State (when external App topbar props aren't passed)
   const [localMtfEnabled, setLocalMtfEnabled] = useState<boolean>(false);
@@ -458,7 +457,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
       if (alive && st) setTensorLoopState(st);
     };
     void load();
-    const id = window.setInterval(() => void load(), 15_000);
+    const id = window.setInterval(() => void load(), 5_000);
     return () => {
       alive = false;
       window.clearInterval(id);
@@ -471,6 +470,13 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
       voiceCommentatorService.subscribe((snap) => {
         const next = snap.pendingConfirmations.filter((p) => p.validBars === 2);
         setStep2Pending((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
+        const latestHistoryId = snap.confirmationHistory[0]?.id || '';
+        if (latestHistoryId && latestHistoryId !== closedLoopHistoryIdRef.current) {
+          closedLoopHistoryIdRef.current = latestHistoryId;
+          void fetchTensorLoopState().then((st) => {
+            if (st) setTensorLoopState(st);
+          });
+        }
       }),
     []
   );
@@ -1245,13 +1251,11 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   }, [tensorLoopState, symbol, sanitizedLwcBars]);
 
   const effectiveClosedLoopMarkers = useMemo(() => {
-    const live = [
+    return [
       ...liveClosedLoopMarkers,
       ...mapPendingConfirmationsToChartMarkers(step2Pending, symbol, sanitizedLwcBars),
     ];
-    if (!closedLoopUiPreview) return live;
-    return [...live, ...buildClosedLoopUiPreviewMarkers(sanitizedLwcBars, symbol)];
-  }, [liveClosedLoopMarkers, step2Pending, closedLoopUiPreview, sanitizedLwcBars, symbol]);
+  }, [liveClosedLoopMarkers, step2Pending, sanitizedLwcBars, symbol]);
 
   const handleToggleDrawingFlag = useCallback((key: keyof DrawingToolbarFlags) => {
     setDrawingFlags((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -2322,7 +2326,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
                     <div
                       onMouseDown={(e) => e.stopPropagation()}
                       onWheel={(e) => e.stopPropagation()}
-                      className="absolute bottom-8 left-3 z-30"
+                      className="absolute bottom-8 left-3 z-30 max-h-[calc(100%-2.5rem)]"
                     >
                       <Prediction30mFloatingPanel
                         symbol={symbol}
@@ -2373,9 +2377,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
             onRemoveMtfLayer={handleRemoveMtfLayer}
             showClosedLoopDots={showClosedLoopDots}
             onToggleClosedLoopDots={() => setShowClosedLoopDots((v) => !v)}
-            closedLoopLiveCount={liveClosedLoopMarkers.length}
-            closedLoopUiPreview={closedLoopUiPreview}
-            onToggleClosedLoopUiPreview={() => setClosedLoopUiPreview((v) => !v)}
+            closedLoopLiveCount={effectiveClosedLoopMarkers.length}
             indicators={objectTreeIndicators}
             onOpenIndicatorsModal={() => setIndicatorsModalOpen(true)}
             drawings={drawings}
@@ -2435,11 +2437,11 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
           {viewMode === 'PRICE' && (
             <button
               type="button"
-              onClick={() => setClosedLoopUiPreview((v) => !v)}
-              title="Closed-Loop 3-Bar Chart-Punkte (Klick für UI-Vorschau von Schritt 2/Blau/Grün)"
+              onClick={() => setShowClosedLoopDots((v) => !v)}
+              title="Live Closed-Loop 3-Bar Punkte ein- oder ausblenden"
               className={`flex items-center gap-1.5 px-1.5 py-0.2 border transition-colors cursor-pointer ${
-                closedLoopUiPreview
-                  ? 'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#7DD3FC]'
+                showClosedLoopDots
+                  ? 'border-[#22C55E]/60 bg-[#22C55E]/15 text-[#86EFAC]'
                   : 'border-[#1B2230] text-[#8B95A5] hover:text-[#E6EDF3]'
               }`}
             >
@@ -2447,8 +2449,8 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
               <span className="w-1.5 h-1.5 rounded-full bg-[#38BDF8]" />
               <span className="w-1.5 h-1.5 rounded-full bg-[#F59E0B]" />
               <span>
-                3-BAR CL ({liveClosedLoopMarkers.length}
-                {closedLoopUiPreview ? '+3 Vorschau' : ''})
+                3-BAR CL ({effectiveClosedLoopMarkers.length}
+                {showClosedLoopDots ? '' : ' AUS'})
               </span>
             </button>
           )}

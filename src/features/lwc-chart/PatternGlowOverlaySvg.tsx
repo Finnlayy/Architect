@@ -263,24 +263,24 @@ function getDirectionPalette(dir: CandlePatternDirection): {
 } {
   if (dir === 'BULLISH') {
     return {
-      wick: '#34D399',
-      outline: 'rgba(52, 211, 153, 0.72)',
-      badgeText: 'text-[#34D399]',
+      wick: '#22C55E',
+      outline: 'rgba(34, 197, 94, 0.72)',
+      badgeText: 'text-[#22C55E]',
       label: 'BULLISH',
     };
   }
   if (dir === 'BEARISH') {
     return {
-      wick: '#FB7185',
-      outline: 'rgba(251, 113, 133, 0.72)',
-      badgeText: 'text-[#FB7185]',
+      wick: '#EF4444',
+      outline: 'rgba(239, 68, 68, 0.72)',
+      badgeText: 'text-[#EF4444]',
       label: 'BEARISH',
     };
   }
   return {
-    wick: '#FBBF24',
-    outline: 'rgba(251, 191, 36, 0.68)',
-    badgeText: 'text-[#FCD34D]',
+    wick: '#F97316',
+    outline: 'rgba(249, 115, 22, 0.72)',
+    badgeText: 'text-[#F97316]',
     label: 'NEUTRAL',
   };
 }

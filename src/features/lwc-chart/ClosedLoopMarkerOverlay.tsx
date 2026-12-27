@@ -225,11 +225,6 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
                   <span className={`px-1.5 py-0.5 text-[9px] font-bold border ${spec.badgeClass}`}>
                     {spec.label}
                   </span>
-                  {marker.isUiPreview && (
-                    <span className="px-1 py-0.5 text-[8px] border border-[#64748B]/50 text-[#94A3B8] bg-[#1E293B]/60">
-                      UI-VORSCHAU
-                    </span>
-                  )}
                 </div>
                 <div className="flex items-center gap-1.5 text-[10px] tabular-nums">
                   {isUp ? (

@@ -81,6 +81,7 @@ export interface StrategyDefinition {
     | 'KNN_SUPERTREND_FRACTAL'
     | 'STORY_ZONE_LIQUIDITY'
     | 'NEURAL_SCORING_TREND'
+    | 'RSI_COS_PHI'
     | 'CUSTOM';
   idea: string;
   symbol: string;

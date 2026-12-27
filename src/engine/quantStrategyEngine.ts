@@ -20,6 +20,10 @@ import {
   WalkForwardSummary,
   WalkForwardWindowResult,
 } from '../types/terminal';
+import {
+  computeSignedCosPhi,
+  evaluateRsiCosPhiSignal,
+} from './rsiCosPhiStrategy';
 
 export const MAX_CONCURRENT_TRADES_HARD_CAP = 20;
 export const OPTIMIZER_SENTINEL = -999.0;
@@ -46,6 +50,7 @@ export interface EnrichedQuantCandle extends OHLCVCandle {
   rsiFast: number;
   zScore: number;
   cosPhi: number;
+  signedCosPhi: number;
   volMa20: number;
   superTrendValue: number;
   superTrendDir: 1 | -1;
@@ -350,6 +355,7 @@ export function enrichCandlesQuant(
       0.08,
       0.99
     );
+    const signedCosPhi = computeSignedCosPhi(emaFast, emaSlow, atr);
 
     // Non-repainting 5-Bar Williams Fractal confirmation (pivot at idx = i - 2, strictly confirmed on bar i)
     if (i >= 4) {
@@ -458,6 +464,7 @@ export function enrichCandlesQuant(
       rsiFast: Number(rsiFast.toFixed(2)),
       zScore: Number(zScore.toFixed(3)),
       cosPhi: Number(cosPhi.toFixed(3)),
+      signedCosPhi: Number(signedCosPhi.toFixed(4)),
       volMa20: Number(volMa20.toFixed(2)),
       superTrendValue: Number(stVal.toPrecision(10)),
       superTrendDir: stDir,
@@ -1138,6 +1145,18 @@ export function simulateStrategyDeterministic(
         rawSignalSide = 'SHORT';
         entryReasonText = `ATR structure breakdown below 2-bar low`;
       }
+    } else if (strategy.templateType === 'RSI_COS_PHI') {
+      const signal = evaluateRsiCosPhiSignal(bar.rsiFast, bar.signedCosPhi, {
+        rsi: prevBar.rsiFast,
+        signedCosPhi: prevBar.signedCosPhi,
+      });
+      if (signal === 'LONG') {
+        rawSignalSide = 'LONG';
+        entryReasonText = `RSI(14)=${bar.rsiFast.toFixed(1)} < 30 + cos(φ)=${bar.signedCosPhi.toFixed(2)} > 0.60`;
+      } else if (signal === 'SHORT') {
+        rawSignalSide = 'SHORT';
+        entryReasonText = `RSI(14)=${bar.rsiFast.toFixed(1)} > 70 + cos(φ)=${bar.signedCosPhi.toFixed(2)} < -0.60`;
+      }
     } else if (strategy.templateType === 'FLIP_SENSOR_1M') {
       if (
         bar.close > vwap &&
@@ -1207,7 +1226,10 @@ export function simulateStrategyDeterministic(
             activeSlots: openPositions.length,
           });
         }
-      } else if (cosPhi < (strategy.advanced.cosPhiThreshold || 0.25)) {
+      } else if (
+        strategy.templateType !== 'RSI_COS_PHI' &&
+        cosPhi < (strategy.advanced.cosPhiThreshold || 0.25)
+      ) {
         filteredSignalsCount++;
         filteredByCosPhiChop++;
         if (!options?.fastMode && pipelineEvents.length < 160) {

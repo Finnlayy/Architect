@@ -44,8 +44,6 @@ interface ChartObjectTreePanelProps {
   showClosedLoopDots: boolean;
   onToggleClosedLoopDots: () => void;
   closedLoopLiveCount: number;
-  closedLoopUiPreview: boolean;
-  onToggleClosedLoopUiPreview: () => void;
   indicators: ObjectTreeIndicatorEntry[];
   onOpenIndicatorsModal: () => void;
   drawings: ChartDrawingObject[];
@@ -70,8 +68,6 @@ export const ChartObjectTreePanel: React.FC<ChartObjectTreePanelProps> = React.m
   showClosedLoopDots,
   onToggleClosedLoopDots,
   closedLoopLiveCount,
-  closedLoopUiPreview,
-  onToggleClosedLoopUiPreview,
   indicators,
   onOpenIndicatorsModal,
   drawings,
@@ -243,17 +239,9 @@ export const ChartObjectTreePanel: React.FC<ChartObjectTreePanelProps> = React.m
                 2/3
               </span>
             </div>
-            <button
-              type="button"
-              onClick={onToggleClosedLoopUiPreview}
-              className={`w-full px-1.5 py-1 text-[9px] border transition-colors cursor-pointer ${
-                closedLoopUiPreview
-                  ? 'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#7DD3FC]'
-                  : 'border-[#1B2230] text-[#8B95A5] hover:text-[#E6EDF3]'
-              }`}
-            >
-              {closedLoopUiPreview ? 'UI-Vorschau (S2/Blau/Grün): AN' : 'UI-Vorschau-Punkte testen'}
-            </button>
+            <div className="text-[8px] text-[#64748B]">
+              Nur echte Closed-Loop-Signale. Ohne Live-Sample bleibt der Chart leer.
+            </div>
           </div>
         </div>
 

@@ -227,7 +227,11 @@ function loadStore(): PersistedTensorLoopStore {
   const booster = readBoosterState();
   try {
     if (fs.existsSync(STORE_FILE_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(STORE_FILE_PATH, 'utf8'));
+      const raw = fs.readFileSync(STORE_FILE_PATH, 'utf8').trim();
+      if (!raw) {
+        throw new Error('Tensor-Loop-Store ist leer');
+      }
+      const parsed = JSON.parse(raw);
       const cfg = clampConfig(parsed?.config);
       const samples = Array.isArray(parsed?.samples)
         ? (parsed.samples as TensorSampleRecord[]).slice(0, MAX_SAMPLES)
@@ -280,6 +284,7 @@ function loadStore(): PersistedTensorLoopStore {
     labeledSinceLastRetrain: 0,
     booster,
   };
+  persistStore(inMemoryStore);
   return inMemoryStore;
 }
 

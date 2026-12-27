@@ -53,7 +53,6 @@ export interface ClosedLoopChartMarker {
   reason: string;
   createdAtMs: number;
   barChecks: [ClosedLoopBarStepCheck, ClosedLoopBarStepCheck, ClosedLoopBarStepCheck];
-  isUiPreview?: boolean; // Explicitly true ONLY when user enables UI-Vorschau mode
 }
 
 export interface ClosedLoopDotVisualSpec {
@@ -285,103 +284,6 @@ export function mapTensorSamplesToChartMarkers(
   }
 
   return out;
-}
-
-/**
- * Explicitly labeled UI-Preview markers ONLY shown when the user toggles
- * "UI-Vorschau (Schritt 2/Blau/Grün)" in the Object Tree to inspect dot styling
- * and detail popovers before live 3-bar signals arrive.
- */
-export function buildClosedLoopUiPreviewMarkers(
-  bars: SanitizedBar[],
-  symbol: string
-): ClosedLoopChartMarker[] {
-  if (bars.length < 18) return [];
-  const idxStep2 = Math.max(2, bars.length - 16);
-  const idxBlue = Math.max(4, bars.length - 10);
-  const idxGreen = Math.max(6, bars.length - 4);
-
-  const bStep2 = bars[idxStep2];
-  const bBlue = bars[idxBlue];
-  const bGreen = bars[idxGreen];
-
-  return [
-    {
-      id: 'ui-preview-step2',
-      symbol,
-      barTimeSec: Number(bStep2.time),
-      anchorPrice: bStep2.open,
-      bar3Price: bStep2.close,
-      direction: 'DOWN',
-      outcome: 'step2_pending',
-      probability: 0,
-      threshold: 0,
-      modelVersion: 0,
-      bar3MovePct: 0.18,
-      outcome15mPct: null,
-      finalLabel: null,
-      sourceLabel: 'UI-VORSCHAU',
-      headline: 'Vorschau: Schritt 2 bestätigt, Schritt 3 offen',
-      reason: 'UI-Vorschau (kein Live-Signal): Bar 3 steht aus.',
-      createdAtMs: Number(bStep2.time) * 1000,
-      barChecks: [
-        { barIndex: 1, status: 'PASS', movePct: 0.14, checkedAtMs: Number(bStep2.time) * 1000 - 60_000 },
-        { barIndex: 2, status: 'PASS', movePct: 0.18, checkedAtMs: Number(bStep2.time) * 1000 - 30_000 },
-        { barIndex: 3, status: 'PENDING', movePct: null, checkedAtMs: null },
-      ],
-      isUiPreview: true,
-    },
-    {
-      id: 'ui-preview-blue',
-      symbol,
-      barTimeSec: Number(bBlue.time),
-      anchorPrice: bBlue.open,
-      bar3Price: bBlue.close,
-      direction: 'UP',
-      outcome: 'step3_blue',
-      probability: 0.49,
-      threshold: 0.55,
-      modelVersion: 1,
-      bar3MovePct: 0.27,
-      outcome15mPct: null,
-      finalLabel: null,
-      sourceLabel: 'UI-VORSCHAU',
-      headline: 'Vorschau: Schritt 3 erreicht (XGBoost-Gate / Prüfung)',
-      reason: 'UI-Vorschau (kein Live-Signal): 3 Bars strukturell intakt, p(Valid) unter Schwellenwert.',
-      createdAtMs: Number(bBlue.time) * 1000,
-      barChecks: [
-        { barIndex: 1, status: 'PASS', movePct: 0.11, checkedAtMs: Number(bBlue.time) * 1000 - 60_000 },
-        { barIndex: 2, status: 'PASS', movePct: 0.21, checkedAtMs: Number(bBlue.time) * 1000 - 30_000 },
-        { barIndex: 3, status: 'BLOCKED_XGB', movePct: 0.27, checkedAtMs: Number(bBlue.time) * 1000 },
-      ],
-      isUiPreview: true,
-    },
-    {
-      id: 'ui-preview-green',
-      symbol,
-      barTimeSec: Number(bGreen.time),
-      anchorPrice: bGreen.open,
-      bar3Price: bGreen.close,
-      direction: 'UP',
-      outcome: 'passed_green',
-      probability: 0.78,
-      threshold: 0.55,
-      modelVersion: 1,
-      bar3MovePct: 0.64,
-      outcome15mPct: 1.12,
-      finalLabel: 1,
-      sourceLabel: 'UI-VORSCHAU',
-      headline: 'Vorschau: 3-Bar-Ausbruch + Closed-Loop positiv bestanden',
-      reason: 'UI-Vorschau (kein Live-Signal): Alle 3 Bars valide & Layer-1 Tensor freigegeben.',
-      createdAtMs: Number(bGreen.time) * 1000,
-      barChecks: [
-        { barIndex: 1, status: 'PASS', movePct: 0.22, checkedAtMs: Number(bGreen.time) * 1000 - 60_000 },
-        { barIndex: 2, status: 'PASS', movePct: 0.41, checkedAtMs: Number(bGreen.time) * 1000 - 30_000 },
-        { barIndex: 3, status: 'PASS', movePct: 0.64, checkedAtMs: Number(bGreen.time) * 1000 },
-      ],
-      isUiPreview: true,
-    },
-  ];
 }
 
 export interface ClosedLoopMarkerEngineContract {

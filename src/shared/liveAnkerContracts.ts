@@ -3,7 +3,7 @@ export type LiveAnkerHorizonMinutes = 1 | 3 | 5 | 10 | 15;
 export type LiveAnkerSizeMode = 'full' | 'mini';
 
 export const LIVE_ANKER_HORIZONS: readonly LiveAnkerHorizonMinutes[] = [1, 3, 5, 10, 15];
-export const LIVE_ANKER_VISIBLE_CANDLES = 28;
+export const LIVE_ANKER_VISIBLE_CANDLES = 20;
 export const LIVE_ANKER_WARMUP_TARGET = 250;
 export const LIVE_ANKER_MIN_WARMUP_BARS = 35;
 export const LIVE_ANKER_ALGORITHM_VERSION = 'la-quant-v2.0.0';
@@ -151,7 +151,7 @@ export type QuantReadModel = Readonly<{
   regime: RegimeKind;
   cone: RangeCone | null;
   bias: DirectionalBias | null;
-  gapIndices: readonly number[]; // indices in visible 28 candles after a >1m gap
+  gapIndices: readonly number[]; // indices in visible 20 candles after a >1m gap
 }>;
 
 export type HubPriceSlice = Readonly<{
