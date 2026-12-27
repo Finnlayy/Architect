@@ -127,6 +127,9 @@ const BacktestStudioWindow = React.lazy(() =>
 const OptimizerBenchmarkWindow = React.lazy(() =>
   import('./components/OptimizerBenchmarkWindow').then((m) => ({ default: m.OptimizerBenchmarkWindow }))
 );
+const PropFirmStudioWindow = React.lazy(() =>
+  import('./components/PropFirmStudioWindow').then((m) => ({ default: m.PropFirmStudioWindow }))
+);
 const MultiAgentDualLoopPanel = React.lazy(() =>
   import('./components/MultiAgentDualLoopPanel').then((m) => ({ default: m.MultiAgentDualLoopPanel }))
 );
@@ -161,6 +164,7 @@ import {
   Upload,
   RefreshCw,
   ShieldAlert,
+  Shield,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -188,6 +192,7 @@ import {
   PanelRight,
   X,
 } from 'lucide-react';
+import type { WorkspaceMode } from './shared/workspaceMode';
 
 const PROVIDER_BADGE_STYLES: Record<DataProviderId, string> = {
   KRAKEN: 'text-[#00E5FF] border-[#00E5FF]/40 bg-[#00E5FF]/10',
@@ -206,7 +211,6 @@ const PROVIDER_BADGE_STYLES: Record<DataProviderId, string> = {
 const TIMEFRAMES: TimeframeId[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
 
 type BottomDockTab = 'TRADES' | 'AGENTS' | 'CMC' | 'PIONEX' | 'METRICS' | 'EXECUTION' | 'PINE';
-type WorkspaceMode = 'TERMINAL' | 'BACKTEST' | 'OPTIMIZER' | 'LIVESTREAM';
 
 function deriveDataQualityFromBacktest(
   res: BacktestResult | null | undefined
@@ -2757,6 +2761,19 @@ export function App() {
           </button>
           <button
             type="button"
+            onClick={() => setWorkspaceMode('PROP_FIRM')}
+            title="Prop Firm Arena als eigenen Workspace öffnen (Paper-Simulator)"
+            className={`px-2 sm:px-2.5 py-0.5 uppercase font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+              workspaceMode === 'PROP_FIRM'
+                ? 'bg-[#F59E0B]/20 text-[#F59E0B]'
+                : 'text-[#8B95A5] hover:text-[#F59E0B]'
+            }`}
+          >
+            <Shield className="w-3 h-3 shrink-0" />
+            <span>PROP-FIRM</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setWorkspaceMode('LIVESTREAM')}
             title="Fullscreen Live-Stream-Ansicht öffnen"
             className={`px-2 sm:px-2.5 py-0.5 uppercase font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
@@ -4165,7 +4182,7 @@ export function App() {
               arcadeSoundEngine.play('UI_FEEDBACK');
               appendLog(`Paper Book (${sid}) auf $${resetCap.toFixed(2)} zurückgesetzt.`);
             }}
-            onOpenPropArena={() => setIsBroadcastFullscreen(true)}
+            onOpenPropArena={() => setWorkspaceMode('PROP_FIRM')}
           />
         </MicroFrontendBoundary>
       )}
@@ -4316,7 +4333,37 @@ export function App() {
               void handleSymbolOrTimeframeChange(sym, activeStrategy.timeframe);
             }}
             onEmergencyFlattenAll={handleEmergencyFlattenAll}
+            onOpenPropFirm={() => setWorkspaceMode('PROP_FIRM')}
             onOpenStream={() => setWorkspaceMode('LIVESTREAM')}
+          />
+        </MicroFrontendBoundary>
+      )}
+
+      {/* Dedicated Fullscreen Prop Firm Challenge Arena Window */}
+      {workspaceMode === 'PROP_FIRM' && (
+        <MicroFrontendBoundary name="Prop Firm Studio">
+          <PropFirmStudioWindow
+            isOpen={workspaceMode === 'PROP_FIRM'}
+            onClose={() => setWorkspaceMode('TERMINAL')}
+            onOpenBacktest={() => setWorkspaceMode('BACKTEST')}
+            onOpenOptimizer={() => setWorkspaceMode('OPTIMIZER')}
+            onOpenStream={() => setWorkspaceMode('LIVESTREAM')}
+            backtestResult={backtestResult}
+            activeStrategy={activeStrategy}
+            savedStrategies={strategies}
+            activeSymbol={activeStrategy.symbol}
+            activeTimeframe={activeStrategy.timeframe}
+            dataSource={customCsvCandles ? 'LIVE' : chartDataSource}
+            isSynthetic={customCsvCandles ? false : chartIsSynthetic}
+            onVoiceBriefing={(firmName, challengeName, passPct, optRisk, evUsd) => {
+              voiceCommentatorService.announcePropFirmBriefing(
+                firmName,
+                challengeName,
+                passPct,
+                optRisk,
+                evUsd
+              );
+            }}
           />
         </MicroFrontendBoundary>
       )}
@@ -4328,6 +4375,7 @@ export function App() {
             isOpen={workspaceMode === 'OPTIMIZER'}
             onClose={() => setWorkspaceMode('TERMINAL')}
             onOpenBacktestStudio={() => setWorkspaceMode('BACKTEST')}
+            onOpenPropFirm={() => setWorkspaceMode('PROP_FIRM')}
             onOpenStream={() => setWorkspaceMode('LIVESTREAM')}
             activeStrategy={activeStrategy}
             candles={candles}

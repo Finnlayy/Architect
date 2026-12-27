@@ -37,6 +37,7 @@ import {
   FileSpreadsheet,
   Play,
   Radio,
+  Shield,
   Sliders,
   Sparkles,
   Square,
@@ -48,6 +49,7 @@ interface OptimizerBenchmarkWindowProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenBacktestStudio: () => void;
+  onOpenPropFirm?: () => void;
   onOpenStream?: () => void;
   activeStrategy: StrategyDefinition;
   candles: OHLCVCandle[];
@@ -94,6 +96,7 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
   isOpen,
   onClose,
   onOpenBacktestStudio,
+  onOpenPropFirm,
   onOpenStream,
   activeStrategy,
   candles,
@@ -522,6 +525,17 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
               <Cpu className="w-3 h-3 shrink-0" />
               <span>OPTIMIZER-LAB</span>
             </button>
+            {onOpenPropFirm && (
+              <button
+                type="button"
+                onClick={onOpenPropFirm}
+                title="Prop Firm Arena als eigenen Workspace öffnen (Paper-Simulator)"
+                className="px-2 sm:px-2.5 py-0.5 uppercase font-bold flex items-center gap-1 whitespace-nowrap shrink-0 text-[#8B95A5] hover:text-[#F59E0B] hover:bg-[#F59E0B]/10 transition-colors"
+              >
+                <Shield className="w-3 h-3 shrink-0" />
+                <span>PROP-FIRM</span>
+              </button>
+            )}
             {onOpenStream && (
               <button
                 type="button"

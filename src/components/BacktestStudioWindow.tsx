@@ -33,6 +33,7 @@ import {
   Layers,
   Radio,
   RotateCcw,
+  Shield,
   ShieldAlert,
   Sparkles,
   Wallet,
@@ -59,6 +60,7 @@ interface BacktestStudioWindowProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenOptimizer: () => void;
+  onOpenPropFirm?: () => void;
   onOpenStream?: () => void;
   onOpenPaperLedgers: () => void;
   strategies: StrategyDefinition[];
@@ -121,6 +123,7 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
   isOpen,
   onClose,
   onOpenOptimizer,
+  onOpenPropFirm,
   onOpenStream,
   onOpenPaperLedgers,
   strategies,
@@ -292,6 +295,17 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
               <Cpu className="w-3 h-3 shrink-0" />
               <span>OPTIMIZER-LAB</span>
             </button>
+            {onOpenPropFirm && (
+              <button
+                type="button"
+                onClick={onOpenPropFirm}
+                title="Prop Firm Arena als eigenen Workspace öffnen (Paper-Simulator)"
+                className="px-2 sm:px-2.5 py-0.5 uppercase font-bold flex items-center gap-1 whitespace-nowrap shrink-0 text-[#8B95A5] hover:text-[#F59E0B] hover:bg-[#F59E0B]/10 transition-colors"
+              >
+                <Shield className="w-3 h-3 shrink-0" />
+                <span>PROP-FIRM</span>
+              </button>
+            )}
             {onOpenStream && (
               <button
                 type="button"
