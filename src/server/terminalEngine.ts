@@ -1924,8 +1924,8 @@ export async function runStrategyBacktest(
     cascadeTrace = fetched.cascadeTrace;
   }
 
+  if (!customCandles) rawCandles = alignCandlesWithLive(strategy, symbol, activeProvider, rawCandles);
   if (strategy.pineSource?.trim()) {
-    if (!customCandles) rawCandles = alignCandlesWithLive(strategy, symbol, activeProvider, rawCandles);
     const run = await runPineBacktest(strategy, rawCandles, activeProvider, symbol);
     return {
       runId: `RUN-${Date.now()}`,

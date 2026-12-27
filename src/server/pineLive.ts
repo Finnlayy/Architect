@@ -8,6 +8,7 @@ import {
   PineLiveTrade,
   StrategyDefinition,
 } from '../types/terminal';
+import { BuiltinTrade, simulateStrategyDeterministic } from '../engine/quantStrategyEngine';
 import { executePine, PINE_TIMEFRAMES, RawPineResult } from './pineRunner';
 import {
   getOrCreateStrategyPaperBook,
@@ -19,7 +20,7 @@ import {
 } from './redisPaperLake';
 
 /**
- * Paper-only execution of Pine strategies. There is no path from here to a real order.
+ * Paper-only execution of Pine strategies and of the built-in logic with the settings from the form. There is no path from here to a real order.
  *
  * A session keeps its own closed candles, so every run starts at the same bar and past signals cannot
  * change. Its trades and the paper book are both derived from that run. Repeating a run, or restarting
@@ -31,7 +32,9 @@ const MAX_CANDLES = 10_000;
 const LIVE_TIMEOUT_MS = 120_000;
 
 interface StoredSession extends PineLiveSession {
+  /** Empty for the built-in logic, which runs with the settings saved in `builtin`. */
   source: string;
+  builtin?: StrategyDefinition;
   inputs: StrategyDefinition['pineInputs'];
   provider: DataProviderId;
   initialCapital: number;
@@ -41,6 +44,47 @@ interface StoredSession extends PineLiveSession {
   lastPrice: number;
   /** Open of the bar the last run filled orders at. The exchange may still correct it afterwards. */
   fillBar?: { time: number; open: number };
+}
+
+/** Runs the script, or the built-in logic that the backtest uses. Both report trades in the same form. */
+async function runLogic(
+  source: string,
+  builtin: StrategyDefinition | undefined,
+  candles: OHLCVCandle[],
+  opts: Parameters<typeof executePine>[2] & { now: number }
+): Promise<{ raw: Pick<RawPineResult, 'strategy'>; closedCandles: OHLCVCandle[] }> {
+  if (!builtin) return executePine(source, candles, opts);
+  const closedCandles = candles.filter((c) => c.time + PINE_TIMEFRAMES[opts.timeframe].ms <= opts.now);
+  if (closedCandles.length < 40) throw new Error('Zu wenige abgeschlossene Kerzen für die Strategie.');
+  const trades: BuiltinTrade[] = [];
+  const run = simulateStrategyDeterministic(closedCandles, builtin, undefined, opts.symbol, {
+    skipMonteCarlo: true,
+    fastMode: true,
+    liveTrades: trades,
+  });
+  const rows = trades.map((t) => ({
+    entry_id: t.side,
+    entry_price: t.entryPrice,
+    entry_bar_index: 0,
+    entry_time: t.entryTime,
+    exit_price: t.exitPrice,
+    exit_time: t.exitTime,
+    size: t.side === 'LONG' ? t.quantity : -t.quantity,
+    profit: t.netPnl,
+    commission: t.fee,
+  }));
+  return {
+    closedCandles,
+    raw: {
+      strategy: {
+        initialCapital: builtin.initialCapital,
+        equity: run.metrics.finalEquity,
+        processOrdersOnClose: true, // signals fill at the close of their own candle
+        closed: rows.filter((r) => r.exit_time !== undefined),
+        open: rows.filter((r) => r.exit_time === undefined),
+      },
+    },
+  };
 }
 
 type FetchCandles = (
@@ -89,7 +133,7 @@ const slim = (c: OHLCVCandle): OHLCVCandle => ({
 export function getPineLiveSession(strategyId: string): PineLiveSession | null {
   const s = store().get(sanitizeStrategyId(strategyId));
   if (!s) return null;
-  const { source: _s, inputs: _i, candles: _c, initialCapital: _k, provider: _p, lastPrice: _l, tradeFrom: _t, fillBar: _f, ...view } = s;
+  const { source: _s, builtin: _b, inputs: _i, candles: _c, initialCapital: _k, provider: _p, lastPrice: _l, tradeFrom: _t, fillBar: _f, ...view } = s;
   return view;
 }
 
@@ -101,7 +145,7 @@ function withFillOpen(s: StoredSession, c: OHLCVCandle): OHLCVCandle {
 }
 
 /** Turns the engine's trades into paper trades. Trades opened before the start are not executed. */
-export function projectTrades(raw: RawPineResult, tradeFrom: number): PineLiveTrade[] {
+export function projectTrades(raw: Pick<RawPineResult, 'strategy'>, tradeFrom: number): PineLiveTrade[] {
   const seen = new Map<string, number>();
   return [...(raw.strategy?.closed || []), ...(raw.strategy?.open || [])]
     .filter((t) => t.entry_time >= tradeFrom)
@@ -146,7 +190,7 @@ export function findRewrittenTrade(before: PineLiveTrade[], after: PineLiveTrade
   return null;
 }
 
-function applyRun(s: StoredSession, raw: RawPineResult): void {
+function applyRun(s: StoredSession, raw: Pick<RawPineResult, 'strategy'>): void {
   const next = projectTrades(raw, s.tradeFrom);
   const rewritten = findRewrittenTrade(s.trades, next);
   if (rewritten) {
@@ -162,8 +206,8 @@ export async function startPineLive(
   fetchCandles: FetchCandles,
   now = Date.now()
 ): Promise<PineLiveSession> {
-  const source = strategy.pineSource?.trim();
-  if (!source) throw new Error('Bitte zuerst ein Pine-Skript auf den Chart anwenden.');
+  const source = strategy.pineSource?.trim() || '';
+  const builtin = source ? undefined : (JSON.parse(JSON.stringify(strategy)) as StrategyDefinition);
   if (store().get(sanitizeStrategyId(strategy.id))?.running) throw new Error('Diese Strategie läuft bereits.');
   const book = getOrCreateStrategyPaperBook(strategy.id);
   if (book.positions.length) {
@@ -171,7 +215,7 @@ export async function startPineLive(
   }
   const data = await fetchCandles(strategy.symbol, strategy.timeframe, strategy.lookbackBars || 300);
   if (data.isSynthetic) throw new Error('Keine echten Marktdaten verfügbar. Die Strategie wurde nicht gestartet.');
-  const { raw, closedCandles } = await executePine(source, data.candles, {
+  const { raw, closedCandles } = await runLogic(source, builtin, data.candles, {
     symbol: data.symbol,
     timeframe: strategy.timeframe,
     inputs: strategy.pineInputs,
@@ -192,6 +236,7 @@ export async function startPineLive(
     lastError: null,
     trades: [],
     source,
+    builtin,
     inputs: strategy.pineInputs,
     provider: data.activeProvider,
     initialCapital: raw.strategy.initialCapital,
@@ -252,7 +297,7 @@ async function tickSession(s: StoredSession, fetchCandles: FetchCandles, now: nu
     throw new Error(`Grenze von ${MAX_CANDLES} Kerzen erreicht. Bitte die Strategie neu starten.`);
   }
   const candles = [...s.candles, ...fresh.map((c) => withFillOpen(s, slim(c)))];
-  const { raw } = await executePine(s.source, [...candles, forming], {
+  const { raw } = await runLogic(s.source, s.builtin, [...candles, forming], {
     symbol: s.symbol,
     timeframe: s.timeframe,
     inputs: s.inputs,
@@ -300,6 +345,13 @@ export async function tickPineLive(fetchCandles: FetchCandles, now = Date.now())
   return changed;
 }
 
+/** Everything that decides the built-in trades, without name and dates. */
+const logicKey = (s: StrategyDefinition) =>
+  JSON.stringify([
+    s.templateType, s.direction, s.exitMode, s.initialCapital, s.leverage, s.riskPerTradePct, s.feePct,
+    s.slippageBps, s.slAtrMult, s.tpRMultiple, s.maxConcurrentTrades, Object.entries(s.advanced).sort(),
+  ]);
+
 /** While a strategy is live, chart and backtest use the session's candles, so all views agree. */
 export function alignCandlesWithLive(
   strategy: StrategyDefinition,
@@ -313,7 +365,8 @@ export function alignCandlesWithLive(
     s.symbol !== symbol ||
     s.provider !== provider ||
     s.timeframe !== strategy.timeframe ||
-    s.source !== strategy.pineSource?.trim() ||
+    s.source !== (strategy.pineSource?.trim() || '') ||
+    (s.builtin && logicKey(s.builtin) !== logicKey(strategy)) ||
     JSON.stringify(s.inputs || {}) !== JSON.stringify(strategy.pineInputs || {})
   ) {
     return candles;
@@ -331,27 +384,30 @@ export function applyLiveToBook(book: StrategyPaperBook): StrategyPaperBook {
   const open = s.trades.filter((t) => t.exitTime === undefined);
   const realized = s.trades.reduce((sum, t) => sum + (t.exitTime !== undefined ? t.netPnl || 0 : 0), 0);
   const cost = open.reduce((sum, t) => sum + t.quantity * t.entryPrice, 0);
-  const vol = open.reduce((sum, t) => sum + t.quantity, 0);
 
-  // Pine never holds both directions at once, so all open entries form one position.
-  const position: PaperBookPosition[] = open.length
-    ? [
-        {
-          pair: s.symbol,
-          type: open[0].side === 'LONG' ? 'buy' : 'sell',
-          side: open[0].side,
-          vol,
-          volume: vol,
-          cost: cents(cost),
-          entry_price: cost / vol,
-          current_price: s.lastPrice,
-          unrealized_pnl: 0,
-          unrealized_pnl_pct: 0,
-          opened_at: open[0].entryTime,
-          txid: `PINE-${open[0].key}`,
-        },
-      ]
-    : [];
+  // One position per direction. Pine never holds both at once, the built-in logic can.
+  const position: PaperBookPosition[] = (['LONG', 'SHORT'] as const).flatMap((side) => {
+    const legs = open.filter((t) => t.side === side);
+    if (!legs.length) return [];
+    const legCost = legs.reduce((sum, t) => sum + t.quantity * t.entryPrice, 0);
+    const vol = legs.reduce((sum, t) => sum + t.quantity, 0);
+    return [
+      {
+        pair: s.symbol,
+        type: side === 'LONG' ? 'buy' : 'sell',
+        side,
+        vol,
+        volume: vol,
+        cost: cents(legCost),
+        entry_price: legCost / vol,
+        current_price: s.lastPrice,
+        unrealized_pnl: 0,
+        unrealized_pnl_pct: 0,
+        opened_at: legs[0].entryTime,
+        txid: `PINE-${legs[0].key}`,
+      },
+    ];
+  });
   const fill = (t: PineLiveTrade, exit: boolean): PaperBookHistoryEntry => {
     const price = exit ? t.exitPrice! : t.entryPrice;
     return {
@@ -377,7 +433,10 @@ export function applyLiveToBook(book: StrategyPaperBook): StrategyPaperBook {
     .flatMap((t) => (t.exitTime !== undefined ? [fill(t, false), fill(t, true)] : [fill(t, false)]))
     .sort((a, b) => b.time - a.time);
   book.trades_count = book.history.length;
-  const move = open.length ? (s.lastPrice * vol - cost) * (open[0].side === 'LONG' ? 1 : -1) : 0;
+  const move = open.reduce(
+    (sum, t) => sum + (s.lastPrice - t.entryPrice) * t.quantity * (t.side === 'LONG' ? 1 : -1),
+    0
+  );
   book.unrealized_pnl = cents(move);
   book.total_pnl = cents(realized + move);
   book.current_value = cents(book.cash + cost + move);

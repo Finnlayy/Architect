@@ -154,7 +154,7 @@ export const PineControls: React.FC<PineControlsProps> = ({
             </button>
           </>
         )}
-        {(running || (isApplied && pine?.kind === 'strategy')) && (
+        {(running || (isApplied ? pine?.kind !== 'indicator' : !isDirty)) && (
           <button
             type="button"
             onClick={onToggleLive}

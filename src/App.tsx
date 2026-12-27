@@ -1629,7 +1629,12 @@ export function App() {
   const pineControls = (
     <PineControls
       isApplied={Boolean(activeStrategy.pineSource)}
-      isDirty={editablePineScript !== (activeStrategy.pineSource || '')}
+      isDirty={
+        editablePineScript !==
+        (activeStrategy.pineSource ||
+          // Without an own script the editor shows the generated one
+          (lastPineRef.current.strategyId === activeStrategy.id ? lastPineRef.current.code : ''))
+      }
       isBusy={isJobRunning}
       pine={backtestResult?.strategyId === activeStrategy.id ? backtestResult.pine : undefined}
       tradesCount={backtestResult?.trades.length ?? 0}
