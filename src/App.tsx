@@ -431,6 +431,7 @@ export function App() {
     `[${new Date().toLocaleTimeString('de-DE')}] OMEGA NIO Terminal initialisiert · Isolierte Paper Books ($100.00 Basis / Strategie · Redis Data Lake) · Max Concurrent Trades Cap: 20`,
   ]);
 
+  const [isStoreLoaded, setIsStoreLoaded] = useState(false);
   const activeStrategyRef = useRef<StrategyDefinition>(activeStrategy);
   activeStrategyRef.current = activeStrategy;
   const knownAnomaliesRef = useRef<Set<string>>(new Set());
@@ -668,6 +669,8 @@ export function App() {
 
   // Persist to LocalStorage whenever strategies or backtestResult change
   useEffect(() => {
+    // Before the saved selection is known, the default one must not be stored over it
+    if (!isStoreLoaded) return;
     const existing = loadLocalStore();
     const map = existing?.lastResults || {};
     if (backtestResult?.strategyId === activeStrategy.id) {
@@ -678,16 +681,36 @@ export function App() {
       strategies,
       lastResults: map,
     });
-  }, [activeStrategy.id, strategies, backtestResult]);
+  }, [activeStrategy.id, strategies, backtestResult, isStoreLoaded]);
 
   // Initial Load: Fetch strategies, scheduled screener, CMC intelligence, isolated paper bridge, memory watchdog
   useEffect(() => {
     let mounted = true;
     async function bootstrap() {
       try {
-        const [storeData, screenerData, cmcPayload, memData, pionexPayload, newsPayload, convPayload] =
+        // The saved selection comes first and does not wait for the slower feeds
+        const storeRequest = fetchStrategyStore()
+          .catch(() => null)
+          .then((storeData) => {
+            if (!mounted) return;
+            if (storeData?.strategies?.length) {
+              const current = activeStrategyRef.current;
+              if (current === activeStrategy) {
+                setStrategies(storeData.strategies);
+                setActiveStrategy(
+                  storeData.strategies.find((s) => s.id === storeData.activeStrategyId) ||
+                    storeData.strategies[0]
+                );
+              } else {
+                // The user already chose or edited a strategy: keep it
+                setStrategies([current, ...storeData.strategies.filter((s) => s.id !== current.id)]);
+              }
+            }
+            setIsStoreLoaded(true);
+          });
+        const [, screenerData, cmcPayload, memData, pionexPayload, newsPayload, convPayload] =
           await Promise.all([
-            fetchStrategyStore().catch(() => null),
+            storeRequest,
             fetchScreenerSchedule().catch(() => null),
             fetchCmcIntelligence().catch(() => null),
             fetchSystemMemoryStatus().catch(() => null),
@@ -697,22 +720,14 @@ export function App() {
           ]);
         if (!mounted) return;
 
-        let targetStrat = activeStrategy;
-        if (storeData && storeData.strategies?.length) {
-          setStrategies(storeData.strategies);
-          targetStrat =
-            storeData.strategies.find((s) => s.id === storeData.activeStrategyId) ||
-            storeData.strategies[0];
-          setActiveStrategy(targetStrat);
-        }
-
+        const targetStrat = activeStrategyRef.current;
         const bridgeData = await fetchPaperBridgeStatus(
           targetStrat.id,
           targetStrat.initialCapital
         ).catch(() => null);
         if (!mounted) return;
 
-        if (bridgeData) {
+        if (bridgeData && activeStrategyRef.current.id === targetStrat.id) {
           setPaperBridge(bridgeData);
           lastRealizedPnlRef.current = bridgeData.paperLedger?.realized_pnl ?? null;
           lastExecutionTxidRef.current = bridgeData.lastExecution?.txid ?? null;
@@ -1635,7 +1650,7 @@ export function App() {
           // Without an own script the editor shows the generated one
           (lastPineRef.current.strategyId === activeStrategy.id ? lastPineRef.current.code : ''))
       }
-      isBusy={isJobRunning}
+      isBusy={isJobRunning || !isStoreLoaded}
       pine={backtestResult?.strategyId === activeStrategy.id ? backtestResult.pine : undefined}
       tradesCount={backtestResult?.trades.length ?? 0}
       inputs={activeStrategy.pineInputs || {}}
