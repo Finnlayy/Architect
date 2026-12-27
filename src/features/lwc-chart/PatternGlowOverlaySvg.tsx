@@ -20,6 +20,8 @@ export interface PatternGlowHit {
   startGlobalIdx: number;
   barsSpan: number;
   similarityPct: number | null;
+  /** Latest accepted candle-net p(Up) in percent, TENSOR_21D hits only. */
+  modelScorePct?: number | null;
 }
 
 interface PatternGlowOverlaySvgProps {
@@ -35,6 +37,10 @@ interface PatternGlowOverlaySvgProps {
   xForGlobalIdx: (globalIdx: number) => number;
   yForPrice: (price: number) => number;
   showHoverCard?: boolean;
+  /** Accepted candle-net score (p(Up) in percent) or null when unavailable. */
+  netScorePct?: number | null;
+  /** Reason shown in the hover card when the net cannot score this timeframe. */
+  netScoreNote?: string | null;
 }
 
 function formatCompactPatternLabel(hit: PatternGlowHit): string {
@@ -394,6 +400,8 @@ export const PatternGlowOverlaySvg: React.FC<PatternGlowOverlaySvgProps> = React
   xForGlobalIdx,
   yForPrice,
   showHoverCard = true,
+  netScorePct = null,
+  netScoreNote = null,
 }) => {
   const [hoveredHit, setHoveredHit] = useState<{ hit: PatternGlowHit; x: number; y: number } | null>(null);
 
@@ -403,10 +411,13 @@ export const PatternGlowOverlaySvg: React.FC<PatternGlowOverlaySvgProps> = React
     }
   }, [showHoverCard, hoveredHit]);
 
-  const hits = useMemo(
-    () => detectVisiblePatternGlowHits(sourceBars, inducementAnalysis, inducementStartIndex),
-    [sourceBars, inducementAnalysis, inducementStartIndex]
-  );
+  const hits = useMemo(() => {
+    const detected = detectVisiblePatternGlowHits(sourceBars, inducementAnalysis, inducementStartIndex);
+    if (typeof netScorePct !== 'number' || !Number.isFinite(netScorePct)) return detected;
+    return detected.map((hit) =>
+      hit.source === 'TENSOR_21D' ? { ...hit, modelScorePct: netScorePct } : hit
+    );
+  }, [sourceBars, inducementAnalysis, inducementStartIndex, netScorePct]);
 
   if (!hits.length || !displayBars.length || plotW <= 0 || plotH <= 0) {
     return null;
@@ -639,6 +650,16 @@ export const PatternGlowOverlaySvg: React.FC<PatternGlowOverlaySvgProps> = React
                 ? `21D-Tensor · ${hit.barsSpan} Kerze${hit.barsSpan === 1 ? '' : 'n'} · ${pal.label}`
                 : `Struktur-Muster · ${pal.label}`}
             </div>
+            {hit.source === 'TENSOR_21D' &&
+              typeof hit.modelScorePct === 'number' &&
+              Number.isFinite(hit.modelScorePct) && (
+                <div className="mt-0.5 text-[9px] font-mono text-[#38BDF8]">
+                  Netz p(Up) {Math.round(hit.modelScorePct)}%
+                </div>
+              )}
+            {netScoreNote && (
+              <div className="mt-0.5 text-[9px] font-mono text-[#64748B]">{netScoreNote}</div>
+            )}
             <p className="mt-1 text-[10px] leading-snug text-[#94A3B8]">
               {hit.description}
             </p>

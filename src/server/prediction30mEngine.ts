@@ -11,7 +11,6 @@ import {
   MAX_TENSOR_WEIGHT,
   MIN_TENSOR_WEIGHT,
   MWU_LEARNING_RATE,
-  MtfConfluenceItem,
   Prediction30mAccuracyStats,
   Prediction30mAutoConfig,
   Prediction30mBias,
@@ -23,15 +22,35 @@ import {
   TensorFactorReading,
   WeightAdjustmentEvent,
 } from '../shared/prediction30mContracts';
-import { OHLCVCandle, TimeframeId } from '../types/terminal';
+import { TimeframeId } from '../types/terminal';
 import { baseAssetOf } from './liveQuotes';
-import { fetchCascadedMarketData, getScreenerScheduleStatus, getCmcIntelligenceData } from './terminalEngine';
-import { computeInducementAnalysis } from '../engine/inducementAnalysis';
 import {
-  detectActiveFVGs,
-  detectActiveOrderBlocks,
-  computeVolumeFootprint,
-} from '../engine/chartMicrostructure';
+  getCachedPredictionModelScores,
+  notePredictionModelScores,
+  type CachedPredictionModelScores,
+} from './predictionModelScoreCache';
+import { fetchCascadedMarketData, getScreenerScheduleStatus, getCmcIntelligenceData } from './terminalEngine';
+import {
+  biasFromScore,
+  buildCandleSeqMatrix,
+  buildXgb30mFeatureVector,
+  calcWilderAtr,
+  clamp,
+  computeOrderflowScore,
+  computeQuantumBands,
+  computeSmcScore,
+  closedBarsOnly,
+  evaluateTimeframe,
+} from './predictionFeatureEngine';
+import { scoreCandleSeq, scoreXgb30m } from './mlInferenceBridge';
+import {
+  ML_SCORED_SYMBOLS,
+  buildModelFactorReading,
+  emptyMlScoreResponse,
+  mlSymbolIdOf,
+  type MlModelId,
+  type MlScoreResponse,
+} from '../shared/mlContracts';
 import { getSnapshotForSymbol } from './ccxtLeadLagWatcher';
 import { getMultiAgentDualLoopState } from './multiAgentStore';
 import { isDebateQuotaBlocked, runLoop1NewsDebate } from './multiAgentDebateEngine';
@@ -91,11 +110,6 @@ const lastAutoDebateBySymbol = new Map<string, number>();
 const inflightAutoDebateBySymbol = new Set<string>();
 const lastTrackedEmitBySymbol = new Map<string, number>();
 const latestSnapshotBySymbol = new Map<string, { snap: Prediction30mSnapshot; at: number }>();
-
-function clamp(val: number, min: number, max: number): number {
-  if (!Number.isFinite(val)) return 0;
-  return Math.max(min, Math.min(max, val));
-}
 
 function normalizeWeights(raw: Record<TensorFactorId, number>): Record<TensorFactorId, number> {
   const keys = Object.keys(DEFAULT_TENSOR_WEIGHTS) as TensorFactorId[];
@@ -186,220 +200,6 @@ function getGeminiClient(): GoogleGenAI | null {
     });
   }
   return sharedAi;
-}
-
-function calcEma(values: number[], period: number): number[] {
-  if (!values.length) return [];
-  const k = 2 / (period + 1);
-  const out = [values[0]];
-  for (let i = 1; i < values.length; i++) {
-    out.push(values[i] * k + out[i - 1] * (1 - k));
-  }
-  return out;
-}
-
-function calcWilderRsi(closes: number[], period = 14): number | null {
-  if (closes.length < period + 1) return null;
-  let avgGain = 0;
-  let avgLoss = 0;
-  for (let i = 1; i <= period; i++) {
-    const d = closes[i] - closes[i - 1];
-    if (d >= 0) avgGain += d;
-    else avgLoss -= d;
-  }
-  avgGain /= period;
-  avgLoss /= period;
-  for (let i = period + 1; i < closes.length; i++) {
-    const d = closes[i] - closes[i - 1];
-    avgGain = (avgGain * (period - 1) + (d > 0 ? d : 0)) / period;
-    avgLoss = (avgLoss * (period - 1) + (d < 0 ? -d : 0)) / period;
-  }
-  if (avgLoss === 0) return avgGain === 0 ? 50 : 100;
-  return 100 - 100 / (1 + avgGain / avgLoss);
-}
-
-function calcWilderAtr(candles: OHLCVCandle[], period = 14): number | null {
-  if (candles.length < period + 1) return null;
-  let trSum = 0;
-  for (let i = 1; i <= period; i++) {
-    const c = candles[i];
-    const p = candles[i - 1];
-    trSum += Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
-  }
-  let atr = trSum / period;
-  for (let i = period + 1; i < candles.length; i++) {
-    const c = candles[i];
-    const p = candles[i - 1];
-    const tr = Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
-    atr = (atr * (period - 1) + tr) / period;
-  }
-  return Number.isFinite(atr) && atr > 0 ? atr : null;
-}
-
-function calcVwap(candles: OHLCVCandle[], window = 40): number | null {
-  const slice = candles.slice(-window);
-  let pv = 0;
-  let vol = 0;
-  for (const c of slice) {
-    const v = Math.max(0, Number(c.volume) || 0);
-    if (v <= 0) continue;
-    pv += ((c.high + c.low + c.close) / 3) * v;
-    vol += v;
-  }
-  return vol > 0 ? pv / vol : null;
-}
-
-function biasFromScore(score: number): Prediction30mBias {
-  if (score >= 0.14) return 'BULLISH';
-  if (score <= -0.14) return 'BEARISH';
-  return 'NEUTRAL';
-}
-
-function evaluateTimeframe(candles: OHLCVCandle[], tf: '1m' | '5m' | '15m'): MtfConfluenceItem {
-  if (!candles || candles.length < 18) {
-    return {
-      timeframe: tf,
-      bias: 'NEUTRAL',
-      score: 0,
-      rsi14: null,
-      emaSlopePct: null,
-      vwapDistPct: null,
-      atrPct: null,
-      barsCount: candles?.length || 0,
-    };
-  }
-  const closes = candles.map((c) => c.close);
-  const last = closes[closes.length - 1];
-  const emaFast = calcEma(closes, 9);
-  const emaSlow = calcEma(closes, 21);
-  const slopeRef = emaFast[Math.max(0, emaFast.length - 5)];
-  const emaSlopePct = slopeRef > 0 ? ((emaFast[emaFast.length - 1] - slopeRef) / slopeRef) * 100 : 0;
-  const emaSpreadPct = emaSlow[emaSlow.length - 1] > 0
-    ? ((emaFast[emaFast.length - 1] - emaSlow[emaSlow.length - 1]) / emaSlow[emaSlow.length - 1]) * 100
-    : 0;
-  const rsi14 = calcWilderRsi(closes, 14);
-  const atr = calcWilderAtr(candles, 14);
-  const atrPct = atr && last > 0 ? (atr / last) * 100 : null;
-  const vwap = calcVwap(candles, 48);
-  const vwapDistPct = vwap && vwap > 0 ? ((last - vwap) / vwap) * 100 : null;
-
-  // Body pressure of last 3 candles
-  const tail = candles.slice(-3);
-  let bodySum = 0;
-  let rangeSum = 0;
-  for (const c of tail) {
-    bodySum += c.close - c.open;
-    rangeSum += Math.max(c.high - c.low, 1e-9);
-  }
-  const bodyPressure = clamp(bodySum / rangeSum, -1, 1);
-
-  const normSlope = clamp(emaSlopePct / Math.max(0.08, (atrPct || 0.25) * 0.9), -1, 1);
-  const normSpread = clamp(emaSpreadPct / Math.max(0.12, (atrPct || 0.25) * 1.4), -1, 1);
-  const normRsi = rsi14 !== null ? clamp((rsi14 - 50) / 28, -1, 1) : 0;
-  const normVwap = vwapDistPct !== null ? clamp(vwapDistPct / Math.max(0.18, (atrPct || 0.25) * 1.8), -1, 1) : 0;
-
-  const score = clamp(
-    normSlope * 0.30 + normSpread * 0.25 + normRsi * 0.22 + normVwap * 0.13 + bodyPressure * 0.10,
-    -1,
-    1
-  );
-
-  return {
-    timeframe: tf,
-    bias: biasFromScore(score),
-    score: Number(score.toFixed(3)),
-    rsi14: rsi14 !== null ? Number(rsi14.toFixed(1)) : null,
-    emaSlopePct: Number(emaSlopePct.toFixed(3)),
-    vwapDistPct: vwapDistPct !== null ? Number(vwapDistPct.toFixed(3)) : null,
-    atrPct: atrPct !== null ? Number(atrPct.toFixed(3)) : null,
-    barsCount: candles.length,
-  };
-}
-
-/**
- * Adaptive Ornstein-Uhlenbeck / EWMA statistical bands around price equilibrium
- * to identify outliers (|Z| >= 2.0σ) and mean-reversion pullback potential.
- */
-function computeQuantumBands(
-  candles: OHLCVCandle[],
-  btcCandles: OHLCVCandle[] | null,
-  anchorPrice: number
-): QuantumBandsReadout {
-  const calcZStats = (series: OHLCVCandle[]) => {
-    const window = series.slice(-60);
-    if (window.length < 15) {
-      return { eq: anchorPrice, sigma: anchorPrice * 0.004, z: 0, halfLife: null as number | null };
-    }
-    const closes = window.map((c) => c.close);
-    // EWMA equilibrium (lambda ~ 0.91 => ~21-bar responsive center)
-    let eq = closes[0];
-    const alpha = 0.11;
-    for (let i = 1; i < closes.length; i++) {
-      eq = eq * (1 - alpha) + closes[i] * alpha;
-    }
-    let varSum = 0;
-    let wSum = 0;
-    for (let i = 0; i < closes.length; i++) {
-      const w = Math.pow(0.96, closes.length - 1 - i);
-      const d = closes[i] - eq;
-      varSum += w * d * d;
-      wSum += w;
-    }
-    const lastPrice = closes[closes.length - 1];
-    const rawStd = Math.sqrt(varSum / Math.max(wSum, 1e-9));
-    const atr = calcWilderAtr(window, 14) || lastPrice * 0.003;
-    const sigma = Math.max(rawStd, atr * 0.72, lastPrice * 0.0012);
-    const z = clamp((lastPrice - eq) / sigma, -4, 4);
-
-    // Ornstein-Uhlenbeck AR(1) fit on deviations x_t = c_t - eq
-    const devs = closes.map((p) => p - eq);
-    let num = 0;
-    let den = 0;
-    for (let i = 1; i < devs.length; i++) {
-      num += devs[i] * devs[i - 1];
-      den += devs[i - 1] * devs[i - 1];
-    }
-    let halfLife: number | null = null;
-    if (den > 1e-12) {
-      const phi = num / den;
-      if (phi > 0.05 && phi < 0.995) {
-        const hl = -Math.log(2) / Math.log(phi);
-        if (Number.isFinite(hl) && hl > 0.5 && hl < 120) {
-          halfLife = Number(hl.toFixed(1));
-        }
-      }
-    }
-    return { eq, sigma, z, halfLife };
-  };
-
-  const mainStats = calcZStats(candles);
-  const btcStats = btcCandles && btcCandles.length >= 18 ? calcZStats(btcCandles) : null;
-  const absZ = Math.abs(mainStats.z);
-  const state = absZ >= 2.0 ? 'OUTLIER' : absZ >= 1.35 ? 'STRETCH' : 'INNER';
-
-  // Mean-reversion pressure pulls counter to extreme Z-score, boosted by faster OU half-life
-  const speedBoost = mainStats.halfLife ? clamp(12 / Math.max(3, mainStats.halfLife), 0.7, 1.35) : 1.0;
-  const reversionPressure =
-    absZ < 0.65
-      ? 0
-      : clamp((-mainStats.z / 2.4) * speedBoost, -1, 1);
-
-  return {
-    equilibrium: mainStats.eq,
-    sigma: mainStats.sigma,
-    zScore: Number(mainStats.z.toFixed(2)),
-    halfLifeBars: mainStats.halfLife,
-    reversionPressure: Number(reversionPressure.toFixed(3)),
-    upper1s: mainStats.eq + mainStats.sigma,
-    lower1s: mainStats.eq - mainStats.sigma,
-    upper2s: mainStats.eq + mainStats.sigma * 2,
-    lower2s: mainStats.eq - mainStats.sigma * 2,
-    upper25s: mainStats.eq + mainStats.sigma * 2.5,
-    lower25s: mainStats.eq - mainStats.sigma * 2.5,
-    state,
-    btcRefZScore: btcStats ? Number(btcStats.z.toFixed(2)) : null,
-    btcRefSymbol: 'BTC/USD',
-  };
 }
 
 function buildAccuracyStats(s: PersistedPredictionState): Prediction30mAccuracyStats {
@@ -648,6 +448,19 @@ function maybeTriggerAutoDebate(
   })();
 }
 
+/**
+ * Turns one bridge response into a factor reading through the locked
+ * availability rule in `mlContracts`.
+ */
+function buildModelFactor(
+  id: Extract<TensorFactorId, MlModelId>,
+  label: string,
+  score: MlScoreResponse | null,
+  blockedReason: string | null
+): { id: TensorFactorId; value: number; available: boolean; summary: string } {
+  return buildModelFactorReading({ id, label, score, blockedReason });
+}
+
 export async function getPrediction30mSnapshot(
   rawSymbol: string,
   getKrakenPrice: (sym: string) => number | undefined,
@@ -664,12 +477,12 @@ export async function getPrediction30mSnapshot(
   const isBtc = symbol.startsWith('BTC') || symbol.startsWith('XBT');
 
   const [m1Res, m5Res, m15Res, btcRes] = await Promise.all([
-    fetchCascadedMarketData(symbol, '1m' as TimeframeId, 90, getKrakenPrice).catch(() => null),
-    fetchCascadedMarketData(symbol, '5m' as TimeframeId, 90, getKrakenPrice).catch(() => null),
-    fetchCascadedMarketData(symbol, '15m' as TimeframeId, 90, getKrakenPrice).catch(() => null),
+    fetchCascadedMarketData(symbol, '1m' as TimeframeId, 180, getKrakenPrice).catch(() => null),
+    fetchCascadedMarketData(symbol, '5m' as TimeframeId, 180, getKrakenPrice).catch(() => null),
+    fetchCascadedMarketData(symbol, '15m' as TimeframeId, 180, getKrakenPrice).catch(() => null),
     isBtc
       ? Promise.resolve(null)
-      : fetchCascadedMarketData('BTC/USD', '5m' as TimeframeId, 60, getKrakenPrice).catch(() => null),
+      : fetchCascadedMarketData('BTC/USD', '5m' as TimeframeId, 180, getKrakenPrice).catch(() => null),
   ]);
 
   const c1 = m1Res?.candles || [];
@@ -695,61 +508,16 @@ export async function getPrediction30mSnapshot(
   // 2) Dynamic Quantum / Ornstein-Uhlenbeck Mean-Reversion Bands
   const quantumBands = computeQuantumBands(c5.length >= 20 ? c5 : c1, btcCandles, anchorPrice);
 
-  // 3) Inducement & SMC Analysis on 5m structure (aligned with chart logic)
+  // 3) Inducement & SMC Analysis on 5m structure (shared feature math)
   const indCandles = c5.length >= 24 ? c5 : c1;
-  const indFast = calcEma(indCandles.map((c) => c.close), 9);
-  const indSlow = calcEma(indCandles.map((c) => c.close), 21);
-  const indRes = computeInducementAnalysis({
-    visibleCandles: indCandles,
-    fastEma: indFast,
-    slowEma: indSlow,
-    fastEmaPeriod: 9,
-    slowEmaPeriod: 21,
-    sensitivity: 'AUSGEWOGEN',
-    compactMode: false,
-  });
-
-  let smcScore = 0;
-  if (indRes.hasEnoughData) {
-    if (indRes.bias === 'BULLISH') smcScore += 0.42;
-    else if (indRes.bias === 'BEARISH') smcScore -= 0.42;
-    for (const ev of indRes.smcEvents.slice(-3)) {
-      const sign = ev.direction === 'BULLISH' ? 1 : -1;
-      if (ev.kind === 'CHOCH' || ev.kind === 'SWEEP') smcScore += sign * 0.28;
-      else if (ev.kind === 'BOS') smcScore += sign * 0.22;
-      else if (ev.kind === 'IDM' && ev.status === 'SWEPT') smcScore += sign * 0.25;
-    }
-    for (const d of indRes.rsiDivergences.slice(-1)) {
-      smcScore += (d.direction === 'BULLISH' ? 1 : -1) * (d.divergenceType === 'REGULAR' ? 0.24 : 0.14);
-    }
-    for (const p of indRes.patterns.slice(-1)) {
-      smcScore += (p.direction === 'BULLISH' ? 1 : -1) * (p.confirmed ? 0.26 : 0.1);
-    }
-  }
-  smcScore = clamp(smcScore, -1, 1);
+  const smcResult = computeSmcScore(indCandles);
+  const indRes = smcResult.result;
+  const smcScore = smcResult.score;
 
   // 4) Microstructure & Orderflow (FVG, OB, Volume Footprint POC distance)
-  let orderflowScore = 0;
   const microCandles = c1.length >= 20 ? c1 : c5;
-  if (microCandles.length >= 12 && anchorPrice > 0) {
-    const fvgs = detectActiveFVGs(microCandles, 6);
-    const obs = detectActiveOrderBlocks(microCandles, 4);
-    const minP = Math.min(...microCandles.map((c) => c.low));
-    const maxP = Math.max(...microCandles.map((c) => c.high));
-    const fp = computeVolumeFootprint(microCandles, minP, maxP, 20);
-
-    const bullFvg = fvgs.filter((z) => z.direction === 'BULLISH').length;
-    const bearFvg = fvgs.filter((z) => z.direction === 'BEARISH').length;
-    const bullOb = obs.filter((z) => z.direction === 'BULLISH').length;
-    const bearOb = obs.filter((z) => z.direction === 'BEARISH').length;
-    orderflowScore += clamp((bullFvg - bearFvg) * 0.14 + (bullOb - bearOb) * 0.2, -0.65, 0.65);
-
-    if (fp.pocBin && fp.pocBin.midPrice > 0) {
-      const pocDistPct = ((anchorPrice - fp.pocBin.midPrice) / fp.pocBin.midPrice) * 100;
-      orderflowScore += clamp(pocDistPct * 0.5, -0.35, 0.35);
-    }
-  }
-  orderflowScore = clamp(orderflowScore, -1, 1);
+  const orderflowResult = computeOrderflowScore(microCandles, anchorPrice);
+  const orderflowScore = orderflowResult.score;
 
   // 5) CCXT Cross-Exchange Lead-Lag
   const leadLag = getSnapshotForSymbol(symbol);
@@ -815,7 +583,7 @@ export async function getPrediction30mSnapshot(
     {
       id: 'orderflow_microstructure',
       value: orderflowScore,
-      available: microCandles.length >= 12,
+      available: orderflowResult.available,
       summary: `Flow ${orderflowScore >= 0 ? '+' : ''}${orderflowScore.toFixed(2)}`,
     },
     {
@@ -833,6 +601,41 @@ export async function getPrediction30mSnapshot(
       summary: debate ? `${debate.action} (${Math.round(debate.confidence * 100)}%)` : 'Ausstehend',
     },
   ];
+
+  // 7) Trained 30m models — a factor is available only with observed candles,
+  // an accepted artifact, a matching symbol and a finite probability.
+  const modelSymbolSupported = mlSymbolIdOf(symbol) !== null && (ML_SCORED_SYMBOLS as readonly string[]).includes(symbol);
+  const modelBlockedReason = dataOrigin !== 'OBSERVED'
+    ? 'synthetische Kerzen'
+    : !modelSymbolSupported
+      ? `kein Modell für ${symbol}`
+      : null;
+
+  const featureVector = buildXgb30mFeatureVector({
+    symbol,
+    c1,
+    c5,
+    c15,
+    btc5m: btcCandles,
+    nowMs: now,
+  });
+  const seqMatrix = buildCandleSeqMatrix(closedBarsOnly(c5, '5m', now));
+
+  const [xgb30mScore, candleSeqScore] = modelBlockedReason
+    ? [null, null]
+    : await Promise.all([
+        featureVector
+          ? scoreXgb30m(featureVector)
+          : Promise.resolve(emptyMlScoreResponse('xgb_30m', 'zu wenig geschlossene Kerzen')),
+        seqMatrix
+          ? scoreCandleSeq(seqMatrix)
+          : Promise.resolve(emptyMlScoreResponse('candle_seq_net', 'zu wenig 5m-Historie')),
+      ]);
+
+  rawFactors.push(
+    buildModelFactor('xgb_30m', 'XGBoost 30m', xgb30mScore, modelBlockedReason),
+    buildModelFactor('candle_seq_net', 'Kerzennetz 30m', candleSeqScore, modelBlockedReason)
+  );
 
   // Re-normalize across available factors so missing feeds never dilute real score
   let activeW = 0;
@@ -970,6 +773,16 @@ export async function getPrediction30mSnapshot(
   };
 
   latestSnapshotBySymbol.set(symbol, { snap, at: now });
+  const modelFactor = (id: TensorFactorId) => {
+    const f = factors.find((x) => x.id === id);
+    return { value: f?.value ?? 0, available: f?.available === true, summary: f?.summary ?? '—' };
+  };
+  notePredictionModelScores({
+    symbol,
+    createdAt: now,
+    xgb30m: modelFactor('xgb_30m'),
+    candleSeqNet: modelFactor('candle_seq_net'),
+  });
   return snap;
 }
 
@@ -1124,6 +937,14 @@ export async function runDeepTensorAnalysis(
     }
     return buildFallback(msg.slice(0, 160));
   }
+}
+
+/**
+ * Latest trained-model factor values of the cached 30m snapshot.
+ * Pure cache read: never triggers a new inference or a candle fetch.
+ */
+export function getLatestPredictionModelScores(symbol: string): CachedPredictionModelScores | null {
+  return getCachedPredictionModelScores(symbol);
 }
 
 export function updatePrediction30mAutoConfig(
