@@ -237,6 +237,15 @@ export function executeKraken181Leaf(
   options: Record<string, any>,
   state: KrakenCliState
 ): { data: any; exitCode: number } {
+  // Paper money only: nothing that would touch a real account answers with success
+  const leaf = KRAKEN_181_LEAF_COMMANDS.find((l) => l.id === leafId);
+  if (leaf?.writesBook === 'LIVE' || /^(futures\/)?order\//.test(leafId)) {
+    return {
+      data: { error: 'LIVE_ORDER_BLOCKED', message: 'Echte Orders sind gesperrt. Die App handelt nur mit Papiergeld.' },
+      exitCode: 1,
+    };
+  }
+
   const pLedger = state.paperLedger;
   const fLedger = state.futuresPaperLedger;
 

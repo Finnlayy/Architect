@@ -2426,7 +2426,7 @@ bool shortSignal  = canOpenSlot and atrShortGate and stDir > 0 and (bearScore >=
 
 float slDist      = math.max(atrSlow * slAtrMult, close * 0.0025)
 float riskDollars = strategy.equity * (riskPerTradePct / 100.0)
-float posQty      = math.round_to_mintick(math.max(0.001, riskDollars / slDist))
+float posQty      = math.max(0.000001, riskDollars / slDist)
 
 varip float activeTrailStop = na
 varip float activeEntryPx   = na

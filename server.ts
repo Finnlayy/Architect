@@ -6,7 +6,6 @@ import fs from 'fs';
 import https from 'https';
 import v8 from 'v8';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { execFile, execSync } from 'child_process';
 import WebSocket, { WebSocketServer } from 'ws';
 import { createServer as createViteServer } from 'vite';
 
@@ -232,6 +231,8 @@ import {
 const app = express();
 app.set('trust proxy', 1);
 const PORT = Number(process.env.PORT) || 3000;
+// There is no login, so only this computer may connect unless HOST says otherwise
+const HOST = process.env.HOST || '127.0.0.1';
 
 app.use(express.json({ limit: '4mb' }));
 app.use(cookieParser());
@@ -3266,104 +3267,18 @@ async function forceKrakenPriceRecalibration() {
   };
 }
 
-// Check if Kraken CLI binary exists on the host system (Linux or Windows WSL)
-const isWinHost = process.platform === 'win32';
-let detectedKrakenBinaryPath: string | null = null;
-let useWslPrefix: boolean = false;
-
-try {
-  if (isWinHost) {
-    try {
-      execSync('wsl.exe -e which /root/.cargo/bin/kraken', { stdio: ['ignore', 'pipe', 'ignore'] });
-      detectedKrakenBinaryPath = 'wsl.exe';
-      useWslPrefix = true;
-      console.log('[Kraken CLI] WSL binary verified: wsl.exe -e /root/.cargo/bin/kraken');
-    } catch {
-      if (process.env.KRAKEN_BIN_PATH) {
-        detectedKrakenBinaryPath = process.env.KRAKEN_BIN_PATH;
-      }
-    }
-  } else {
-    const checkPaths = [
-      process.env.KRAKEN_BIN_PATH,
-      '/home/finn-powers/.cargo/bin/kraken',
-      '/root/.cargo/bin/kraken',
-      '/usr/local/bin/kraken',
-      '/usr/bin/kraken',
-    ].filter(Boolean);
-
-    for (const p of checkPaths) {
-      if (p && fs.existsSync(p)) {
-        detectedKrakenBinaryPath = p;
-        break;
-      }
-    }
-    if (!detectedKrakenBinaryPath) {
-      try {
-        const out = execSync('which kraken', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-        if (out && !out.includes('not found')) detectedKrakenBinaryPath = out;
-      } catch {}
-    }
-  }
-} catch (e) {
-  detectedKrakenBinaryPath = null;
-}
+// The installed Kraken CLI can place real orders with the keys in the environment.
+// The app is paper money only, so it never starts that program, however it was launched.
+const detectedKrakenBinaryPath: string | null = null;
 
 /**
- * Execute real or simulated Kraken CLI command and return structured JSON
+ * Run a Kraken command against the internal paper engine and return structured JSON
  */
 async function executeKrakenCli(
   command: string,
   args: string[] = [],
   options: Record<string, any> = {}
 ): Promise<{ data: any; rawStdout: string; isRealBinary: boolean; exitCode: number }> {
-  // If real binary exists, run via child_process
-  if (detectedKrakenBinaryPath) {
-    const cliArgs: string[] = [];
-    if (useWslPrefix) {
-      cliArgs.push('-e', '/root/.cargo/bin/kraken');
-    }
-    if (options.output) cliArgs.push('-o', options.output);
-    if (options.workspace) cliArgs.push('--workspace', options.workspace);
-    if (options.yes) cliArgs.push('--yes');
-    cliArgs.push(command, ...args);
-
-    const execPromise = new Promise<{ data: any; rawStdout: string; isRealBinary: boolean; exitCode: number }>((resolve) => {
-      execFile(detectedKrakenBinaryPath!, cliArgs, { timeout: 10000 }, (error, stdout, stderr) => {
-        if (!error && stdout) {
-          try {
-            const parsed = JSON.parse(stdout);
-            return resolve({
-              data: parsed,
-              rawStdout: stdout,
-              isRealBinary: true,
-              exitCode: 0,
-            });
-          } catch {
-            return resolve({
-              data: { text: stdout },
-              rawStdout: stdout,
-              isRealBinary: true,
-              exitCode: 0,
-            });
-          }
-        }
-        // Fallback to internal ledger if binary invocation returned error
-        resolve({
-          data: null,
-          rawStdout: stderr || error?.message || '',
-          isRealBinary: true,
-          exitCode: error ? (error.code as number) || 1 : 0,
-        });
-      });
-    });
-
-    const realResult = await execPromise;
-    if (realResult.data !== null) {
-      return realResult;
-    }
-  }
-
   // Authoritative CLI 0.4.1 Engine (Zero-Dummy Guarantee across ALL 181 Leaves)
   const { leafId, cleanArgs } = normalizeKrakenCommand(command, args);
   const result = executeKraken181Leaf(leafId, cleanArgs, options, krakenCliState);
@@ -3642,14 +3557,14 @@ app.post('/api/kraken/cli/futures/paper/set-leverage', async (req: Request, res:
 
 // 3. LIVE ORDER ENDPOINTS (Guarded by M8-Gate)
 app.post('/api/kraken/cli/order/buy', async (req: Request, res: Response) => {
-  const { pair = 'BTC/USD', volume = 0.01, forceLive = false } = req.body;
-  const result = await executeKrakenCli('order/buy', [pair, String(volume)], { forceLive, output: 'json' });
+  const { pair = 'BTC/USD', volume = 0.01 } = req.body;
+  const result = await executeKrakenCli('order/buy', [pair, String(volume)], { output: 'json' });
   res.status(result.exitCode === 0 ? 200 : 403).json(result.data);
 });
 
 app.post('/api/kraken/cli/order/sell', async (req: Request, res: Response) => {
-  const { pair = 'BTC/USD', volume = 0.01, forceLive = false } = req.body;
-  const result = await executeKrakenCli('order/sell', [pair, String(volume)], { forceLive, output: 'json' });
+  const { pair = 'BTC/USD', volume = 0.01 } = req.body;
+  const result = await executeKrakenCli('order/sell', [pair, String(volume)], { output: 'json' });
   res.status(result.exitCode === 0 ? 200 : 403).json(result.data);
 });
 
@@ -3783,7 +3698,7 @@ app.post('/api/kraken/cli/execute', async (req: Request, res: Response) => {
 app.get('/api/kraken/cli/inventory', (req: Request, res: Response) => {
   res.json({
     cli_version: '0.4.1',
-    binary_path: detectedKrakenBinaryPath || '/home/finn-powers/.cargo/bin/kraken',
+    binary_path: detectedKrakenBinaryPath,
     is_real_binary: !!detectedKrakenBinaryPath,
     three_layers: {
       layer_1_top_level: {
@@ -4215,7 +4130,10 @@ app.post('/api/kraken/cli/bot-order', async (req: Request, res: Response) => {
     cliCommand = `kraken --yes order ${orderSide} ${cleanPair} ${orderVol} --price ${orderPrice}`;
     executedVia = `kraken order ${orderSide}`;
     const cliRes = await executeKrakenCli('order', [orderSide, cleanPair, String(orderVol), '--price', String(orderPrice)], { output: 'json', yes: true });
-    txid = cliRes.data?.txid?.[0] || `KRAKEN-ORD-${Date.now()}`;
+    if (cliRes.exitCode !== 0 || !cliRes.data?.txid) {
+      return res.status(403).json({ success: false, error: cliRes.data?.message || 'Echte Orders sind gesperrt.' });
+    }
+    txid = cliRes.data.txid[0];
   }
 
   // Update bot in swarm state
@@ -5016,7 +4934,7 @@ app.post('/api/kraken/cli/proxy/execute', async (req: Request, res: Response) =>
     (l) => l.topLevel === targetCommand && (!l.subcommand || l.subcommand === targetArgs[0])
   );
 
-  if (leafMatch && leafMatch.writesBook === 'LIVE' && krakenCliState.tradingMode === 'paper' && !options.forceLive) {
+  if (leafMatch && leafMatch.writesBook === 'LIVE') {
     return res.status(403).json({
       error: `Command '${targetCommand} ${targetArgs.join(' ')}' writes to SPOT LIVE book, but active mode is PAPER. Guarded by M8-Gate.`,
       code: 'BOOK_GUARD_BLOCKED',
@@ -5107,7 +5025,10 @@ app.get('/api/kraken/cli/balance/authoritative', (req: Request, res: Response) =
 
 app.post('/api/kraken/cli/balance/migrate', (req: Request, res: Response) => {
   const { targetMode = 'paper' } = req.body;
-  krakenCliState.tradingMode = targetMode === 'live' ? 'live' : 'paper';
+  if (targetMode === 'live') {
+    return res.status(403).json({ error: 'Echte Orders sind gesperrt. Die App handelt nur mit Papiergeld.', code: 'LIVE_LOCKED' });
+  }
+  krakenCliState.tradingMode = 'paper';
   balanceMigrationState.migratedToCli = true;
   balanceMigrationState.lastReconciliation = new Date().toISOString();
 
@@ -6305,8 +6226,8 @@ async function startServer() {
     });
   }
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[Quant Engine] Server listening on http://0.0.0.0:${PORT}`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`[Quant Engine] Server listening on http://${HOST}:${PORT}`);
     // Immediately seed real-time market prices and ticker depth
     bootstrapKrakenTickerRest().catch((e) => console.warn('[Ticker Bootstrap]', e));
     bootstrapKrakenDepthRest();
@@ -6579,7 +6500,7 @@ async function startServer() {
 
   // Dedicated WebSocket Server on Port 1000 for direct HFT subscribers
   try {
-    const wsServer1000 = new WebSocketServer({ port: 1000, host: '0.0.0.0' }, () => {
+    const wsServer1000 = new WebSocketServer({ port: 1000, host: HOST }, () => {
       console.log('[Quant Engine] Direct WebSocket Server successfully active on port 1000');
     });
 
