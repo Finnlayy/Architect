@@ -9,6 +9,8 @@ import {
   OptimizerBenchmarkReport,
   OptimizerParamKey,
   OptimizerParamSpaceBound,
+  PineInputMeta,
+  PineInputValue,
   SlTpHeatmapCell,
   StrategyDefinition,
   WalkForwardAiAuditResponse,
@@ -45,6 +47,8 @@ import {
   X,
 } from 'lucide-react';
 
+import { PineOptimizerPanel } from './PineOptimizerPanel';
+
 interface OptimizerBenchmarkWindowProps {
   isOpen: boolean;
   onClose: () => void;
@@ -63,6 +67,10 @@ interface OptimizerBenchmarkWindowProps {
     generatedPineV6: string,
     noticeMsg: string
   ) => void;
+  /** Inputs of the loaded Pine script, as the last backtest reported them. */
+  pineInputs?: PineInputMeta[];
+  isPineLive: boolean;
+  onApplyPineInputs: (inputs: Record<string, PineInputValue>) => void;
 }
 
 const ALGO_COLORS: Record<OptimizerAlgorithmId, string> = {
@@ -106,6 +114,9 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
   customCsvCandles,
   onSetCustomCsvCandles,
   onApplyOptimizedStrategy,
+  pineInputs,
+  isPineLive,
+  onApplyPineInputs,
 }) => {
   const propDataSource: DataSourceQuality = dataSource || 'LIVE';
   const [nEvals, setNEvals] = useState<number>(500);
@@ -450,6 +461,8 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
             <span>
               {customCsvCandles
                 ? `CSV (${customCsvCandles.candles.length} Kerzen)`
+                : activeStrategy.pineSource?.trim()
+                ? activeProvider
                 : `${report?.provider || activeProvider} (${Math.max(candles.length, 480)} Kerzen)`}
             </span>
             {(() => {
@@ -551,6 +564,16 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
         </div>
       </header>
 
+      {activeStrategy.pineSource?.trim() ? (
+        <PineOptimizerPanel
+          key={`${activeStrategy.id}|${activeStrategy.symbol}|${activeStrategy.timeframe}|${customCsvCandles?.fileName || ''}`}
+          strategy={activeStrategy}
+          inputs={pineInputs}
+          customCandles={customCsvCandles?.candles}
+          isLive={isPineLive}
+          onApply={onApplyPineInputs}
+        />
+      ) : (<>
       {/* Controls & Search Space Bar */}
       <div className="bg-[#0C1017] border-b border-[#1B2230] px-3 py-2 space-y-2 shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
@@ -1395,6 +1418,7 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
           </div>
         )}
       </main>
+      </>)}
     </div>
   );
 };

@@ -739,3 +739,19 @@ html[data-omega-theme]:not([data-omega-theme="quant"]) .divide-\[\#141A24\] > :n
     animation: none !important;
   }
 }
+
+/* Drawing tools: mouse pointer over the candle pane */
+[data-drawing-cursor='tool'],
+[data-drawing-cursor='tool'] [data-lwc-pane] * {
+  cursor: crosshair !important;
+  touch-action: none;
+}
+[data-drawing-cursor='cursor_arrow'] [data-lwc-pane] * {
+  cursor: default !important;
+}
+[data-drawing-cursor='cursor_dot'] [data-lwc-pane] * {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle cx='6' cy='6' r='3.5' fill='%2300E5FF'/%3E%3C/svg%3E") 6 6, default !important;
+}
+[data-over-drawing] [data-lwc-pane] * {
+  cursor: pointer !important;
+}

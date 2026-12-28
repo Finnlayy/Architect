@@ -33,7 +33,7 @@ import {
   CtraderEnvironment,
   CtraderExecutionMode,
   CtraderPropStatusPayload,
-  LivePaperChallengeSession,
+  PineInputValue,
   PropFirmAutotestBatchResult,
   PropFirmAutotestRunSummary,
   PropFirmDrawdownMode,
@@ -65,9 +65,11 @@ import {
   bindCtraderChallengeApi,
   closeCtraderPositionApi,
   closeLivePaperPositionApi,
+  type ChallengeControl,
   controlLivePaperChallengeApi,
   fetchCtraderPropStatusApi,
   fetchPropFirmState,
+  loadLocalSetupsMirror,
   flattenAllCtraderApi,
   getCtraderAuthUrlApi,
   logoutCtraderApi,
@@ -82,6 +84,10 @@ import {
   tickLivePaperChallengeApi,
   toggleCtraderArmApi,
 } from '../services/propFirmClient';
+import { PropBotSetup } from './PropBotSetup';
+import { PropChallengeMetricsPage } from './PropChallengeMetricsPage';
+import { PropChallengeOverview } from './PropChallengeOverview';
+import { isValidChallenge } from './propChallengeShared';
 
 interface PropFirmArenaPageProps {
   backtestResult: BacktestResult | null;
@@ -202,26 +208,6 @@ function validationStatusText(status: PropFirmValidationStatus): {
   };
 }
 
-function liveStatusMeta(status: LivePaperChallengeSession['status']): {
-  label: string;
-  colorClass: string;
-} {
-  switch (status) {
-    case 'ACTIVE':
-      return { label: 'AKTIV · LIVE-OHLC', colorClass: 'text-[#089981]' };
-    case 'PAUSED':
-      return { label: 'PAUSIERT', colorClass: 'text-[#F59E0B]' };
-    case 'PASSED_FUNDED':
-      return { label: 'BESTANDEN · FUNDED', colorClass: 'text-[#089981]' };
-    case 'FAILED_DAILY_LOSS':
-      return { label: 'GESCHEITERT · DAILY LOSS', colorClass: 'text-[#F23645]' };
-    case 'FAILED_MAX_DRAWDOWN':
-      return { label: 'GESCHEITERT · MAX DRAWDOWN', colorClass: 'text-[#F23645]' };
-    default:
-      return { label: 'ABGELAUFEN · TIMEOUT', colorClass: 'text-[#F59E0B]' };
-  }
-}
-
 export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
   backtestResult,
   activeStrategy,
@@ -298,7 +284,11 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
     history: [],
     maxConcurrentLiveSessions: 10,
   });
-  const [focusedSessionId, setFocusedSessionId] = useState<string | null>(null);
+  /** Challenge whose metrics page is open. */
+  const [openSessionId, setOpenSessionId] = useState<string | null>(null);
+  const [isBotSetupOpen, setIsBotSetupOpen] = useState<boolean>(false);
+  /** Inputs changed in the start area. They go into the challenge, the saved strategy stays as it is. */
+  const [launchInputs, setLaunchInputs] = useState<{ source: string; inputs: Record<string, PineInputValue> } | null>(null);
   const [isLaunchPanelOpen, setIsLaunchPanelOpen] = useState<boolean>(false);
   const [launchPresetId, setLaunchPresetId] = useState<string>('CURRENT_SIDEBAR');
   const [launchStrategySource, setLaunchStrategySource] = useState<string>('CURRENT_SIDEBAR');
@@ -313,7 +303,6 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
   const [compareSetupIds, setCompareSetupIds] = useState<string[]>([]);
   const [liveActionBusy, setLiveActionBusy] = useState<boolean>(false);
   const [liveError, setLiveError] = useState<string | null>(null);
-  const [manualRiskPct, setManualRiskPct] = useState<number>(0.75);
 
   // Spotware cTrader Open API v2.0 Dedicated Live Prop Challenge State (Isolated & Priority)
   const [ctraderStatus, setCtraderStatus] = useState<CtraderPropStatusPayload | null>(null);
@@ -342,7 +331,7 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
 
   const refreshPersistentState = useCallback(async () => {
     const next = await fetchPropFirmState();
-    setPersistentState(next);
+    setPersistentState((prev) => next ?? { ...prev, setups: prev.setups.length ? prev.setups : loadLocalSetupsMirror() });
   }, []);
 
   const refreshCtraderStatus = useCallback(async () => {
@@ -398,18 +387,6 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
     }, 3000);
     return () => window.clearInterval(timer);
   }, [arenaTab, ctraderStatus?.oauthAuthorized, refreshCtraderStatus]);
-
-  // Keep focusedSessionId valid when sessions are added, removed, or polled
-  useEffect(() => {
-    const sessions = persistentState.liveSessions;
-    if (sessions.length === 0) {
-      if (focusedSessionId !== null) setFocusedSessionId(null);
-      return;
-    }
-    if (!focusedSessionId || !sessions.some((s) => s.id === focusedSessionId)) {
-      setFocusedSessionId(sessions[0].id);
-    }
-  }, [persistentState.liveSessions, focusedSessionId]);
 
   const availableFirms = useMemo(() => {
     const names = new Set<string>();
@@ -736,32 +713,102 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
     setCompareSetupIds((prev) => prev.filter((x) => x !== id));
   };
 
-  const handleStartLivePaperFromCurrent = async (
-    overridePreset?: PropFirmPreset,
-    overrideStrategy?: Partial<PropFirmStrategySnapshot>,
-    setupId?: string,
-    setupLabel?: string,
+  /** The strategy behind a choice in the start area, as it would trade the challenge. */
+  const botForSource = (
+    source: string,
+    market?: { symbol: string; timeframe: TimeframeId; riskPct: number }
+  ): StrategyDefinition | null => {
+    let bot: StrategyDefinition | null | undefined;
+    if (source.startsWith('SAVED_STRATEGY:')) {
+      bot = savedStrategies.find((x) => x.id === source.slice('SAVED_STRATEGY:'.length));
+    } else if (source.startsWith('VERIFIED_SETUP:')) {
+      const setup = persistentState.setups.find((x) => x.id === source.slice('VERIFIED_SETUP:'.length));
+      const snap = setup?.strategy;
+      // A setup only stores numbers. A script comes from the saved strategy of the same name.
+      const saved = snap && savedStrategies.find((x) => x.name === snap.name);
+      const base = saved || activeStrategy;
+      if (snap && base) {
+        const market = { name: snap.name, symbol: snap.symbol, timeframe: snap.timeframe };
+        bot = saved?.pineSource
+          ? { ...saved, ...market }
+          : {
+              ...base,
+              ...market,
+              id: setup.id,
+              pineSource: undefined,
+              pineInputs: undefined,
+              templateType: snap.templateType,
+              direction: snap.direction,
+              riskPerTradePct: snap.riskPerTradePct,
+              slAtrMult: snap.slAtrMult,
+              tpRMultiple: snap.tpRMultiple,
+              leverage: snap.leverage,
+              advanced: {
+                ...base.advanced,
+                fastPeriod: snap.fastPeriod,
+                slowPeriod: snap.slowPeriod,
+                zScoreThreshold: snap.zScoreThreshold,
+                cosPhiThreshold: snap.cosPhiThreshold,
+              },
+            };
+      }
+    } else {
+      bot = activeStrategy;
+    }
+    if (!bot) return null;
+    return {
+      ...bot,
+      ...(market && { symbol: market.symbol, timeframe: market.timeframe, riskPerTradePct: market.riskPct }),
+      ...(launchInputs?.source === source && { pineInputs: launchInputs.inputs }),
+    };
+  };
+
+  const launchPreset =
+    launchPresetId === 'CURRENT_SIDEBAR'
+      ? customPreset
+      : PROP_FIRM_PRESETS.find((p) => p.id === launchPresetId) || customPreset;
+  const launchBot = botForSource(launchStrategySource, {
+    symbol: launchSymbol.trim().toUpperCase() || 'BTC/USD',
+    timeframe: launchTimeframe,
+    riskPct: Math.min(5, Math.max(0.1, Number(launchRiskPct) || 0.75)),
+  });
+
+  const handleStartLivePaper = async (
+    bot: StrategyDefinition | null,
+    preset: PropFirmPreset,
+    costs: PropFirmFrictionConfig,
+    setup?: VerifiedPropFirmSetup,
     autoTradeEnabled = true
   ) => {
     setLiveActionBusy(true);
     setLiveError(null);
+    setArenaTab('LIVE_COCKPIT');
     try {
-      const strategy = overrideStrategy || buildCurrentStrategySnapshot();
-      const preset = sanitizePropFirmPreset(overridePreset || customPreset);
+      if (!bot) throw new Error('Bitte zuerst eine Strategie wählen.');
       const { state: nextState, sessionId } = await startLivePaperChallengeApi({
-        preset,
-        strategy,
-        setupId,
-        setupLabel,
+        preset: sanitizePropFirmPreset(preset),
+        // Costs and the settings for trades by hand
+        strategy: {
+          ...buildCurrentStrategySnapshot(),
+          name: bot.name,
+          symbol: bot.symbol,
+          timeframe: bot.timeframe,
+          templateType: bot.templateType,
+          direction: bot.direction,
+          riskPerTradePct: bot.riskPerTradePct,
+          slAtrMult: bot.slAtrMult,
+          tpRMultiple: bot.tpRMultiple,
+          leverage: bot.leverage,
+          friction: costs,
+        },
+        bot,
+        setupId: setup?.id,
+        setupLabel: `${bot.name} × ${preset.firmName} (${preset.challengeName})`,
         autoTradeEnabled,
       });
       setPersistentState(nextState);
-      if (sessionId) {
-        setFocusedSessionId(sessionId);
-      }
-      setManualRiskPct(strategy.riskPerTradePct ?? riskPerTradePct);
+      setOpenSessionId(sessionId || null);
       setIsLaunchPanelOpen(false);
-      setArenaTab('LIVE_COCKPIT');
     } catch (err: any) {
       setLiveError(err?.message || 'Live-Paper-Challenge Start fehlgeschlagen.');
     } finally {
@@ -806,146 +853,60 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
   };
 
   const handleLaunchCustomParallelSession = async () => {
-    const basePreset =
-      launchPresetId === 'CURRENT_SIDEBAR'
-        ? customPreset
-        : PROP_FIRM_PRESETS.find((p) => p.id === launchPresetId) || customPreset;
+    const setup = launchStrategySource.startsWith('VERIFIED_SETUP:')
+      ? persistentState.setups.find((x) => x.id === launchStrategySource.slice('VERIFIED_SETUP:'.length))
+      : undefined;
+    const costs = setup?.strategy.friction || {
+      ...friction,
+      ...(launchStrategySource.startsWith('SAVED_STRATEGY:') && launchBot && {
+        commissionPctPerSide: launchBot.feePct ?? friction.commissionPctPerSide,
+        slippageBps: launchBot.slippageBps ?? friction.slippageBps,
+      }),
+    };
+    await handleStartLivePaper(launchBot, launchPreset, costs, setup, launchAutoTrade);
+  };
 
-    const cleanSymbol = launchSymbol.trim().toUpperCase() || 'BTC/USD';
-    const cleanRisk = Math.min(5, Math.max(0.1, Number(launchRiskPct) || 0.75));
-    let strategySnap: Partial<PropFirmStrategySnapshot>;
-    let setupId: string | undefined;
-    let setupLabel: string | undefined;
-
-    if (launchStrategySource.startsWith('VERIFIED_SETUP:')) {
-      const id = launchStrategySource.slice('VERIFIED_SETUP:'.length);
-      const found = persistentState.setups.find((s) => s.id === id);
-      if (found) {
-        strategySnap = {
-          ...found.strategy,
-          symbol: cleanSymbol,
-          timeframe: launchTimeframe,
-          riskPerTradePct: cleanRisk,
-        };
-        setupId = found.id;
-        setupLabel = `${found.strategy.name} × ${basePreset.firmName} (${basePreset.challengeName})`;
-      } else {
-        strategySnap = {
-          ...buildCurrentStrategySnapshot(),
-          symbol: cleanSymbol,
-          timeframe: launchTimeframe,
-          riskPerTradePct: cleanRisk,
-        };
-      }
-    } else if (launchStrategySource.startsWith('SAVED_STRATEGY:')) {
-      const id = launchStrategySource.slice('SAVED_STRATEGY:'.length);
-      const strat = savedStrategies.find((s) => s.id === id);
-      if (strat) {
-        strategySnap = {
-          name: strat.name,
-          symbol: cleanSymbol,
-          timeframe: launchTimeframe,
-          templateType: strat.templateType,
-          direction: strat.direction,
-          winRatePct,
-          avgWinR,
-          avgLossR,
-          riskPerTradePct: cleanRisk,
-          tradesPerDay,
-          slAtrMult: strat.slAtrMult,
-          tpRMultiple: strat.tpRMultiple,
-          leverage: strat.leverage,
-          fastPeriod: strat.advanced.fastPeriod,
-          slowPeriod: strat.advanced.slowPeriod,
-          zScoreThreshold: strat.advanced.zScoreThreshold,
-          cosPhiThreshold: strat.advanced.cosPhiThreshold,
-          friction: {
-            ...friction,
-            commissionPctPerSide: strat.feePct ?? friction.commissionPctPerSide,
-            slippageBps: strat.slippageBps ?? friction.slippageBps,
-          },
-          statsSourceLabel: `Strategie-Pool: ${strat.name}`,
-          oosTradesCount: 0,
-        };
-        setupLabel = `${strat.name} × ${basePreset.firmName} (${basePreset.challengeName})`;
-      } else {
-        strategySnap = {
-          ...buildCurrentStrategySnapshot(),
-          symbol: cleanSymbol,
-          timeframe: launchTimeframe,
-          riskPerTradePct: cleanRisk,
-        };
-      }
-    } else {
-      strategySnap = {
-        ...buildCurrentStrategySnapshot(),
-        symbol: cleanSymbol,
-        timeframe: launchTimeframe,
-        riskPerTradePct: cleanRisk,
-      };
-      setupLabel = `${strategySnap.name} × ${basePreset.firmName} (${basePreset.challengeName})`;
+  const runLiveAction = async (request: () => Promise<PropFirmPersistentState>, failed: string) => {
+    setLiveActionBusy(true);
+    setLiveError(null);
+    try {
+      const next = await request();
+      setPersistentState(next);
+      return next;
+    } catch (err: any) {
+      setLiveError(err?.message || failed);
+      return null;
+    } finally {
+      setLiveActionBusy(false);
     }
+  };
 
-    await handleStartLivePaperFromCurrent(
-      basePreset,
-      strategySnap,
-      setupId,
-      setupLabel,
-      launchAutoTrade
+  const handleLiveControl = async (action: ChallengeControl, sessionId: string, bot?: StrategyDefinition) => {
+    const at = liveSessions.findIndex((x) => x.id === sessionId);
+    const next = await runLiveAction(
+      () => controlLivePaperChallengeApi(action, sessionId, bot),
+      'Live-Paper Aktion fehlgeschlagen.'
     );
+    // A new attempt takes the place of the old one and has its own id
+    if (next && action === 'RESET') setOpenSessionId(next.liveSessions[at]?.id ?? null);
+    if (next && action === 'REMOVE') setOpenSessionId(null);
   };
 
-  const handleLiveControl = async (
-    action: 'PAUSE' | 'RESUME' | 'RESET' | 'TOGGLE_AUTO' | 'CLEAR_ACTIVE' | 'REMOVE',
-    targetSessionId?: string
-  ) => {
-    const sid = targetSessionId || focusedSessionId || persistentState.liveSessions[0]?.id;
-    if (!sid) return;
-    setLiveActionBusy(true);
-    setLiveError(null);
-    try {
-      const next = await controlLivePaperChallengeApi(action, sid);
-      setPersistentState(next);
-    } catch (err: any) {
-      setLiveError(err?.message || 'Live-Paper Aktion fehlgeschlagen.');
-    } finally {
-      setLiveActionBusy(false);
-    }
-  };
+  const handleLiveManualOrder = (sessionId: string, side: 'LONG' | 'SHORT', riskPct: number, tpRMultiple: number) =>
+    runLiveAction(
+      () =>
+        openManualLivePaperOrderApi({
+          sessionId,
+          side,
+          riskPct,
+          tpRMultiple,
+          requestId: `${Date.now()}_${Math.random().toString(36).slice(2)}`,
+        }),
+      'Live-Order fehlgeschlagen.'
+    );
 
-  const handleLiveManualOrder = async (side: 'LONG' | 'SHORT') => {
-    const sid = focusedSessionId || persistentState.liveSessions[0]?.id;
-    if (!sid) return;
-    setLiveActionBusy(true);
-    setLiveError(null);
-    try {
-      const next = await openManualLivePaperOrderApi({
-        sessionId: sid,
-        side,
-        riskPct: manualRiskPct,
-      });
-      setPersistentState(next);
-    } catch (err: any) {
-      setLiveError(err?.message || 'Live-Order fehlgeschlagen.');
-    } finally {
-      setLiveActionBusy(false);
-    }
-  };
-
-  const handleCloseLivePosition = async (positionId: string) => {
-    const sid = focusedSessionId || persistentState.liveSessions[0]?.id;
-    if (!sid) return;
-    setLiveActionBusy(true);
-    setLiveError(null);
-    try {
-      const next = await closeLivePaperPositionApi(positionId, sid);
-      setPersistentState(next);
-    } catch (err: any) {
-      setLiveError(err?.message || 'Position konnte nicht geschlossen werden.');
-    } finally {
-      setLiveActionBusy(false);
-    }
-  };
+  const handleCloseLivePosition = (sessionId: string, positionId: string) =>
+    runLiveAction(() => closeLivePaperPositionApi(positionId, sessionId), 'Position konnte nicht geschlossen werden.');
 
   const handleManualTick = async (targetSessionId?: string) => {
     setLiveActionBusy(true);
@@ -1408,44 +1369,7 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
   const liveSessions = persistentState.liveSessions;
   const maxConcurrentLiveSessions = persistentState.maxConcurrentLiveSessions || 10;
   const activeLiveSessionsCount = liveSessions.filter((s) => s.status === 'ACTIVE').length;
-  const focusedSession = useMemo(
-    () => liveSessions.find((s) => s.id === focusedSessionId) || liveSessions[0] || null,
-    [liveSessions, focusedSessionId]
-  );
-
-  // Live Paper Cockpit SVG chart bounds (for currently focused session)
-  const cockpitChartBounds = useMemo(() => {
-    if (!focusedSession) return { minEq: 0, maxEq: 100, ptsCount: 2 };
-    const acc = focusedSession.preset.accountSizeUsd;
-    let minEq = Math.min(
-      focusedSession.dailyFloorUsd,
-      focusedSession.drawdownFloorUsd,
-      acc * 0.94
-    );
-    let maxEq = Math.max(focusedSession.phaseTargetUsd, acc * 1.02);
-    for (const pt of focusedSession.equityHistory) {
-      minEq = Math.min(minEq, pt.equityUsd, pt.dailyFloorUsd, pt.drawdownFloorUsd);
-      maxEq = Math.max(maxEq, pt.equityUsd);
-    }
-    const pad = Math.max(acc * 0.005, (maxEq - minEq) * 0.08);
-    return {
-      minEq: minEq - pad,
-      maxEq: maxEq + pad,
-      ptsCount: Math.max(2, focusedSession.equityHistory.length),
-    };
-  }, [focusedSession]);
-
-  const yForCockpit = (val: number) => {
-    const ratio =
-      (val - cockpitChartBounds.minEq) /
-      Math.max(1, cockpitChartBounds.maxEq - cockpitChartBounds.minEq);
-    return LIVE_PAD_T + LIVE_PH - ratio * LIVE_PH;
-  };
-  const xForCockpit = (idx: number) =>
-    PAD_L +
-    (cockpitChartBounds.ptsCount <= 1
-      ? 0
-      : (idx / (cockpitChartBounds.ptsCount - 1)) * LIVE_PW);
+  const openSession = liveSessions.find((s) => s.id === openSessionId) || null;
 
   const ctraderChartBounds = useMemo(() => {
     const m = ctraderStatus?.metrics;
@@ -2206,7 +2130,10 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setArenaTab('LIVE_COCKPIT')}
+              onClick={() => {
+                setArenaTab('LIVE_COCKPIT');
+                setOpenSessionId(null);
+              }}
               className={`px-3 py-1.5 text-[11px] font-mono font-bold border whitespace-nowrap flex items-center gap-1.5 transition-colors ${
                 arenaTab === 'LIVE_COCKPIT'
                   ? 'border-[#089981] bg-[#089981]/15 text-[#089981]'
@@ -2215,8 +2142,7 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
             >
               <Activity className="w-3.5 h-3.5" />
               <span>
-                LIVE-PAPER-COCKPIT ({liveSessions.length}/{maxConcurrentLiveSessions})
-                {activeLiveSessionsCount > 0 ? ` · ${activeLiveSessionsCount} AKTIV` : ''}
+                LAUFENDE CHALLENGES ({liveSessions.filter(isValidChallenge).length})
               </span>
             </button>
             <button
@@ -2351,7 +2277,7 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
                   <button
                     type="button"
                     disabled={liveActionBusy}
-                    onClick={() => void handleStartLivePaperFromCurrent()}
+                    onClick={() => void handleStartLivePaper(botForSource('CURRENT_SIDEBAR'), customPreset, friction)}
                     className="px-3 py-1.5 border border-[#089981] bg-[#089981]/20 hover:bg-[#089981]/30 text-[#089981] text-[11px] font-mono font-bold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40"
                   >
                     <Rocket className="w-3.5 h-3.5" />
@@ -3363,11 +3289,11 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  void handleStartLivePaperFromCurrent(
+                                  void handleStartLivePaper(
+                                    botForSource(`VERIFIED_SETUP:${setup.id}`),
                                     setup.preset,
-                                    setup.strategy,
-                                    setup.id,
-                                    setup.label
+                                    setup.strategy.friction,
+                                    setup
                                   )
                                 }
                                 className="px-2 py-1 border border-[#089981]/60 bg-[#089981]/15 hover:bg-[#089981]/25 text-[#089981] text-[10px] whitespace-nowrap"
@@ -3436,7 +3362,7 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
                   }`}
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{isLaunchPanelOpen ? 'LAUNCH-PANEL SCHLIESSEN' : 'NEUE LIVE-SESSION'}</span>
+                  <span>{isLaunchPanelOpen ? 'START-BEREICH SCHLIESSEN' : 'NEUE CHALLENGE'}</span>
                 </button>
               </div>
             </div>
@@ -3449,12 +3375,12 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
 
             {liveSessions.length >= maxConcurrentLiveSessions && (
               <div className="px-3 py-2 bg-[#221A0E] border border-[#F59E0B]/60 text-[11px] font-mono text-[#F59E0B]">
-                Maximale Kapazität erreicht ({maxConcurrentLiveSessions}/{maxConcurrentLiveSessions} parallele Live-Paper-Sessions). Entferne unten eine abgeschlossene oder pausierte Session, um eine neue anzulegen.
+                Maximale Kapazität erreicht ({maxConcurrentLiveSessions}/{maxConcurrentLiveSessions} parallele Live-Paper-Sessions). Nimm unten eine beendete aus dem Cockpit oder brich eine laufende ab.
               </div>
             )}
 
             {/* Parallel Session Launch Builder */}
-            {(isLaunchPanelOpen || liveSessions.length === 0) && (
+            {isLaunchPanelOpen && (
               <div className="p-3 bg-[#0B0F15] border border-[#263042] space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap border-b border-[#1E2634] pb-2">
                   <div className="text-[11px] font-mono font-bold text-[#E6EDF3] uppercase">
@@ -3549,20 +3475,24 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 items-end">
-                    <label className="block space-y-1">
-                      <span className="text-[10px] uppercase text-[#8B95A5]">Risk % / Trade</span>
-                      <input
-                        type="number"
-                        min={0.1}
-                        max={5}
-                        step={0.05}
-                        value={launchRiskPct}
-                        onChange={(e) =>
-                          setLaunchRiskPct(Math.min(5, Math.max(0.1, Number(e.target.value) || 0.75)))
-                        }
-                        className="w-full bg-[#07090E] border border-[#263042] px-2 py-1.5 text-[#E6EDF3] tabular-nums"
-                      />
-                    </label>
+                    {launchBot?.pineSource ? (
+                      <div className="text-[10px] text-[#8B95A5] pb-1">Größe, Stop und Ziel kommen vom Skript.</div>
+                    ) : (
+                      <label className="block space-y-1">
+                        <span className="text-[10px] uppercase text-[#8B95A5]">Risk % / Trade</span>
+                        <input
+                          type="number"
+                          min={0.1}
+                          max={5}
+                          step={0.05}
+                          value={launchRiskPct}
+                          onChange={(e) =>
+                            setLaunchRiskPct(Math.min(5, Math.max(0.1, Number(e.target.value) || 0.75)))
+                          }
+                          className="w-full bg-[#07090E] border border-[#263042] px-2 py-1.5 text-[#E6EDF3] tabular-nums"
+                        />
+                      </label>
+                    )}
 
                     <label className="flex items-center gap-2 pb-1.5 cursor-pointer text-[10px] text-[#E6EDF3]">
                       <input
@@ -3576,9 +3506,38 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
                   </div>
                 </div>
 
+                <details
+                  open={isBotSetupOpen}
+                  onToggle={(e) => setIsBotSetupOpen(e.currentTarget.open)}
+                  className="border border-[#263042] bg-[#07090E]"
+                >
+                  <summary className="px-2 py-1.5 text-[10px] font-mono font-bold text-[#A855F7] cursor-pointer">
+                    4. PARAMETER EINSTELLEN UND OPTIMIEREN
+                  </summary>
+                  {isBotSetupOpen && (
+                    <div className="p-2 border-t border-[#1E2634]">
+                      {launchBot ? (
+                        <PropBotSetup
+                          key={launchStrategySource}
+                          bot={launchBot}
+                          pine={
+                            launchStrategySource === 'CURRENT_SIDEBAR' && backtestResult?.strategyId === activeStrategy?.id
+                              ? backtestResult?.pine
+                              : undefined
+                          }
+                          limits={launchPreset}
+                          onChangeInputs={(inputs) => setLaunchInputs({ source: launchStrategySource, inputs })}
+                        />
+                      ) : (
+                        <div className="text-[11px] font-mono text-[#8B95A5]">Bitte zuerst eine Strategie wählen.</div>
+                      )}
+                    </div>
+                  )}
+                </details>
+
                 <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
                   <div className="text-[10px] font-mono text-[#8B95A5]">
-                    Tipp: Du kannst z. B. BTC/USD auf Kraken Funded, ETH/USD auf FTMO und SOL/USD auf Apex gleichzeitig testen.
+                    Der Start ist ein Live-Test mit echten Kursen und Papiergeld auf einem eigenen Konto. Tipp: Du kannst z. B. BTC/USD auf Kraken Funded, ETH/USD auf FTMO und SOL/USD auf Apex gleichzeitig testen.
                   </div>
                   <button
                     type="button"
@@ -3595,573 +3554,26 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
               </div>
             )}
 
-            {/* Overview Grid of all concurrent Live-Paper Sessions */}
-            {liveSessions.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] font-mono uppercase text-[#8B95A5]">
-                  <span>
-                    PARALLELE LIVE-SESSIONS ÜBERSICHT ({liveSessions.length}) — KLICKEN FÜR DETAIL-COCKPIT
-                  </span>
-                  <span>Unabhängige Kontostände, Daily-Limits &amp; Positionen</span>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-                  {liveSessions.map((sess) => {
-                    const isFocused = focusedSession?.id === sess.id;
-                    const stMeta = liveStatusMeta(sess.status);
-                    const netPnlUsd = sess.equityUsd - sess.preset.accountSizeUsd;
-                    const dailyBufferUsd =
-                      sess.preset.maxDailyLossPct > 0
-                        ? Math.max(0, sess.equityUsd - sess.dailyFloorUsd)
-                        : null;
-                    const maxDdBufferUsd = Math.max(0, sess.equityUsd - sess.drawdownFloorUsd);
-
-                    return (
-                      <div
-                        key={sess.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => {
-                          setFocusedSessionId(sess.id);
-                          setManualRiskPct(sess.strategy.riskPerTradePct);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setFocusedSessionId(sess.id);
-                            setManualRiskPct(sess.strategy.riskPerTradePct);
-                          }
-                        }}
-                        className={`p-2.5 bg-[#0B0F15] border text-left cursor-pointer transition-colors space-y-2 ${
-                          isFocused
-                            ? 'border-[#00E5FF]'
-                            : 'border-[#263042] hover:border-[#3A475E]'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="text-[11px] font-mono font-bold text-[#E6EDF3] truncate">
-                              {sess.preset.firmName} · {sess.preset.challengeName}
-                            </div>
-                            <div className="text-[10px] font-mono text-[#00E5FF] truncate">
-                              {sess.strategy.name}
-                            </div>
-                            <div className="text-[10px] font-mono text-[#8B95A5] tabular-nums">
-                              {sess.strategy.symbol} · {sess.strategy.timeframe} · {sess.lastProvider} · Phase{' '}
-                              {sess.phase === 3 ? 'FUNDED' : sess.phase}
-                            </div>
-                          </div>
-                          <span
-                            className={`text-[9px] font-mono font-bold whitespace-nowrap shrink-0 ${stMeta.colorClass}`}
-                          >
-                            {stMeta.label}
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#1E2634] font-mono tabular-nums text-[10px]">
-                          <div>
-                            <div className="text-[9px] text-[#8B95A5] uppercase">Equity / P&amp;L</div>
-                            <div className="font-bold text-[#E6EDF3]">
-                              ${sess.equityUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })}
-                            </div>
-                            <div className={netPnlUsd >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}>
-                              {netPnlUsd >= 0 ? '+' : '-'}${Math.abs(netPnlUsd).toFixed(2)}
-                            </div>
-                          </div>
-                          <div>
-                            <div className="text-[9px] text-[#8B95A5] uppercase">Daily / Max DD</div>
-                            <div className="text-[#F59E0B]">
-                              {dailyBufferUsd !== null ? `$${dailyBufferUsd.toFixed(0)}` : '∞'}
-                            </div>
-                            <div className="text-[#F23645]">${maxDdBufferUsd.toFixed(0)}</div>
-                          </div>
-                          <div className="text-right">
-                            <div className="text-[9px] text-[#8B95A5] uppercase">Pos / Trades</div>
-                            <div className="text-[#E6EDF3] font-bold">
-                              {sess.openPositions.length} offen
-                            </div>
-                            <div className="text-[#8B95A5]">{sess.trades.length} closed</div>
-                          </div>
-                        </div>
-
-                        <div
-                          className="flex items-center justify-between gap-1.5 pt-1 border-t border-[#1E2634]"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="text-[9px] font-mono text-[#8B95A5] truncate">
-                            {isFocused ? 'IM FOKUS' : 'Klicken für Detail'} · Tag {sess.phaseDay}/
-                            {sess.preset.maxTradingDays}
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {(sess.status === 'ACTIVE' || sess.status === 'PAUSED') && (
-                              <button
-                                type="button"
-                                disabled={liveActionBusy}
-                                onClick={() =>
-                                  void handleLiveControl(
-                                    sess.status === 'ACTIVE' ? 'PAUSE' : 'RESUME',
-                                    sess.id
-                                  )
-                                }
-                                className="px-1.5 py-0.5 border border-[#F59E0B]/50 text-[#F59E0B] text-[9px] font-mono font-bold whitespace-nowrap hover:bg-[#F59E0B]/15"
-                              >
-                                {sess.status === 'ACTIVE' ? 'Pause' : 'Start'}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={liveActionBusy}
-                              onClick={() => void handleLiveControl('REMOVE', sess.id)}
-                              className="px-1.5 py-0.5 border border-[#F23645]/50 text-[#F23645] text-[9px] font-mono font-bold whitespace-nowrap hover:bg-[#F23645]/15"
-                            >
-                              Entfernen
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Focused Session Detail Cockpit */}
-            {focusedSession && (
-              <>
-                {/* Live Session Header & Actions */}
-                <div className="p-3 bg-[#0B0F15] border border-[#00E5FF]/50 flex items-center justify-between gap-3 flex-wrap">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[10px] font-mono font-bold uppercase text-[#00E5FF]">
-                        DETAIL-ANSICHT ·
-                      </span>
-                      <span className="text-xs font-mono font-bold text-[#E6EDF3]">
-                        {focusedSession.setupLabel ||
-                          `${focusedSession.preset.firmName} · ${focusedSession.preset.challengeName}`}
-                      </span>
-                      <span className="text-[10px] font-mono text-[#00E5FF]">
-                        · Phase {focusedSession.phase === 3 ? 'FUNDED' : focusedSession.phase}
-                      </span>
-                      <span
-                        className={`text-[10px] font-mono font-bold ${
-                          liveStatusMeta(focusedSession.status).colorClass
-                        }`}
-                      >
-                        · {liveStatusMeta(focusedSession.status).label}
-                      </span>
-                    </div>
-                    <div className="text-[10px] font-mono tabular-nums text-[#8B95A5] mt-0.5">
-                      Feed: <span className="text-[#E6EDF3]">{focusedSession.lastProvider}</span> ·{' '}
-                      {focusedSession.strategy.symbol} ({focusedSession.strategy.timeframe}) @{' '}
-                      <span className="text-[#00E5FF] font-bold">
-                        $
-                        {focusedSession.lastLivePrice.toLocaleString('en-US', {
-                          maximumFractionDigits: 4,
-                        })}
-                      </span>{' '}
-                      · Strategie: <span className="text-[#E6EDF3]">{focusedSession.strategy.name}</span> ·{' '}
-                      {focusedSession.lastSignalNote}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
-                      type="button"
-                      disabled={liveActionBusy}
-                      onClick={() => void handleLiveControl('TOGGLE_AUTO', focusedSession.id)}
-                      className={`px-2.5 py-1 border text-[10px] font-mono font-bold whitespace-nowrap ${
-                        focusedSession.autoTradeEnabled
-                          ? 'border-[#089981] bg-[#089981]/15 text-[#089981]'
-                          : 'border-[#263042] bg-[#07090E] text-[#8B95A5]'
-                      }`}
-                    >
-                      AUTO-STRATEGIE: {focusedSession.autoTradeEnabled ? 'AN' : 'AUS'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={liveActionBusy || focusedSession.status !== 'ACTIVE'}
-                      onClick={() => void handleManualTick(focusedSession.id)}
-                      className="px-2.5 py-1 border border-[#00E5FF]/60 bg-[#00E5FF]/10 text-[#00E5FF] text-[10px] font-mono font-bold flex items-center gap-1 whitespace-nowrap disabled:opacity-40"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>SESSION TICK</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        liveActionBusy ||
-                        (focusedSession.status !== 'ACTIVE' && focusedSession.status !== 'PAUSED')
-                      }
-                      onClick={() =>
-                        void handleLiveControl(
-                          focusedSession.status === 'ACTIVE' ? 'PAUSE' : 'RESUME',
-                          focusedSession.id
-                        )
-                      }
-                      className="px-2.5 py-1 border border-[#F59E0B]/60 bg-[#F59E0B]/10 text-[#F59E0B] text-[10px] font-mono font-bold whitespace-nowrap disabled:opacity-40"
-                    >
-                      {focusedSession.status === 'ACTIVE' ? 'PAUSE' : 'FORTSETZEN'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={liveActionBusy}
-                      onClick={() => void handleLiveControl('RESET', focusedSession.id)}
-                      className="px-2.5 py-1 border border-[#263042] bg-[#07090E] text-[#E6EDF3] text-[10px] font-mono font-bold whitespace-nowrap"
-                    >
-                      RESET
-                    </button>
-                    <button
-                      type="button"
-                      disabled={liveActionBusy}
-                      onClick={() => void handleLiveControl('REMOVE', focusedSession.id)}
-                      className="px-2.5 py-1 border border-[#F23645]/50 bg-[#F23645]/10 text-[#F23645] text-[10px] font-mono font-bold whitespace-nowrap"
-                    >
-                      ENTFERNEN
-                    </button>
-                  </div>
-                </div>
-
-                {focusedSession.breachReason && (
-                  <div
-                    className={`px-3 py-2 border text-xs font-mono font-bold ${
-                      focusedSession.status === 'PASSED_FUNDED'
-                        ? 'border-[#089981]/60 bg-[#089981]/15 text-[#089981]'
-                        : 'border-[#F23645]/60 bg-[#F23645]/15 text-[#FCA5A5]'
-                    }`}
-                  >
-                    {focusedSession.breachReason}
-                  </div>
-                )}
-
-                {/* Live Buffer KPI Strip */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 font-mono tabular-nums">
-                  <div className="p-2.5 bg-[#0B0F15] border border-[#263042]">
-                    <div className="text-[9px] text-[#8B95A5] uppercase">Balance / Live Equity</div>
-                    <div className="text-base font-bold text-[#E6EDF3]">
-                      ${focusedSession.equityUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                    </div>
-                    <div className="text-[10px] text-[#8B95A5]">
-                      Bal: ${focusedSession.balanceUsd.toFixed(2)} · Float:{' '}
-                      <span
-                        className={
-                          focusedSession.unrealizedPnlUsd >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
-                        }
-                      >
-                        {focusedSession.unrealizedPnlUsd >= 0 ? '+' : '-'}$
-                        {Math.abs(focusedSession.unrealizedPnlUsd).toFixed(2)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="p-2.5 bg-[#0B0F15] border border-[#263042]">
-                    <div className="text-[9px] text-[#8B95A5] uppercase">
-                      Daily Buffer (00:00 UTC)
-                    </div>
-                    <div className="text-base font-bold text-[#F59E0B]">
-                      {focusedSession.preset.maxDailyLossPct > 0
-                        ? `$${Math.max(0, focusedSession.equityUsd - focusedSession.dailyFloorUsd).toFixed(2)}`
-                        : 'Kein Limit'}
-                    </div>
-                    <div className="text-[10px] text-[#8B95A5]">
-                      Basis max(Bal,Eq): ${focusedSession.dailyBaselineUsd.toFixed(0)} · Floor $
-                      {focusedSession.dailyFloorUsd.toFixed(0)}
-                    </div>
-                  </div>
-
-                  <div className="p-2.5 bg-[#0B0F15] border border-[#263042]">
-                    <div className="text-[9px] text-[#8B95A5] uppercase">
-                      Max DD Buffer ({focusedSession.preset.drawdownMode})
-                    </div>
-                    <div className="text-base font-bold text-[#F23645]">
-                      ${Math.max(0, focusedSession.equityUsd - focusedSession.drawdownFloorUsd).toFixed(2)}
-                    </div>
-                    <div className="text-[10px] text-[#8B95A5]">
-                      Floor: ${focusedSession.drawdownFloorUsd.toFixed(0)} · HWM $
-                      {focusedSession.highWaterMarkUsd.toFixed(0)}
-                    </div>
-                  </div>
-
-                  <div className="p-2.5 bg-[#0B0F15] border border-[#263042]">
-                    <div className="text-[9px] text-[#8B95A5] uppercase">Phase-Ziel &amp; Tage</div>
-                    <div className="text-base font-bold text-[#089981]">
-                      ${focusedSession.phaseTargetUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })}
-                    </div>
-                    <div className="text-[10px] text-[#8B95A5]">
-                      Tag {focusedSession.phaseDay}/{focusedSession.preset.maxTradingDays} (Min{' '}
-                      {focusedSession.preset.minTradingDays}) · Fees ${focusedSession.totalFeesPaidUsd.toFixed(2)}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Live Equity & Drawdown Floor Chart + Manual Live-OHLC Order Bar */}
-                <div className="bg-[#0B0F15] border border-[#263042] p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="text-[10px] font-mono text-[#8B95A5]">
-                      LIVE-OHLC EQUITY &amp; FLOOR VERLAUF ·{' '}
-                      <span className="text-[#00E5FF]">Equity</span> ·{' '}
-                      <span className="text-[#F59E0B]">DD-Floor</span> ·{' '}
-                      <span className="text-[#F23645]">Daily-Floor</span> ·{' '}
-                      <span className="text-[#089981]">Phase-Ziel</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 font-mono tabular-nums text-[10px]">
-                      <span className="text-[#8B95A5]">Risk %:</span>
-                      <input
-                        type="number"
-                        min={0.1}
-                        max={5}
-                        step={0.05}
-                        value={manualRiskPct}
-                        onChange={(e) => setManualRiskPct(Math.max(0.1, Number(e.target.value) || 0.5))}
-                        className="w-14 bg-[#07090E] border border-[#263042] px-1.5 py-0.5 text-[#E6EDF3]"
-                      />
-                      <button
-                        type="button"
-                        disabled={liveActionBusy || focusedSession.status !== 'ACTIVE'}
-                        onClick={() => void handleLiveManualOrder('LONG')}
-                        className="px-2.5 py-1 border border-[#089981] bg-[#089981]/20 text-[#089981] font-bold flex items-center gap-1 whitespace-nowrap disabled:opacity-40"
-                      >
-                        <ArrowUpRight className="w-3 h-3" />
-                        <span>LONG MARKET</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={liveActionBusy || focusedSession.status !== 'ACTIVE'}
-                        onClick={() => void handleLiveManualOrder('SHORT')}
-                        className="px-2.5 py-1 border border-[#F23645] bg-[#F23645]/20 text-[#F23645] font-bold flex items-center gap-1 whitespace-nowrap disabled:opacity-40"
-                      >
-                        <ArrowDownRight className="w-3 h-3" />
-                        <span>SHORT MARKET</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <svg viewBox={`0 0 ${LIVE_W} ${LIVE_H}`} className="w-full h-[155px] block bg-[#07090E] border border-[#1E2634]">
-                    <line
-                      x1={PAD_L}
-                      y1={yForCockpit(focusedSession.phaseTargetUsd)}
-                      x2={LIVE_W - PAD_R}
-                      y2={yForCockpit(focusedSession.phaseTargetUsd)}
-                      stroke="#089981"
-                      strokeDasharray="4 2"
-                      strokeWidth="1.2"
-                    />
-                    <text
-                      x={LIVE_W - PAD_R + 4}
-                      y={yForCockpit(focusedSession.phaseTargetUsd) + 3}
-                      fill="#089981"
-                      fontSize="8.5"
-                      fontFamily="JetBrains Mono, monospace"
-                    >
-                      ${Math.round(focusedSession.phaseTargetUsd).toLocaleString('en-US')}
-                    </text>
-
-                    {focusedSession.equityHistory.length > 1 && (
-                      <>
-                        <polyline
-                          fill="none"
-                          stroke="#F23645"
-                          strokeOpacity="0.55"
-                          strokeWidth="1"
-                          strokeDasharray="2 2"
-                          points={focusedSession.equityHistory
-                            .map((pt, idx) => `${xForCockpit(idx).toFixed(1)},${yForCockpit(pt.dailyFloorUsd).toFixed(1)}`)
-                            .join(' ')}
-                        />
-                        <polyline
-                          fill="none"
-                          stroke="#F59E0B"
-                          strokeWidth="1.5"
-                          strokeDasharray="4 2"
-                          points={focusedSession.equityHistory
-                            .map((pt, idx) => `${xForCockpit(idx).toFixed(1)},${yForCockpit(pt.drawdownFloorUsd).toFixed(1)}`)
-                            .join(' ')}
-                        />
-                        <polyline
-                          fill="none"
-                          stroke="#00E5FF"
-                          strokeWidth="2.2"
-                          points={focusedSession.equityHistory
-                            .map((pt, idx) => `${xForCockpit(idx).toFixed(1)},${yForCockpit(pt.equityUsd).toFixed(1)}`)
-                            .join(' ')}
-                        />
-                      </>
-                    )}
-                  </svg>
-                </div>
-
-                {/* Open Live Positions */}
-                <div className="bg-[#0B0F15] border border-[#263042] p-2.5 space-y-1.5">
-                  <div className="text-[10px] font-mono font-bold uppercase text-[#E6EDF3]">
-                    OFFENE LIVE-OHLC POSITIONEN ({focusedSession.openPositions.length})
-                  </div>
-                  {focusedSession.openPositions.length === 0 ? (
-                    <div className="text-[11px] font-mono text-[#8B95A5] py-2">
-                      Keine offenen Positionen. Strategie scannt automatisch jede neue Live-OHLC Kerze —
-                      oder eröffne oben direkt eine manuelle Test-Order.
-                    </div>
-                  ) : (
-                    <table className="w-full text-left border-collapse font-mono tabular-nums text-[11px]">
-                      <thead>
-                        <tr className="border-b border-[#1E2634] text-[10px] text-[#8B95A5]">
-                          <th className="py-1 pr-2">SYMBOL / SIDE</th>
-                          <th className="py-1 pr-2 text-right">ENTRY</th>
-                          <th className="py-1 pr-2 text-right">MARK</th>
-                          <th className="py-1 pr-2 text-right">SL / TP</th>
-                          <th className="py-1 pr-2 text-right">NOTIONAL</th>
-                          <th className="py-1 pr-2 text-right">FLOAT PNL</th>
-                          <th className="py-1 text-right">AKTION</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#1E2634]/60">
-                        {focusedSession.openPositions.map((pos) => (
-                          <tr key={pos.id}>
-                            <td className="py-1.5 pr-2 font-bold">
-                              <span className="text-[#E6EDF3]">{pos.symbol}</span>{' '}
-                              <span className={pos.side === 'LONG' ? 'text-[#089981]' : 'text-[#F23645]'}>
-                                {pos.side}
-                              </span>
-                            </td>
-                            <td className="py-1.5 pr-2 text-right text-[#E6EDF3]">{pos.entryPrice}</td>
-                            <td className="py-1.5 pr-2 text-right text-[#00E5FF]">{pos.currentPrice}</td>
-                            <td className="py-1.5 pr-2 text-right text-[#8B95A5]">
-                              {pos.stopLossPrice} / {pos.takeProfitPrice}
-                            </td>
-                            <td className="py-1.5 pr-2 text-right text-[#E6EDF3]">
-                              ${pos.notionalUsd.toFixed(0)}
-                            </td>
-                            <td
-                              className={`py-1.5 pr-2 text-right font-bold ${
-                                pos.unrealizedPnlUsd >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
-                              }`}
-                            >
-                              {pos.unrealizedPnlUsd >= 0 ? '+' : '-'}$
-                              {Math.abs(pos.unrealizedPnlUsd).toFixed(2)}
-                            </td>
-                            <td className="py-1.5 text-right">
-                              <button
-                                type="button"
-                                disabled={liveActionBusy}
-                                onClick={() => void handleCloseLivePosition(pos.id)}
-                                className="px-2 py-0.5 border border-[#F23645]/60 text-[#F23645] text-[10px] hover:bg-[#F23645]/15"
-                              >
-                                Schließen
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-
-                {/* Live Paper Trade Ledger */}
-                <div className="bg-[#0B0F15] border border-[#263042] p-2.5 space-y-1.5">
-                  <div className="text-[10px] font-mono font-bold uppercase text-[#E6EDF3]">
-                    ABGESCHLOSSENE LIVE-PAPER TRADES ({focusedSession.trades.length})
-                  </div>
-                  {focusedSession.trades.length === 0 ? (
-                    <div className="text-[11px] font-mono text-[#8B95A5] py-2">
-                      Noch keine abgeschlossenen Live-Paper-Trades in dieser Session.
-                    </div>
-                  ) : (
-                    <table className="w-full text-left border-collapse font-mono tabular-nums text-[11px]">
-                      <thead>
-                        <tr className="border-b border-[#1E2634] text-[10px] text-[#8B95A5]">
-                          <th className="py-1 pr-2">ZEIT / PHASE</th>
-                          <th className="py-1 pr-2">SIDE</th>
-                          <th className="py-1 pr-2 text-right">ENTRY → EXIT</th>
-                          <th className="py-1 pr-2 text-right">FEES/SLIP</th>
-                          <th className="py-1 pr-2 text-right">R-MULT</th>
-                          <th className="py-1 pr-2 text-right">NETTO PNL</th>
-                          <th className="py-1 text-right">GRUND</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#1E2634]/60">
-                        {focusedSession.trades.slice(0, 60).map((t) => (
-                          <tr key={t.id}>
-                            <td className="py-1 pr-2 text-[#8B95A5]">
-                              {new Date(t.exitTime).toLocaleTimeString('de-DE')} · P{t.phase}
-                            </td>
-                            <td
-                              className={`py-1 pr-2 font-bold ${
-                                t.side === 'LONG' ? 'text-[#089981]' : 'text-[#F23645]'
-                              }`}
-                            >
-                              {t.side}
-                            </td>
-                            <td className="py-1 pr-2 text-right text-[#E6EDF3]">
-                              {t.entryPrice} → {t.exitPrice}
-                            </td>
-                            <td className="py-1 pr-2 text-right text-[#F59E0B]">
-                              -${t.feesAndSlippageUsd.toFixed(2)}
-                            </td>
-                            <td
-                              className={`py-1 pr-2 text-right font-bold ${
-                                t.rMultiple >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
-                              }`}
-                            >
-                              {t.rMultiple >= 0 ? '+' : ''}
-                              {t.rMultiple.toFixed(2)}R
-                            </td>
-                            <td
-                              className={`py-1 pr-2 text-right font-bold ${
-                                t.netPnlUsd >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
-                              }`}
-                            >
-                              {t.netPnlUsd >= 0 ? '+' : '-'}${Math.abs(t.netPnlUsd).toFixed(2)}
-                            </td>
-                            <td className="py-1 text-right text-[#8B95A5]">{t.exitReason}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </div>
-              </>
-            )}
-
-            {/* Completed Live-Paper History Archive */}
-            {persistentState.history.length > 0 && (
-              <div className="bg-[#0B0F15] border border-[#263042] p-2.5 space-y-1.5">
-                <div className="text-[10px] font-mono font-bold uppercase text-[#8B95A5]">
-                  ARCHIV ABGESCHLOSSENER LIVE-CHALLENGES ({persistentState.history.length})
-                </div>
-                <table className="w-full text-left border-collapse font-mono tabular-nums text-[11px]">
-                  <thead>
-                    <tr className="border-b border-[#1E2634] text-[10px] text-[#8B95A5]">
-                      <th className="py-1 pr-2">CHALLENGE</th>
-                      <th className="py-1 pr-2">STATUS</th>
-                      <th className="py-1 pr-2 text-right">TAGE / TRADES</th>
-                      <th className="py-1 text-right">NETTO-PNL</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#1E2634]/60">
-                    {persistentState.history.slice(0, 20).map((h) => (
-                      <tr key={h.id}>
-                        <td className="py-1 pr-2 text-[#E6EDF3]">
-                          {h.firmName} · {h.challengeName} ({h.symbol} {h.timeframe})
-                        </td>
-                        <td
-                          className={`py-1 pr-2 font-bold ${
-                            h.status === 'PASSED_FUNDED' ? 'text-[#089981]' : 'text-[#F23645]'
-                          }`}
-                        >
-                          {h.status}
-                        </td>
-                        <td className="py-1 pr-2 text-right text-[#8B95A5]">
-                          {h.totalDays}d · {h.tradesCount} Trades
-                        </td>
-                        <td
-                          className={`py-1 text-right font-bold ${
-                            h.netPnlUsd >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
-                          }`}
-                        >
-                          {h.netPnlUsd >= 0 ? '+' : '-'}${Math.abs(h.netPnlUsd).toFixed(2)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+            {openSession ? (
+              <PropChallengeMetricsPage
+                key={openSession.id}
+                session={openSession}
+                strategies={savedStrategies}
+                busy={liveActionBusy}
+                onBack={() => setOpenSessionId(null)}
+                onControl={(action, bot) => void handleLiveControl(action, openSession.id, bot)}
+                onOrder={(side, riskPct, targetR) => void handleLiveManualOrder(openSession.id, side, riskPct, targetR)}
+                onClosePosition={(positionId) => void handleCloseLivePosition(openSession.id, positionId)}
+              />
+            ) : (
+              <PropChallengeOverview
+                sessions={liveSessions}
+                history={persistentState.history}
+                busy={liveActionBusy}
+                onOpen={setOpenSessionId}
+                onRemove={(id) => void handleLiveControl('REMOVE', id)}
+                onNew={() => setIsLaunchPanelOpen(true)}
+              />
             )}
           </div>
         )}

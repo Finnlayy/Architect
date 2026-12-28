@@ -51,7 +51,6 @@ interface ChartObjectTreePanelProps {
   onToggleDrawingVisible: (id: string) => void;
   onToggleDrawingLocked: (id: string) => void;
   onDeleteDrawing: (id: string) => void;
-  onQuickAddBlueprintDrawing: () => void;
   onClose: () => void;
 }
 
@@ -75,7 +74,6 @@ export const ChartObjectTreePanel: React.FC<ChartObjectTreePanelProps> = React.m
   onToggleDrawingVisible,
   onToggleDrawingLocked,
   onDeleteDrawing,
-  onQuickAddBlueprintDrawing,
   onClose,
 }) => {
   const styleLabel =
@@ -308,19 +306,10 @@ export const ChartObjectTreePanel: React.FC<ChartObjectTreePanelProps> = React.m
               <PenTool className="w-2.5 h-2.5" />
               Zeichnungen ({drawings.length})
             </span>
-            <button
-              type="button"
-              onClick={onQuickAddBlueprintDrawing}
-              title="Aktives Werkzeug als Eintrag testen"
-              className="px-1 py-0.5 text-[9px] text-[#00E5FF] hover:bg-[#00E5FF]/10 flex items-center gap-0.5 cursor-pointer"
-            >
-              <Plus className="w-2.5 h-2.5" />
-              <span>Test-Eintrag</span>
-            </button>
           </div>
           {drawings.length === 0 ? (
             <div className="px-2 py-1.5 bg-[#07090E] border border-[#1B2230]/70 text-[9px] text-[#64748B] leading-relaxed">
-              Keine Zeichnungen abgelegt. Wähle links ein Werkzeug — interaktive Canvas-Engine ist per Schnittstelle fürs Remix vorbereitet.
+              Noch keine Zeichnungen. Wähle links ein Werkzeug und klicke in den Chart.
             </div>
           ) : (
             <div className="space-y-1">
@@ -340,7 +329,7 @@ export const ChartObjectTreePanel: React.FC<ChartObjectTreePanelProps> = React.m
                         className="w-2 h-0.5 shrink-0"
                         style={{ backgroundColor: d.color }}
                       />
-                      <span className="truncate">{d.label}</span>
+                      <span className="truncate">{d.text ? `${d.label}: ${d.text}` : d.label}</span>
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0">
                       <button

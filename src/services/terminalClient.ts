@@ -1,3 +1,5 @@
+import type { PineParamRange } from '../engine/pineParameterGrid';
+import type { LossLimits } from '../engine/propLimitCheck';
 import {
   TimeframeId,
   DataProviderId,
@@ -5,6 +7,7 @@ import {
   OHLCVCandle,
   ProviderAttemptTrace,
   PineLiveSession,
+  PineOptimizeJob,
   StrategyDefinition,
   BacktestResult,
   ScreenerScheduleStatus,
@@ -1283,3 +1286,26 @@ async function pineLiveRequest(path: string, body?: unknown): Promise<PineLiveSe
 export const fetchPineLive = (strategyId: string) => pineLiveRequest(encodeURIComponent(strategyId));
 export const startPineLive = (strategy: StrategyDefinition) => pineLiveRequest('start', { strategy });
 export const stopPineLive = (strategyId: string) => pineLiveRequest('stop', { strategyId });
+
+async function pineOptimizeRequest(path: string, body?: unknown): Promise<PineOptimizeJob> {
+  const res = await fetch(`/api/pine/optimize${path}`, body ? {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  } : undefined);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.success) {
+    throw Object.assign(new Error(data.error || 'Optimierung nicht erreichbar.'), { gone: res.status === 404 });
+  }
+  return data.job;
+}
+
+export const startPineOptimize = (request: {
+  strategy: StrategyDefinition;
+  ranges: PineParamRange[];
+  maxRuns: number;
+  customCandles?: OHLCVCandle[];
+  limits?: LossLimits;
+}) => pineOptimizeRequest('', request);
+export const fetchPineOptimize = (id: string) => pineOptimizeRequest(`/${encodeURIComponent(id)}`);
+export const cancelPineOptimize = (id: string) => pineOptimizeRequest(`/${encodeURIComponent(id)}/cancel`, {});
