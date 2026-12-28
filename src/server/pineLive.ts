@@ -4,6 +4,7 @@ import {
   DataProviderId,
   DataSourceQuality,
   OHLCVCandle,
+  PineInputValue,
   PineLiveSession,
   PineLiveTrade,
   StrategyDefinition,
@@ -32,7 +33,7 @@ const STORE_PATH = path.resolve(process.cwd(), '.omega_pine_live.json');
 const MAX_CANDLES = 10_000;
 const LIVE_TIMEOUT_MS = 120_000;
 
-interface StoredSession extends PineLiveSession {
+export interface StoredSession extends PineLiveSession {
   /** Empty for the built-in logic, which runs with the settings saved in `builtin`. */
   source: string;
   builtin?: StrategyDefinition;
@@ -43,6 +44,10 @@ interface StoredSession extends PineLiveSession {
   tradeFrom: number;
   candles: OHLCVCandle[];
   lastPrice: number;
+  /** Equity of the script after its last run. */
+  equity?: number;
+  /** Names and values of the script's inputs, for display. */
+  inputList?: { title: string; value: PineInputValue }[];
   /** Prices of other symbols as the script saw them. They stay as they are, like the session's candles. */
   symbolBars?: SymbolBars;
   /** Open of the bar the last run filled orders at. The exchange may still correct it afterwards. */
@@ -55,7 +60,7 @@ async function runLogic(
   builtin: StrategyDefinition | undefined,
   candles: OHLCVCandle[],
   opts: Parameters<typeof executePine>[2] & { now: number }
-): Promise<{ raw: Pick<RawPineResult, 'strategy'>; closedCandles: OHLCVCandle[] }> {
+): Promise<{ raw: Pick<RawPineResult, 'strategy'> & Partial<Pick<RawPineResult, 'inputs'>>; closedCandles: OHLCVCandle[] }> {
   if (!builtin) return executePine(source, candles, opts);
   const closedCandles = candles.filter((c) => c.time + PINE_TIMEFRAMES[opts.timeframe].ms <= opts.now);
   if (closedCandles.length < 40) throw new Error('Zu wenige abgeschlossene Kerzen für die Strategie.');
@@ -162,7 +167,7 @@ const slim = (c: OHLCVCandle): OHLCVCandle => ({
 export function getPineLiveSession(strategyId: string): PineLiveSession | null {
   const s = store().get(sanitizeStrategyId(strategyId));
   if (!s) return null;
-  const { source: _s, builtin: _b, inputs: _i, candles: _c, initialCapital: _k, provider: _p, lastPrice: _l, tradeFrom: _t, fillBar: _f, symbolBars: _y, ...view } = s;
+  const { source: _s, builtin: _b, inputs: _i, candles: _c, initialCapital: _k, provider: _p, lastPrice: _l, tradeFrom: _t, fillBar: _f, symbolBars: _y, equity: _q, inputList: _n, ...view } = s;
   return view;
 }
 
@@ -230,18 +235,14 @@ function applyRun(s: StoredSession, raw: Pick<RawPineResult, 'strategy'>): void 
   s.trades = next;
 }
 
-export async function startPineLive(
+/** Checks a strategy on real prices and freezes it as a session. Stores nothing and books nothing. */
+export async function createPineSession(
   strategy: StrategyDefinition,
   fetchCandles: FetchCandles,
   now = Date.now()
-): Promise<PineLiveSession> {
+): Promise<StoredSession> {
   const source = strategy.pineSource?.trim() || '';
   const builtin = source ? undefined : (JSON.parse(JSON.stringify(strategy)) as StrategyDefinition);
-  if (store().get(sanitizeStrategyId(strategy.id))?.running) throw new Error('Diese Strategie läuft bereits.');
-  const book = getOrCreateStrategyPaperBook(strategy.id);
-  if (book.positions.length) {
-    throw new Error('Im Papier-Konto dieser Strategie sind noch Positionen offen. Bitte zuerst schließen.');
-  }
   const data = await fetchCandles(strategy.symbol, strategy.timeframe, strategy.lookbackBars || 300);
   if (data.isSynthetic) throw new Error('Keine echten Marktdaten verfügbar. Die Strategie wurde nicht gestartet.');
   const symbolBars: SymbolBars = {};
@@ -255,7 +256,7 @@ export async function startPineLive(
   });
   if (!raw.strategy) throw new Error('Das Skript ist ein Indikator. Nur strategy()-Skripte können handeln.');
   const lastClosed = closedCandles[closedCandles.length - 1].time;
-  const session: StoredSession = {
+  return {
     strategyId: strategy.id,
     strategyName: strategy.name,
     symbol: data.symbol,
@@ -277,7 +278,22 @@ export async function startPineLive(
     candles: closedCandles.map(slim),
     symbolBars,
     lastPrice: data.candles[data.candles.length - 1].close,
+    equity: raw.strategy.equity,
+    inputList: raw.inputs?.map((m) => ({ title: m.title, value: strategy.pineInputs?.[m.id] ?? m.defval })),
   };
+}
+
+export async function startPineLive(
+  strategy: StrategyDefinition,
+  fetchCandles: FetchCandles,
+  now = Date.now()
+): Promise<PineLiveSession> {
+  if (store().get(sanitizeStrategyId(strategy.id))?.running) throw new Error('Diese Strategie läuft bereits.');
+  const book = getOrCreateStrategyPaperBook(strategy.id);
+  if (book.positions.length) {
+    throw new Error('Im Papier-Konto dieser Strategie sind noch Positionen offen. Bitte zuerst schließen.');
+  }
+  const session = await createPineSession(strategy, fetchCandles, now);
   store().set(sanitizeStrategyId(strategy.id), session);
   persist();
   saveStrategyPaperBook(applyLiveToBook(book));
@@ -307,7 +323,10 @@ export function stopPineLive(
   return getPineLiveSession(strategyId);
 }
 
-async function tickSession(s: StoredSession, fetchCandles: FetchCandles, now: number): Promise<boolean> {
+/** The strategy itself is fine, only its candles can't be continued. */
+const restartNeeded = (message: string) => Object.assign(new Error(message), { restart: true });
+
+export async function tickSession(s: StoredSession, fetchCandles: FetchCandles, now: number): Promise<boolean> {
   const tfMs = PINE_TIMEFRAMES[s.timeframe].ms;
   if (now < s.lastBarTime + 2 * tfMs) return false; // no newly closed bar yet
   const missing = Math.ceil((now - s.lastBarTime) / tfMs);
@@ -323,10 +342,10 @@ async function tickSession(s: StoredSession, fetchCandles: FetchCandles, now: nu
   // Fills happen at the open of the bar that is forming now, so wait until the exchange has it.
   if (!fresh.length || forming.time + tfMs <= now) return false;
   if (!closed.some((c) => c.time === s.lastBarTime)) {
-    throw new Error('Die App war zu lange aus, es fehlen Kerzen. Bitte die Strategie neu starten.');
+    throw restartNeeded('Die App war zu lange aus, es fehlen Kerzen. Bitte die Strategie neu starten.');
   }
   if (s.candles.length + fresh.length > MAX_CANDLES) {
-    throw new Error(`Grenze von ${MAX_CANDLES} Kerzen erreicht. Bitte die Strategie neu starten.`);
+    throw restartNeeded(`Grenze von ${MAX_CANDLES} Kerzen erreicht. Bitte die Strategie neu starten.`);
   }
   const candles = [...s.candles, ...fresh.map((c) => withFillOpen(s, slim(c)))];
   const symbolBars: SymbolBars = {};
@@ -341,6 +360,7 @@ async function tickSession(s: StoredSession, fetchCandles: FetchCandles, now: nu
   if (!s.running) return false; // stopped while the script was running
   s.lastPrice = forming.close; // also the closing price if applyRun stops the session
   applyRun(s, raw);
+  s.equity = raw.strategy?.equity;
   s.candles = candles;
   s.symbolBars = symbolBars;
   s.lastBarTime = candles[candles.length - 1].time;
@@ -348,6 +368,15 @@ async function tickSession(s: StoredSession, fetchCandles: FetchCandles, now: nu
   s.lastError = null;
   return true;
 }
+
+/** Marks failed downloads, so that they are tried again instead of stopping the strategy. */
+export const retryable = (fetchCandles: FetchCandles): FetchCandles => async (...args) => {
+  try {
+    return await fetchCandles(...args);
+  } catch (err: any) {
+    throw Object.assign(new Error(err?.message || 'Marktdaten nicht erreichbar.'), { retry: true });
+  }
+};
 
 /** Checks every running session for a newly closed bar. Returns the ids that changed. */
 export async function tickPineLive(fetchCandles: FetchCandles, now = Date.now()): Promise<string[]> {
@@ -357,13 +386,7 @@ export async function tickPineLive(fetchCandles: FetchCandles, now = Date.now())
     try {
       const updated = await tickSession(
         s,
-        async (...args) => {
-          try {
-            return await fetchCandles(...args);
-          } catch (err: any) {
-            throw Object.assign(new Error(err?.message || 'Marktdaten nicht erreichbar.'), { retry: true });
-          }
-        },
+        retryable(fetchCandles),
         now
       );
       if (updated) {

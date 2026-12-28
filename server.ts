@@ -192,7 +192,9 @@ import {
   openManualLivePaperOrder,
   closeLivePaperPositionById,
   tickLivePaperChallenge,
+  tickChallengeBots,
 } from './src/server/propFirmLiveEngine.ts';
+import type { ChallengeAction } from './src/server/propChallengeLedger.ts';
 import {
   CTRADER_SESSION_COOKIE_NAME,
   CTRADER_STATE_COOKIE_NAME,
@@ -5873,7 +5875,7 @@ app.delete('/api/prop-firm/setups/:id', (req: Request, res: Response) => {
 
 app.post('/api/prop-firm/live/start', async (req: Request, res: Response) => {
   try {
-    const { preset, strategy, setupId, setupLabel, autoTradeEnabled } = req.body || {};
+    const { preset, strategy, bot, setupId, setupLabel, autoTradeEnabled } = req.body || {};
     if (!preset || typeof preset !== 'object') {
       return res.status(400).json({ success: false, error: 'Prop-Firm Preset fehlt.' });
     }
@@ -5881,6 +5883,7 @@ app.post('/api/prop-firm/live/start', async (req: Request, res: Response) => {
       {
         preset,
         strategy: strategy && typeof strategy === 'object' ? strategy : {},
+        bot,
         setupId: typeof setupId === 'string' ? setupId : undefined,
         setupLabel: typeof setupLabel === 'string' ? setupLabel : undefined,
         autoTradeEnabled: typeof autoTradeEnabled === 'boolean' ? autoTradeEnabled : true,
@@ -5897,24 +5900,25 @@ app.post('/api/prop-firm/live/control', async (req: Request, res: Response) => {
   try {
     const action = req.body?.action;
     const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
-    const allowed = ['PAUSE', 'RESUME', 'RESET', 'TOGGLE_AUTO', 'CLEAR_ACTIVE', 'REMOVE'];
+    const allowed = ['PAUSE', 'RESUME', 'RESET', 'TOGGLE_AUTO', 'CLEAR_ACTIVE', 'REMOVE', 'DETACH_BOT', 'ATTACH_BOT', 'ABANDON'];
     if (typeof action !== 'string' || !allowed.includes(action)) {
       return res.status(400).json({ success: false, error: 'Ungültige Live-Challenge Aktion.' });
     }
     const state = await controlLivePaperChallenge(
-      action as 'PAUSE' | 'RESUME' | 'RESET' | 'TOGGLE_AUTO' | 'CLEAR_ACTIVE' | 'REMOVE',
+      action as ChallengeAction,
       sessionId,
-      getKrakenMarketPrice
+      getKrakenMarketPrice,
+      req.body?.bot
     );
     res.json({ success: true, state });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err?.message || 'Aktion fehlgeschlagen.' });
+    res.status(err?.status || 400).json({ success: false, error: err?.message || 'Aktion fehlgeschlagen.' });
   }
 });
 
 app.post('/api/prop-firm/live/order', async (req: Request, res: Response) => {
   try {
-    const { sessionId, side, riskPct, tpRMultiple } = req.body || {};
+    const { sessionId, side, riskPct, tpRMultiple, requestId } = req.body || {};
     if (side !== 'LONG' && side !== 'SHORT') {
       return res.status(400).json({ success: false, error: 'Order-Richtung muss LONG oder SHORT sein.' });
     }
@@ -5924,12 +5928,13 @@ app.post('/api/prop-firm/live/order', async (req: Request, res: Response) => {
         side,
         riskPct: typeof riskPct === 'number' ? riskPct : undefined,
         tpRMultiple: typeof tpRMultiple === 'number' ? tpRMultiple : undefined,
+        requestId: typeof requestId === 'string' ? requestId.slice(0, 80) : undefined,
       },
       getKrakenMarketPrice
     );
     res.json({ success: true, state });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err?.message || 'Order fehlgeschlagen.' });
+    res.status(err?.status || 400).json({ success: false, error: err?.message || 'Order fehlgeschlagen.' });
   }
 });
 
@@ -5943,7 +5948,7 @@ app.post('/api/prop-firm/live/close', async (req: Request, res: Response) => {
     const state = await closeLivePaperPositionById(positionId, sessionId, getKrakenMarketPrice);
     res.json({ success: true, state });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err?.message || 'Schließen fehlgeschlagen.' });
+    res.status(err?.status || 400).json({ success: false, error: err?.message || 'Schließen fehlgeschlagen.' });
   }
 });
 
@@ -6347,6 +6352,20 @@ async function startServer() {
       })
       .finally(() => {
         isPineLiveBusy = false;
+      });
+  }, 10000);
+
+  // Bots of the prop-firm challenges, apart from the rule watcher because a script can take long
+  let isChallengeBotsBusy = false;
+  setInterval(() => {
+    if (isChallengeBotsBusy) return;
+    isChallengeBotsBusy = true;
+    tickChallengeBots(getKrakenMarketPrice)
+      .catch((err) => {
+        console.warn('[PropFirm Bots] Tick Warnung:', err?.message || err);
+      })
+      .finally(() => {
+        isChallengeBotsBusy = false;
       });
   }, 10000);
 

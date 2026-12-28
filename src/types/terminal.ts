@@ -1349,15 +1349,19 @@ export interface LivePaperPosition {
   entryTime: number;
   entryPrice: number;
   currentPrice: number;
-  stopLossPrice: number;
-  takeProfitPrice: number;
+  /** Trades of a strategy have none here, the strategy itself decides the exit. */
+  stopLossPrice: number | null;
+  takeProfitPrice: number | null;
   quantity: number;
   notionalUsd: number;
-  riskPct: number;
+  riskPct: number | null;
   entryFeeUsd: number;
   unrealizedPnlUsd: number;
   worstIntraBarEquityDropUsd: number;
   reason: string;
+  /** Bot run and entry that opened the trade. Missing for trades by hand and the old logic. */
+  runId?: string;
+  entryId?: string;
 }
 
 export interface LivePaperTradeLog {
@@ -1374,9 +1378,14 @@ export interface LivePaperTradeLog {
   grossPnlUsd: number;
   feesAndSlippageUsd: number;
   netPnlUsd: number;
-  rMultiple: number;
-  exitReason: 'TP' | 'SL' | 'MANUAL' | 'RULE_BREACH' | 'PHASE_COMPLETE';
+  /** null when the trade had no stop. */
+  rMultiple: number | null;
+  exitReason:
+    | 'TP' | 'SL' | 'MANUAL' | 'RULE_BREACH' | 'PHASE_COMPLETE'
+    | 'STRATEGY' | 'STRATEGY_STOPPED' | 'CHALLENGE_ENDED';
   equityAfterUsd: number;
+  source?: 'STRATEGY' | 'MANUAL';
+  entryReason?: string;
 }
 
 export interface LivePaperEquitySnapshot {
@@ -1393,10 +1402,35 @@ export type LivePaperChallengeStatus =
   | 'PASSED_FUNDED'
   | 'FAILED_DAILY_LOSS'
   | 'FAILED_MAX_DRAWDOWN'
-  | 'TIMED_OUT';
+  | 'TIMED_OUT'
+  | 'ABANDONED'
+  | 'RESET_NEW_ATTEMPT';
+
+/** The bot that trades a challenge right now: a frozen copy of a strategy. */
+export interface ChallengeBot {
+  runId: string;
+  strategyId: string;
+  strategyName: string;
+  isScript: boolean;
+  inputs: { title: string; value: PineInputValue }[];
+  attachedAt: number;
+  /** Quantity on the challenge account per unit of the strategy. */
+  sizeFactor: number;
+  /** What has been booked per entry of the strategy. Not sent to the browser. */
+  booked?: Record<string, { quantity: number; closed: number; skipped?: boolean }>;
+  /** Waiting, e.g. for prices. */
+  lastError?: string | null;
+  stoppedReason?: string;
+}
 
 export interface LivePaperChallengeSession {
   id: string;
+  /** Missing on challenges from before strategies ran for real. */
+  engine?: 'STRATEGY';
+  run?: ChallengeBot | null;
+  events?: { time: number; text: string }[];
+  /** Ids of the last orders by hand, against double clicks. */
+  requestIds?: string[];
   setupId?: string;
   setupLabel?: string;
   preset: PropFirmPreset;
