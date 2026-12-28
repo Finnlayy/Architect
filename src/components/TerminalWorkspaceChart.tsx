@@ -66,6 +66,8 @@ import {
 import { fetchTensorLoopState } from '../services/tensorLoopClient';
 import type { TensorLoopStateResponse } from '../shared/tensorLoopContracts';
 import { PionexDrawingToolbar } from '../features/lwc-chart/PionexDrawingToolbar';
+import { toolLabel } from '../features/lwc-chart/ChartDrawingLayer';
+import { setDrawings, useDrawings } from '../features/lwc-chart/drawingStore';
 import {
   ChartObjectTreePanel,
   type ObjectTreeIndicatorEntry,
@@ -82,7 +84,7 @@ import {
   PIONEX_INDICATOR_CATALOG,
   mapPendingConfirmationsToChartMarkers,
   mapTensorSamplesToChartMarkers,
-  type ChartDrawingObject,
+  type DrawingStampKind,
   type ChartPriceBasis,
   type DrawingToolId,
   type DrawingToolbarFlags,
@@ -207,6 +209,13 @@ function calcEMA(values: number[], period: number): number[] {
   }
   return ema;
 }
+
+const STAMP_OPTIONS: { kind: DrawingStampKind; icon: string; title: string }[] = [
+  { kind: 'arrow_up', icon: '▲', title: 'Pfeil hoch' },
+  { kind: 'arrow_down', icon: '▼', title: 'Pfeil runter' },
+  { kind: 'dot', icon: '●', title: 'Punkt' },
+  { kind: 'star', icon: '★', title: 'Stern' },
+];
 
 export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = React.memo(({
   symbol,
@@ -439,7 +448,8 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
     drawingsLocked: false,
     drawingsVisible: true,
   });
-  const [drawings, setDrawings] = useState<ChartDrawingObject[]>([]);
+  const [stampKind, setStampKind] = useState<DrawingStampKind>('arrow_up');
+  const drawings = useDrawings(symbol);
   const [objectTreeOpen, setObjectTreeOpen] = useState<boolean>(false);
 
   // Sub-Design D: Pionex Chart Style, Indicators Modal & Mark/Last Price State
@@ -1261,49 +1271,13 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
     setDrawingFlags((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
-  const resolveToolLabel = useCallback((toolId: DrawingToolId): string => {
-    if (toolId === 'ruler_measure') return 'Lineal (Messung)';
-    if (toolId === 'zoom_in') return 'Zoom-In Bereich';
-    for (const g of PIONEX_DRAWING_TOOL_GROUPS) {
-      const sub = g.subTools.find((s) => s.id === toolId);
-      if (sub) return sub.label;
-    }
-    return toolId;
+  // After a drawing, or with Esc, the last used cursor comes back
+  const lastCursorRef = useRef<DrawingToolId>('cursor_crosshair');
+  const handleSelectDrawingTool = useCallback((tool: DrawingToolId) => {
+    if (tool.startsWith('cursor_')) lastCursorRef.current = tool;
+    setActiveDrawingTool(tool);
   }, []);
-
-  const handleQuickAddBlueprintDrawing = useCallback(() => {
-    const toolToUse: DrawingToolId = activeDrawingTool.startsWith('cursor_')
-      ? 'trend_line'
-      : activeDrawingTool;
-    const lastBar = sanitizedLwcBars[sanitizedLwcBars.length - 1];
-    const labelBase = resolveToolLabel(toolToUse);
-    const next: ChartDrawingObject = {
-      id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      toolId: toolToUse,
-      label: `${labelBase} #${drawings.length + 1}`,
-      symbol,
-      timeframe,
-      anchors: lastBar
-        ? [{ timeSec: Number(lastBar.time), price: lastBar.close }]
-        : [],
-      color: '#00E5FF',
-      visible: true,
-      locked: false,
-      createdAtMs: Date.now(),
-    };
-    setDrawings((prev) => [next, ...prev]);
-    if (!drawingFlags.stayInDrawingMode) {
-      setActiveDrawingTool('cursor_crosshair');
-    }
-  }, [
-    activeDrawingTool,
-    sanitizedLwcBars,
-    resolveToolLabel,
-    drawings.length,
-    symbol,
-    timeframe,
-    drawingFlags.stayInDrawingMode,
-  ]);
+  const handleDrawingToolDone = useCallback(() => setActiveDrawingTool(lastCursorRef.current), []);
 
   const indicatorActiveMap = useMemo<Record<string, boolean>>(
     () => ({
@@ -2191,21 +2165,31 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
             {!activeDrawingTool.startsWith('cursor_') && (
               <div className="flex items-center gap-1.5">
                 <span className="text-[#00E5FF]">
-                  Werkzeug: <strong>{resolveToolLabel(activeDrawingTool)}</strong>
+                  Werkzeug: <strong>{toolLabel(activeDrawingTool)}</strong>
                 </span>
                 {drawingFlags.magnetEnabled && (
                   <span className="px-1 border border-[#F59E0B]/50 text-[#F59E0B]">MAGNET</span>
                 )}
+                {activeDrawingTool === 'marker_stamp' &&
+                  STAMP_OPTIONS.map((o) => (
+                    <button
+                      key={o.kind}
+                      type="button"
+                      onClick={() => setStampKind(o.kind)}
+                      aria-pressed={stampKind === o.kind}
+                      title={o.title}
+                      className={`px-1.5 py-0.5 border cursor-pointer ${
+                        stampKind === o.kind
+                          ? 'border-[#00E5FF]/50 bg-[#00E5FF]/10 text-[#00E5FF]'
+                          : 'border-[#1B2230] text-[#8B95A5] hover:text-[#E6EDF3]'
+                      }`}
+                    >
+                      {o.icon}
+                    </button>
+                  ))}
                 <button
                   type="button"
-                  onClick={handleQuickAddBlueprintDrawing}
-                  className="px-1.5 py-0.5 border border-[#00E5FF]/50 bg-[#00E5FF]/10 text-[#00E5FF] hover:bg-[#00E5FF]/20 cursor-pointer"
-                >
-                  + Im Object-Tree testen
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveDrawingTool('cursor_crosshair')}
+                  onClick={handleDrawingToolDone}
                   className="px-1.5 py-0.5 border border-[#1B2230] text-[#8B95A5] hover:text-[#E6EDF3] cursor-pointer"
                 >
                   Esc
@@ -2220,11 +2204,12 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
         {!broadcastMode && viewMode === 'PRICE' && (
           <PionexDrawingToolbar
             activeTool={activeDrawingTool}
-            onSelectTool={setActiveDrawingTool}
+            onSelectTool={handleSelectDrawingTool}
+            onLeaveTool={handleDrawingToolDone}
             flags={drawingFlags}
             onToggleFlag={handleToggleDrawingFlag}
             drawingsCount={drawings.length}
-            onClearAllDrawings={() => setDrawings([])}
+            onClearAllDrawings={() => setDrawings(symbol, () => [])}
           />
         )}
 
@@ -2281,6 +2266,16 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
               compactMode={broadcastMode || effectiveHostProfile === 'LIVESTREAM'}
               showCenterQuote={showCenterQuote}
               resetSignal={lwcResetSignal}
+              drawing={
+                broadcastMode
+                  ? undefined
+                  : {
+                      tool: activeDrawingTool,
+                      flags: drawingFlags,
+                      stamp: stampKind,
+                      onToolDone: handleDrawingToolDone,
+                    }
+              }
               onRangeChange={handleLwcRangeChange}
               onCrosshairReadout={setLwcReadout}
               chartStyle={chartStyle}
@@ -2383,19 +2378,18 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
             drawings={drawings}
             drawingsVisible={drawingFlags.drawingsVisible}
             onToggleDrawingVisible={(id) =>
-              setDrawings((prev) =>
+              setDrawings(symbol, (prev) =>
                 prev.map((d) => (d.id === id ? { ...d, visible: !d.visible } : d))
               )
             }
             onToggleDrawingLocked={(id) =>
-              setDrawings((prev) =>
+              setDrawings(symbol, (prev) =>
                 prev.map((d) => (d.id === id ? { ...d, locked: !d.locked } : d))
               )
             }
             onDeleteDrawing={(id) =>
-              setDrawings((prev) => prev.filter((d) => d.id !== id))
+              setDrawings(symbol, (prev) => prev.filter((d) => d.id !== id))
             }
-            onQuickAddBlueprintDrawing={handleQuickAddBlueprintDrawing}
             onClose={() => setObjectTreeOpen(false)}
           />
         )}

@@ -672,6 +672,8 @@ export interface DrawingToolbarFlags {
   drawingsVisible: boolean;
 }
 
+export type DrawingStampKind = 'arrow_up' | 'arrow_down' | 'dot' | 'star';
+
 export interface ChartDrawingAnchor {
   timeSec: number;
   price: number;
@@ -688,36 +690,10 @@ export interface ChartDrawingObject {
   visible: boolean;
   locked: boolean;
   note?: string;
+  /** Content of text_note and text_callout. */
+  text?: string;
+  stamp?: DrawingStampKind;
   createdAtMs: number;
-}
-
-export interface DrawingCanvasEngineContract {
-  /**
-   * @todo [MAX-REASONING] INTERACTIVE CHART DRAWING CANVAS ENGINE
-   * PSEUDOCODE:
-   * 1. Mount a transparent pointer overlay aligned 1:1 with Pane 1 plot bounds.
-   *    - When `activeTool` starts with `'cursor_'`, set `pointer-events: none` so LWC pan/zoom is native.
-   *    - For any drawing tool or `'ruler_measure'` / `'zoom_in'`, capture pointer events cleanly.
-   * 2. Coordinate conversion & Magnet Mode:
-   *    - Convert `(clientX, clientY)` -> `(timeSec, price)` via `timeScale().coordinateToTime(x)` and
-   *      `candleSeries.coordinateToPrice(y)`.
-   *    - If `flags.magnetEnabled`: inspect nearest candle at `timeSec` and snap `price` to closest of
-   *      `[open, high, low, close]` when vertical pixel delta <= 12px.
-   * 3. Multi-point placement & rendering:
-   *    - 2-point tools (`trend_line`, `fib_retracement`, `pattern_rectangle`, `ruler_measure`):
-   *      pointerdown sets anchor[0], pointermove previews anchor[1], second pointerdown commits object.
-   *    - `position_long` / `position_short`: single click places Entry + default 1:2 SL/TP handles;
-   *      compute live Risk/Reward ratio, ΔPrice, and Δ% inside draggable handles.
-   *    - `brush` / `highlighter`: sample polyline points every >= 4px into `anchors[]`.
-   *    - Unless `flags.stayInDrawingMode` is true, automatically reset `activeTool` to `'cursor_crosshair'`.
-   * 4. Selection, Hit-Testing, Lock & Persistence:
-   *    - Respect `flags.drawingsLocked` and per-object `obj.locked` / `obj.visible`.
-   *    - Persist drawings per `symbol` in `localStorage` (`omega_chart_drawings_v1`) so switching
-   *      timeframes preserves chart annotations accurately in `{ timeSec, price }` world coordinates.
-   */
-  commitDrawing: (drawing: ChartDrawingObject) => void;
-  deleteDrawing: (drawingId: string) => void;
-  clearAllDrawings: () => void;
 }
 
 /* ----------------------------------------------------------------------------

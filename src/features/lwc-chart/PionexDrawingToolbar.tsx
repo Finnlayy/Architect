@@ -25,10 +25,21 @@ import {
   type DrawingToolId,
   type DrawingToolbarFlags,
 } from './proChartContracts';
+import { isTypingTarget } from './ChartDrawingLayer';
+
+// By key position, because Alt changes the letter on some keyboards
+const SHORTCUTS: Record<string, DrawingToolId> = {
+  KeyT: 'trend_line',
+  KeyH: 'trend_horizontal',
+  KeyV: 'trend_vertical',
+  KeyF: 'fib_retracement',
+};
 
 interface PionexDrawingToolbarProps {
   activeTool: DrawingToolId;
   onSelectTool: (tool: DrawingToolId) => void;
+  /** Puts the active tool away, back to the last used cursor. */
+  onLeaveTool: () => void;
   flags: DrawingToolbarFlags;
   onToggleFlag: (key: keyof DrawingToolbarFlags) => void;
   drawingsCount: number;
@@ -107,6 +118,7 @@ const ToolHoverCard: React.FC<{ content: ToolTooltipContent; alignBottom?: boole
 export const PionexDrawingToolbar: React.FC<PionexDrawingToolbarProps> = React.memo(({
   activeTool,
   onSelectTool,
+  onLeaveTool,
   flags,
   onToggleFlag,
   drawingsCount,
@@ -119,7 +131,7 @@ export const PionexDrawingToolbar: React.FC<PionexDrawingToolbarProps> = React.m
   const railRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const onOutside = (e: MouseEvent) => {
+    const onOutside = (e: PointerEvent) => {
       if (railRef.current && !railRef.current.contains(e.target as Node)) {
         setOpenFlyoutGroup(null);
         setConfirmTrash(false);
@@ -134,17 +146,25 @@ export const PionexDrawingToolbar: React.FC<PionexDrawingToolbarProps> = React.m
         setHoveredKey(null);
         setHoveredSubId(null);
         if (!activeTool.startsWith('cursor_')) {
-          onSelectTool('cursor_crosshair');
+          onLeaveTool();
         }
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !isTypingTarget(e.target)) {
+        const tool = SHORTCUTS[e.code];
+        if (!tool) return;
+        e.preventDefault();
+        onSelectTool(tool);
       }
     };
-    document.addEventListener('mousedown', onOutside);
+    // Capture phase: the chart stops the event while a tool is active
+    document.addEventListener('pointerdown', onOutside, true);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('pointerdown', onOutside, true);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [activeTool, onSelectTool]);
+  }, [activeTool, onSelectTool, onLeaveTool]);
 
   const isGroupActive = (group: DrawingToolGroupDef) =>
     group.subTools.some((st) => st.id === activeTool);
@@ -152,7 +172,7 @@ export const PionexDrawingToolbar: React.FC<PionexDrawingToolbarProps> = React.m
   return (
     <div
       ref={railRef}
-      className="relative z-30 w-[38px] shrink-0 bg-[#0B0F17] border-r border-[#1B2230] flex flex-col items-center py-1.5 gap-0.5 select-none"
+      className="relative z-40 w-[38px] shrink-0 bg-[#0B0F17] border-r border-[#1B2230] flex flex-col items-center py-1.5 gap-0.5 select-none"
       aria-label="TradingView / Pionex Zeichentools"
       onMouseLeave={() => {
         setHoveredKey(null);
@@ -286,7 +306,7 @@ export const PionexDrawingToolbar: React.FC<PionexDrawingToolbarProps> = React.m
           onFocus={() => setHoveredKey('ruler_measure')}
           onBlur={() => setHoveredKey((k) => (k === 'ruler_measure' ? null : k))}
           onClick={() => {
-            onSelectTool(activeTool === 'ruler_measure' ? 'cursor_crosshair' : 'ruler_measure');
+            activeTool === 'ruler_measure' ? onLeaveTool() : onSelectTool('ruler_measure');
             setOpenFlyoutGroup(null);
           }}
           aria-label="Lineal"
@@ -318,7 +338,7 @@ export const PionexDrawingToolbar: React.FC<PionexDrawingToolbarProps> = React.m
           onFocus={() => setHoveredKey('zoom_in')}
           onBlur={() => setHoveredKey((k) => (k === 'zoom_in' ? null : k))}
           onClick={() => {
-            onSelectTool(activeTool === 'zoom_in' ? 'cursor_crosshair' : 'zoom_in');
+            activeTool === 'zoom_in' ? onLeaveTool() : onSelectTool('zoom_in');
             setOpenFlyoutGroup(null);
           }}
           aria-label="Zoom-In"
