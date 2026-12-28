@@ -589,10 +589,9 @@ function buildCcxtCandidateSymbols(
       if (meta.bybitSymbol) {
         const bybitBase = meta.bybitSymbol.replace(/USDT$/i, '');
         candidates.add(`${bybitBase}/USDT:USDT`);
-        candidates.add(`${bybitBase}/USDT`);
       }
+      // Never the spot market: its candles differ and would change the trades of a perp strategy.
       candidates.add(`${base}/USDT:USDT`);
-      candidates.add(`${base}/USDT`);
     } else if (meta.category === 'CRYPTO_SPOT') {
       candidates.add(`${base}/USDT`);
       candidates.add(`${base}/USD`);
@@ -614,9 +613,10 @@ function buildCcxtCandidateSymbols(
     if (base && /^[A-Z0-9]{2,16}$/.test(base)) {
       if (isPerp) {
         candidates.add(`${base}/USDT:USDT`);
+      } else {
+        candidates.add(`${base}/USDT`);
+        candidates.add(`${base}/USD`);
       }
-      candidates.add(`${base}/USDT`);
-      candidates.add(`${base}/USD`);
     }
   }
   return Array.from(candidates);
@@ -1053,6 +1053,7 @@ async function runMarketDataCascade(
       // 2c. Try Binance Vision public spot klines
       const tDynBin = Date.now();
       try {
+        if (isPerpReq) throw new Error('Binance Vision has no perp candles');
         const bInt = BINANCE_INTERVAL_MAP[timeframe] || '15m';
         const url = `https://data-api.binance.vision/api/v3/klines?symbol=${spotPair}&interval=${bInt}&limit=${Math.min(500, limit)}`;
         const controller = new AbortController();
@@ -1432,7 +1433,7 @@ async function runMarketDataCascade(
   const cmcKey = process.env.CMC_PRO_API_KEY?.trim();
   let cmcNote = `Weiterschaltung von CoinMarketCap auf Gainium.`;
 
-  if (meta.primaryProvider === 'CMC' || isDex || isCryptoInstrument) {
+  if (meta.category !== 'CRYPTO_PERP' && (meta.primaryProvider === 'CMC' || isDex || isCryptoInstrument)) {
     if (!cmcKey) {
       cmcNote = `CMC_PRO_API_KEY nicht gesetzt – Kaskade schaltet weiter auf Gainium.`;
     } else {
@@ -1547,11 +1548,12 @@ async function runMarketDataCascade(
 
   // Step 6: BINANCE Public Vision Klines (also active as fallback for CMC/Gainium/CCXT crypto pairs)
   const tBin = Date.now();
+  // Binance Vision only has spot candles.
   const binanceCandidateSym =
-    meta.binanceSymbol ||
-    (meta.category === 'CRYPTO_SPOT' || meta.category === 'CRYPTO_PERP'
-      ? meta.canonical.replace('.P', '').replace(/\/USD$/, 'USDT').replace('/', '')
-      : undefined);
+    meta.category === 'CRYPTO_PERP'
+      ? undefined
+      : meta.binanceSymbol ||
+        (meta.category === 'CRYPTO_SPOT' ? meta.canonical.replace(/\/USD$/, 'USDT').replace('/', '') : undefined);
   let binanceNote = `${meta.canonical} ist kein Krypto-Paar auf Binance – Kaskade schaltet weiter.`;
 
   if (binanceCandidateSym) {

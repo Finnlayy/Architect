@@ -621,7 +621,7 @@ export async function fetchPionexKlines(
 
   const defaultOrder =
     mapped.marketType === 'PERP'
-      ? [mapped.pionexSymbol, mapped.pionexSymbol.replace('_PERP', '')]
+      ? [mapped.pionexSymbol]
       : [mapped.pionexSymbol, `${mapped.pionexSymbol}_PERP`];
 
   // Prioritize symbols known to exist in cached Pionex universe so we skip dead endpoints
