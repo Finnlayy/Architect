@@ -1003,6 +1003,14 @@ function bookRun(session: LivePaperChallengeSession, run: StoredSession, outcome
     bot.booked = {};
     addEvent(session, `Keine Kursprüfung seit ${clock(outcome.from)}. Der Bot hat neu begonnen, verpasste Signale werden nicht nachgehandelt.`);
     changed = true;
+    // The new run has its own equity, so the order size must fit it again
+    revalue(session, session.lastLivePrice);
+    if (run.equity && run.equity > 0) {
+      bot.sizeFactor = session.equityUsd / run.equity;
+    } else {
+      bot.stoppedReason = 'Die Strategie hat im Backtest ihr Kapital verloren.';
+      addEvent(session, `Bot gestoppt: ${bot.stoppedReason}`);
+    }
   } else if (outcome.error && !outcome.retry) {
     closeBotPositions(session, run.lastPrice);
     bot.stoppedReason = outcome.error;
