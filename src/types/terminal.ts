@@ -134,6 +134,34 @@ export interface PinePlotShape {
   text: string;
 }
 
+export interface PineTableCell {
+  row: number;
+  column: number;
+  colspan: number;
+  rowspan: number;
+  text: string;
+  color: string | null;
+  bgcolor: string | null;
+  align: string;
+  size: string | number;
+  bold: boolean;
+  /** Row height in percent of the chart, 0 = automatic */
+  height: number;
+}
+
+/** A table the script draws on the last bar, e.g. a dashboard */
+export interface PineTable {
+  position: string;
+  columns: number;
+  rows: number;
+  bgcolor: string | null;
+  borderColor: string | null;
+  borderWidth: number;
+  frameColor: string | null;
+  frameWidth: number;
+  cells: PineTableCell[];
+}
+
 export interface PineRunInfo {
   title: string;
   kind: 'strategy' | 'indicator';
@@ -142,6 +170,7 @@ export interface PineRunInfo {
   shapes: PinePlotShape[];
   inputs: PineInputMeta[];
   warnings: string[];
+  tables?: PineTable[];
   openTrades: number;
 }
 

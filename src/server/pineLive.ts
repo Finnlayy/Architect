@@ -9,7 +9,8 @@ import {
   StrategyDefinition,
 } from '../types/terminal';
 import { BuiltinTrade, simulateStrategyDeterministic } from '../engine/quantStrategyEngine';
-import { executePine, PINE_TIMEFRAMES, RawPineResult } from './pineRunner';
+import { executePine, LoadSymbol, PINE_TIMEFRAMES, RawPineResult } from './pineRunner';
+import { fetchSymbolBars, SymbolBars } from './pineSymbols';
 import {
   getOrCreateStrategyPaperBook,
   sanitizeStrategyId,
@@ -42,6 +43,8 @@ interface StoredSession extends PineLiveSession {
   tradeFrom: number;
   candles: OHLCVCandle[];
   lastPrice: number;
+  /** Prices of other symbols as the script saw them. They stay as they are, like the session's candles. */
+  symbolBars?: SymbolBars;
   /** Open of the bar the last run filled orders at. The exchange may still correct it afterwards. */
   fillBar?: { time: number; open: number };
 }
@@ -85,6 +88,32 @@ async function runLogic(
       },
     },
   };
+}
+
+/** Loads prices of other symbols. Bars the session already used are taken from `known`. */
+function symbolLoader(
+  timeframe: StrategyDefinition['timeframe'],
+  fetchCandles: FetchCandles,
+  known: SymbolBars = {},
+  used: SymbolBars = {}
+): LoadSymbol {
+  return async (ticker, chart) => {
+    const fresh = await fetchSymbolBars(ticker, timeframe, chart, fetchCandles);
+    const old = known[ticker] || [];
+    const last = old.length ? old[old.length - 1].time : -Infinity;
+    return (used[ticker] = [...old, ...fresh.filter((c) => c.time > last)]);
+  };
+}
+
+/** Same for a backtest: while the strategy is live on these candles it sees the session's prices. */
+export function backtestSymbolLoader(
+  strategy: StrategyDefinition,
+  candles: OHLCVCandle[],
+  fetchCandles: FetchCandles
+): LoadSymbol {
+  const s = store().get(sanitizeStrategyId(strategy.id));
+  const sameRun = s?.running && s.candles[0].time === candles[0]?.time && s.timeframe === strategy.timeframe;
+  return symbolLoader(strategy.timeframe, fetchCandles, sameRun ? s.symbolBars : undefined);
 }
 
 type FetchCandles = (
@@ -133,7 +162,7 @@ const slim = (c: OHLCVCandle): OHLCVCandle => ({
 export function getPineLiveSession(strategyId: string): PineLiveSession | null {
   const s = store().get(sanitizeStrategyId(strategyId));
   if (!s) return null;
-  const { source: _s, builtin: _b, inputs: _i, candles: _c, initialCapital: _k, provider: _p, lastPrice: _l, tradeFrom: _t, fillBar: _f, ...view } = s;
+  const { source: _s, builtin: _b, inputs: _i, candles: _c, initialCapital: _k, provider: _p, lastPrice: _l, tradeFrom: _t, fillBar: _f, symbolBars: _y, ...view } = s;
   return view;
 }
 
@@ -215,12 +244,14 @@ export async function startPineLive(
   }
   const data = await fetchCandles(strategy.symbol, strategy.timeframe, strategy.lookbackBars || 300);
   if (data.isSynthetic) throw new Error('Keine echten Marktdaten verfügbar. Die Strategie wurde nicht gestartet.');
+  const symbolBars: SymbolBars = {};
   const { raw, closedCandles } = await runLogic(source, builtin, data.candles, {
     symbol: data.symbol,
     timeframe: strategy.timeframe,
     inputs: strategy.pineInputs,
     timeoutMs: LIVE_TIMEOUT_MS,
     now,
+    loadSymbol: symbolLoader(strategy.timeframe, fetchCandles, undefined, symbolBars),
   });
   if (!raw.strategy) throw new Error('Das Skript ist ein Indikator. Nur strategy()-Skripte können handeln.');
   const lastClosed = closedCandles[closedCandles.length - 1].time;
@@ -244,6 +275,7 @@ export async function startPineLive(
     tradeFrom:
       lastClosed + 1 + (raw.strategy.processOrdersOnClose ? 0 : PINE_TIMEFRAMES[strategy.timeframe].ms),
     candles: closedCandles.map(slim),
+    symbolBars,
     lastPrice: data.candles[data.candles.length - 1].close,
   };
   store().set(sanitizeStrategyId(strategy.id), session);
@@ -297,17 +329,20 @@ async function tickSession(s: StoredSession, fetchCandles: FetchCandles, now: nu
     throw new Error(`Grenze von ${MAX_CANDLES} Kerzen erreicht. Bitte die Strategie neu starten.`);
   }
   const candles = [...s.candles, ...fresh.map((c) => withFillOpen(s, slim(c)))];
+  const symbolBars: SymbolBars = {};
   const { raw } = await runLogic(s.source, s.builtin, [...candles, forming], {
     symbol: s.symbol,
     timeframe: s.timeframe,
     inputs: s.inputs,
     timeoutMs: LIVE_TIMEOUT_MS,
     now,
+    loadSymbol: symbolLoader(s.timeframe, fetchCandles, s.symbolBars, symbolBars),
   });
   if (!s.running) return false; // stopped while the script was running
   s.lastPrice = forming.close; // also the closing price if applyRun stops the session
   applyRun(s, raw);
   s.candles = candles;
+  s.symbolBars = symbolBars;
   s.lastBarTime = candles[candles.length - 1].time;
   s.fillBar = { time: forming.time, open: forming.open };
   s.lastError = null;

@@ -39,7 +39,7 @@ import {
   simulateStrategyDeterministic,
 } from '../engine/quantStrategyEngine.ts';
 import { runPineBacktest } from './pineRunner.ts';
-import { alignCandlesWithLive } from './pineLive.ts';
+import { alignCandlesWithLive, backtestSymbolLoader } from './pineLive.ts';
 import { getLiveQuote, getLiveSpreadBps, getLiveTurnover, noteLiveQuote } from './liveQuotes.ts';
 
 export const MAX_CONCURRENT_TRADES_HARD_CAP = 20;
@@ -1926,7 +1926,13 @@ export async function runStrategyBacktest(
 
   if (!customCandles) rawCandles = alignCandlesWithLive(strategy, symbol, activeProvider, rawCandles);
   if (strategy.pineSource?.trim()) {
-    const run = await runPineBacktest(strategy, rawCandles, activeProvider, symbol);
+    const run = await runPineBacktest(
+      strategy,
+      rawCandles,
+      activeProvider,
+      symbol,
+      backtestSymbolLoader(strategy, rawCandles, fetchCascadedMarketData)
+    );
     return {
       runId: `RUN-${Date.now()}`,
       strategyId: strategy.id,

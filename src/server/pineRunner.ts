@@ -9,13 +9,15 @@ import {
   PinePlotLine,
   PinePlotShape,
   PineRunInfo,
+  PineTable,
+  PineTableCell,
   PipelineLogEvent,
   StrategyDefinition,
   TimeframeId,
 } from '../types/terminal';
 import { runMonteCarloDrawdown } from '../engine/quantStrategyEngine';
 
-const PINE_TIMEOUT_MS = 30_000;
+const PINE_TIMEOUT_MS = 60_000;
 
 export const PINE_TIMEFRAMES: Record<TimeframeId, { pine: string; ms: number }> = {
   '1m': { pine: '1', ms: 60_000 },
@@ -50,6 +52,11 @@ interface RawPlot {
   points: Array<{ time: number; value: number | boolean; color?: string }>;
 }
 
+interface RawTable extends Omit<PineTable, 'cells'> {
+  cells: Array<Omit<PineTableCell, 'colspan' | 'rowspan'>>;
+  merges: Array<{ startCol: number; startRow: number; endCol: number; endRow: number }>;
+}
+
 export interface RawPineResult {
   title: string;
   kind: 'strategy' | 'indicator';
@@ -57,6 +64,7 @@ export interface RawPineResult {
   inputs: PineInputMeta[];
   warnings: string[];
   plots: RawPlot[];
+  tables: RawTable[];
   strategy: null | {
     initialCapital: number;
     equity: number;
@@ -71,8 +79,22 @@ export interface RawPineResult {
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require('worker_threads');
 (async () => {
-  const { PineTS, Indicator } = require('pinets');
-  const { source, inputs, bars, stub, symbol, timeframe, info } = workerData;
+  const { PineTS, Indicator, Context } = require('pinets');
+  // PineTS does not know formats with their own part for negative numbers, e.g. "+0.00;-0.00".
+  const str = Object.getPrototypeOf(new Context({ marketData: [], source: [], tickerId: '', timeframe: '1', limit: 1 }).pine.str);
+  const tostring = str.tostring;
+  str.tostring = function (value, format) {
+    if (typeof value !== 'number' || typeof format !== 'string' || !format.includes(';')) return tostring.call(this, value, format);
+    const [positive, negative, zero] = format.split(';');
+    if (value < 0) return tostring.call(this, -value, negative);
+    return tostring.call(this, value, value === 0 && zero ? zero : positive);
+  };
+  const { inputs, bars, stub, symbol, timeframe, info } = workerData;
+  // PineTS hands out strategy.closedtrades and strategy.opentrades as objects that float() rejects.
+  const source = workerData.source.replace(
+    /"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'|\\/\\/[^\\n]*|\\bstrategy\\.(?:closedtrades|opentrades)\\b(?!\\s*\\.)/g,
+    (m) => (m.startsWith('strategy.') ? '(' + m + '+0)' : m)
+  );
   const indicator = new Indicator(source, {});
   const meta = indicator.getInputsMeta();
   const kind = indicator.getDeclarationType();
@@ -121,14 +143,30 @@ const { parentPort, workerData } = require('worker_threads');
     if (out.length && bars[0].openTime !== out[0].openTime) out.shift();
     return out;
   };
+  // Prices of other symbols are loaded by the main thread, each symbol once.
+  const asked = {};
+  const askSymbol = (ticker) => (asked[ticker] ||= new Promise((resolve, reject) => {
+    const onMessage = (m) => {
+      if (m.ticker !== ticker) return;
+      parentPort.off('message', onMessage);
+      if (m.error) reject(new Error(m.error)); else resolve(m.bars);
+    };
+    parentPort.on('message', onMessage);
+    parentPort.postMessage({ ask: ticker });
+  }));
   const run = (data) => {
     const provider = {
       configure() {},
       async getSymbolInfo() { return info; },
       async getMarketData(ticker, tf) {
         const clean = String(ticker).split(':').pop();
-        if (clean !== symbol) throw new Error('Das Skript fragt Kurse von ' + ticker + ' ab. Andere Symbole werden noch nicht unterstützt.');
-        return String(tf) === timeframe ? data : resample(tf);
+        if (clean === symbol) return String(tf) === timeframe ? data : resample(tf);
+        const [start, end] = periodOf(tf)(bars[0].openTime);
+        if (end - start !== barMs) throw new Error('Das Skript fragt ' + ticker + ' auf einem anderen Zeitrahmen (' + tf + ') ab. Das wird noch nicht unterstützt.');
+        const other = await askSymbol(String(ticker));
+        // The forming bar has no final prices of the other symbol yet, so it keeps the last known ones.
+        const last = other[other.length - 1];
+        return data.length > bars.length && last ? [...other, { ...last, openTime: stub.openTime, closeTime: stub.closeTime }] : other;
       },
     };
     return new PineTS(provider, symbol, timeframe, data.length).run(new Indicator(source, known));
@@ -155,6 +193,16 @@ const { parentPort, workerData } = require('worker_threads');
       .filter((d) => d && num(d.time) && d.time <= lastClosed && (num(d.value) || d.value === true))
       .map((d) => ({ time: d.time, value: d.value, color: d.options && d.options.color })),
   }));
+  const drawn = ((ctx.plots || {}).__tables__ || {}).data || [];
+  const tables = ((drawn[drawn.length - 1] || {}).value || []).filter((t) => t && !t._deleted).slice(0, 12).map((t) => ({
+    position: String(t.position), columns: t.columns, rows: t.rows, bgcolor: t.bgcolor, borderColor: t.border_color,
+    borderWidth: t.border_width, frameColor: t.frame_color, frameWidth: t.frame_width,
+    cells: (t.cells || []).flatMap((row, y) => (row || []).flatMap((c, x) => (!c || c._merged ? [] : [{
+      row: y, column: x, text: String(c.text ?? ''), color: c.text_color, bgcolor: c.bgcolor, align: c.text_halign,
+      size: c.text_size, bold: String(c.text_formatting).includes('bold'), height: c.height,
+    }]))),
+    merges: t.merges || [],
+  }));
   const s = ctx.strategy;
   const cfg = (s && s.config) || ctx.indicator || {};
   parentPort.postMessage({ ok: true, result: {
@@ -164,7 +212,7 @@ const { parentPort, workerData } = require('worker_threads');
       options: m.options, minval: m.minval, maxval: m.maxval, step: m.step,
     })),
     warnings: (ctx.warnings || []).map((w) => String((w && w.message) || w)).slice(0, 10),
-    plots,
+    plots, tables,
     strategy: kind === 'strategy' ? {
       initialCapital: s.initial_capital, equity: s.equity,
       processOrdersOnClose: s.config.process_orders_on_close === true,
@@ -207,10 +255,13 @@ function symbolInfo(ticker: string, name: string, candles: OHLCVCandle[]) {
   };
 }
 
+/** Prices of another symbol, one bar for every given chart bar. */
+export type LoadSymbol = (ticker: string, chart: OHLCVCandle[]) => Promise<OHLCVCandle[]>;
+
 export async function executePine(
   source: string,
   candles: OHLCVCandle[],
-  opts: { symbol: string; timeframe: TimeframeId; inputs?: StrategyDefinition['pineInputs']; now?: number; timeoutMs?: number }
+  opts: { symbol: string; timeframe: TimeframeId; inputs?: StrategyDefinition['pineInputs']; now?: number; timeoutMs?: number; loadSymbol?: LoadSymbol }
 ): Promise<{ raw: RawPineResult; closedCandles: OHLCVCandle[] }> {
   const tf = PINE_TIMEFRAMES[opts.timeframe];
   if (!tf) throw new Error(`Zeitrahmen ${opts.timeframe} wird für Pine-Skripte nicht unterstützt.`);
@@ -252,7 +303,22 @@ export async function executePine(
       reject(new Error(`Pine-Skript nach ${timeoutMs / 1000} Sekunden abgebrochen.`));
       void worker.terminate();
     }, timeoutMs);
-    worker.once('message', (msg: any) => {
+    worker.on('message', (msg: any) => {
+      if (msg.ask) {
+        const answer = opts.loadSymbol
+          ? opts.loadSymbol(msg.ask, closedCandles)
+          : Promise.reject(new Error(`Das Skript fragt Kurse von ${msg.ask} ab. Andere Symbole werden hier nicht unterstützt.`));
+        answer.then(
+          (bars) => worker.postMessage({ ticker: msg.ask, bars: bars.map(toBar) }),
+          (err) => {
+            // Rejected here, so the caller can tell missing prices from a broken script
+            clearTimeout(timer);
+            reject(err);
+            void worker.terminate();
+          }
+        );
+        return;
+      }
       clearTimeout(timer);
       if (msg.ok) resolve(msg.result);
       else reject(new Error(`Pine-Fehler: ${msg.error}`));
@@ -314,6 +380,25 @@ function buildPlots(raw: RawPineResult): { lines: PinePlotLine[]; shapes: PinePl
   return { lines: lines.slice(0, 40), shapes: shapes.slice(-500) };
 }
 
+function buildTables(raw: RawPineResult): PineTable[] {
+  return raw.tables.map(({ merges, cells, ...table }) => ({
+    ...table,
+    bgcolor: chartColor(table.bgcolor),
+    borderColor: chartColor(table.borderColor),
+    frameColor: chartColor(table.frameColor),
+    cells: cells.map((c) => {
+      const m = merges.find((x) => x.startCol === c.column && x.startRow === c.row);
+      return {
+        ...c,
+        color: chartColor(c.color),
+        bgcolor: chartColor(c.bgcolor),
+        colspan: m ? m.endCol - m.startCol + 1 : 1,
+        rowspan: m ? m.endRow - m.startRow + 1 : 1,
+      };
+    }),
+  }));
+}
+
 const round = (v: number, digits = 4) => Number((Number.isFinite(v) ? v : 0).toFixed(digits));
 
 /** Runs the strategy's own Pine script and maps the result onto the app's backtest format. */
@@ -321,7 +406,8 @@ export async function runPineBacktest(
   strategy: StrategyDefinition,
   candles: OHLCVCandle[],
   provider: DataProviderId,
-  symbol: string
+  symbol: string,
+  loadSymbol?: LoadSymbol
 ): Promise<{
   trades: BacktestTrade[];
   pipelineEvents: PipelineLogEvent[];
@@ -333,6 +419,7 @@ export async function runPineBacktest(
     symbol,
     timeframe: strategy.timeframe,
     inputs: strategy.pineInputs,
+    loadSymbol,
   });
   const initialCapital = raw.strategy?.initialCapital ?? strategy.initialCapital;
   const lastBar = candles[candles.length - 1];
@@ -505,6 +592,7 @@ export async function runPineBacktest(
       ...buildPlots(raw),
       inputs: raw.inputs,
       warnings: raw.warnings,
+      tables: buildTables(raw),
       openTrades: raw.strategy?.open.length ?? 0,
     },
   };

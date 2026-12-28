@@ -4346,6 +4346,8 @@ export function App() {
             isOpen={workspaceMode === 'PROP_FIRM'}
             onClose={() => setWorkspaceMode('TERMINAL')}
             onOpenBacktest={() => setWorkspaceMode('BACKTEST')}
+            onRunBacktest={() => void handleRunBacktest(activeStrategy)}
+            isJobRunning={isJobRunning}
             onOpenOptimizer={() => setWorkspaceMode('OPTIMIZER')}
             onOpenStream={() => setWorkspaceMode('LIVESTREAM')}
             backtestResult={backtestResult}
