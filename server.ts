@@ -106,6 +106,7 @@ import {
   stopPineLive,
   tickPineLive,
 } from './src/server/pineLive.ts';
+import { cancelPineOptimize, getPineOptimize, startPineOptimize } from './src/server/pineOptimizer.ts';
 import {
   generateLiveAnchorCommentary,
   getVoiceAgentMemoryState,
@@ -191,7 +192,9 @@ import {
   openManualLivePaperOrder,
   closeLivePaperPositionById,
   tickLivePaperChallenge,
+  tickChallengeBots,
 } from './src/server/propFirmLiveEngine.ts';
+import type { ChallengeAction } from './src/server/propChallengeLedger.ts';
 import {
   CTRADER_SESSION_COOKIE_NAME,
   CTRADER_STATE_COOKIE_NAME,
@@ -232,6 +235,7 @@ import {
   DualLoopTrigger,
   OHLCVCandle,
   OptimizerBenchmarkReport,
+  PineOptimizeJob,
   StrategyDefinition,
   TimeframeId,
   WalkForwardAiAuditResponse,
@@ -4403,7 +4407,7 @@ app.get('/api/kraken/cli/paper-bridge/books', async (_req: Request, res: Respons
         setupLabel: sess.setupLabel || sess.strategy?.name || sess.id,
         firmName: sess.preset?.firmName || 'Prop Firm',
         challengeName: sess.preset?.challengeName || 'Live Paper Challenge',
-        strategyName: sess.strategy?.name || 'Strategy',
+        strategyName: sess.engine && !sess.run ? 'Kein Bot' : sess.strategy?.name || 'Strategy',
         symbol: sess.strategy?.symbol || 'BTC/USD',
         timeframe: sess.strategy?.timeframe || '15m',
         status: sess.status,
@@ -5353,6 +5357,36 @@ app.get('/api/market/ohlc', async (req: Request, res: Response) => {
   }
 });
 
+function readCustomCandles(input: unknown): OHLCVCandle[] | undefined {
+  const rawCustom = Array.isArray(input) ? input : null;
+  let validCustomCandles: OHLCVCandle[] | undefined;
+  if (rawCustom && rawCustom.length >= 10) {
+    validCustomCandles = rawCustom
+      .slice(-2500)
+      .map((c: any) => ({
+        time: Number(c.time),
+        open: Number(c.open),
+        high: Number(c.high),
+        low: Number(c.low),
+        close: Number(c.close),
+        volume: Number(c.volume) || 0,
+      }))
+      .filter(
+        (c: OHLCVCandle) =>
+          Number.isFinite(c.time) &&
+          Number.isFinite(c.open) &&
+          Number.isFinite(c.high) &&
+          Number.isFinite(c.low) &&
+          Number.isFinite(c.close) &&
+          c.close > 0
+      );
+    if (validCustomCandles.length < 10) {
+      validCustomCandles = undefined;
+    }
+  }
+  return validCustomCandles;
+}
+
 // 2. Execute Deterministic Bar-by-Bar Backtest & Inverse Shadow Engine ($100 Paper Basis, Max 20 Trades)
 app.post('/api/backtest/run', async (req: Request, res: Response) => {
   try {
@@ -5364,33 +5398,7 @@ app.post('/api/backtest/run', async (req: Request, res: Response) => {
       });
     }
 
-    const rawCustom = Array.isArray(req.body?.customCandles) ? req.body.customCandles : null;
-    let validCustomCandles: OHLCVCandle[] | undefined;
-    if (rawCustom && rawCustom.length >= 10) {
-      validCustomCandles = rawCustom
-        .slice(-2500)
-        .map((c: any) => ({
-          time: Number(c.time),
-          open: Number(c.open),
-          high: Number(c.high),
-          low: Number(c.low),
-          close: Number(c.close),
-          volume: Number(c.volume) || 0,
-        }))
-        .filter(
-          (c: OHLCVCandle) =>
-            Number.isFinite(c.time) &&
-            Number.isFinite(c.open) &&
-            Number.isFinite(c.high) &&
-            Number.isFinite(c.low) &&
-            Number.isFinite(c.close) &&
-            c.close > 0
-        );
-      if (validCustomCandles.length < 10) {
-        validCustomCandles = undefined;
-      }
-    }
-
+    const validCustomCandles = readCustomCandles(req.body?.customCandles);
     const result = await runStrategyBacktest(strategy, getKrakenMarketPrice, validCustomCandles);
 
     // Persist latest backtest result alongside strategy
@@ -5732,6 +5740,27 @@ app.get('/api/pine/live/:id', (req: Request, res: Response) => {
   res.json({ success: true, session: getPineLiveSession(req.params.id) });
 });
 
+app.post('/api/pine/optimize', async (req: Request, res: Response) => {
+  try {
+    const { strategy, ranges, maxRuns, limits } = req.body || {};
+    const customCandles = readCustomCandles(req.body?.customCandles);
+    res.json({ success: true, job: await startPineOptimize({ strategy, ranges, maxRuns, customCandles, limits }, fetchPineCandles) });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Optimierung fehlgeschlagen.' });
+  }
+});
+
+const sendPineOptimize = (res: Response, job: PineOptimizeJob | null) =>
+  job ? res.json({ success: true, job }) : res.status(404).json({ success: false, error: 'Diese Optimierung gibt es nicht mehr.' });
+
+app.get('/api/pine/optimize/:id', (req: Request, res: Response) => {
+  sendPineOptimize(res, getPineOptimize(req.params.id));
+});
+
+app.post('/api/pine/optimize/:id/cancel', (req: Request, res: Response) => {
+  sendPineOptimize(res, cancelPineOptimize(req.params.id));
+});
+
 app.post('/api/pine/live/start', async (req: Request, res: Response) => {
   try {
     const strategy = req.body?.strategy as StrategyDefinition;
@@ -5846,7 +5875,7 @@ app.delete('/api/prop-firm/setups/:id', (req: Request, res: Response) => {
 
 app.post('/api/prop-firm/live/start', async (req: Request, res: Response) => {
   try {
-    const { preset, strategy, setupId, setupLabel, autoTradeEnabled } = req.body || {};
+    const { preset, strategy, bot, setupId, setupLabel, autoTradeEnabled } = req.body || {};
     if (!preset || typeof preset !== 'object') {
       return res.status(400).json({ success: false, error: 'Prop-Firm Preset fehlt.' });
     }
@@ -5854,6 +5883,7 @@ app.post('/api/prop-firm/live/start', async (req: Request, res: Response) => {
       {
         preset,
         strategy: strategy && typeof strategy === 'object' ? strategy : {},
+        bot,
         setupId: typeof setupId === 'string' ? setupId : undefined,
         setupLabel: typeof setupLabel === 'string' ? setupLabel : undefined,
         autoTradeEnabled: typeof autoTradeEnabled === 'boolean' ? autoTradeEnabled : true,
@@ -5870,24 +5900,25 @@ app.post('/api/prop-firm/live/control', async (req: Request, res: Response) => {
   try {
     const action = req.body?.action;
     const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : undefined;
-    const allowed = ['PAUSE', 'RESUME', 'RESET', 'TOGGLE_AUTO', 'CLEAR_ACTIVE', 'REMOVE'];
+    const allowed = ['PAUSE', 'RESUME', 'RESET', 'TOGGLE_AUTO', 'CLEAR_ACTIVE', 'REMOVE', 'DETACH_BOT', 'ATTACH_BOT', 'ABANDON'];
     if (typeof action !== 'string' || !allowed.includes(action)) {
       return res.status(400).json({ success: false, error: 'Ungültige Live-Challenge Aktion.' });
     }
     const state = await controlLivePaperChallenge(
-      action as 'PAUSE' | 'RESUME' | 'RESET' | 'TOGGLE_AUTO' | 'CLEAR_ACTIVE' | 'REMOVE',
+      action as ChallengeAction,
       sessionId,
-      getKrakenMarketPrice
+      getKrakenMarketPrice,
+      req.body?.bot
     );
     res.json({ success: true, state });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err?.message || 'Aktion fehlgeschlagen.' });
+    res.status(err?.status || 400).json({ success: false, error: err?.message || 'Aktion fehlgeschlagen.' });
   }
 });
 
 app.post('/api/prop-firm/live/order', async (req: Request, res: Response) => {
   try {
-    const { sessionId, side, riskPct, tpRMultiple } = req.body || {};
+    const { sessionId, side, riskPct, tpRMultiple, requestId } = req.body || {};
     if (side !== 'LONG' && side !== 'SHORT') {
       return res.status(400).json({ success: false, error: 'Order-Richtung muss LONG oder SHORT sein.' });
     }
@@ -5897,12 +5928,13 @@ app.post('/api/prop-firm/live/order', async (req: Request, res: Response) => {
         side,
         riskPct: typeof riskPct === 'number' ? riskPct : undefined,
         tpRMultiple: typeof tpRMultiple === 'number' ? tpRMultiple : undefined,
+        requestId: typeof requestId === 'string' ? requestId.slice(0, 80) : undefined,
       },
       getKrakenMarketPrice
     );
     res.json({ success: true, state });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err?.message || 'Order fehlgeschlagen.' });
+    res.status(err?.status || 400).json({ success: false, error: err?.message || 'Order fehlgeschlagen.' });
   }
 });
 
@@ -5916,7 +5948,7 @@ app.post('/api/prop-firm/live/close', async (req: Request, res: Response) => {
     const state = await closeLivePaperPositionById(positionId, sessionId, getKrakenMarketPrice);
     res.json({ success: true, state });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err?.message || 'Schließen fehlgeschlagen.' });
+    res.status(err?.status || 400).json({ success: false, error: err?.message || 'Schließen fehlgeschlagen.' });
   }
 });
 
@@ -6320,6 +6352,20 @@ async function startServer() {
       })
       .finally(() => {
         isPineLiveBusy = false;
+      });
+  }, 10000);
+
+  // Bots of the prop-firm challenges, apart from the rule watcher because a script can take long
+  let isChallengeBotsBusy = false;
+  setInterval(() => {
+    if (isChallengeBotsBusy) return;
+    isChallengeBotsBusy = true;
+    tickChallengeBots(getKrakenMarketPrice)
+      .catch((err) => {
+        console.warn('[PropFirm Bots] Tick Warnung:', err?.message || err);
+      })
+      .finally(() => {
+        isChallengeBotsBusy = false;
       });
   }, 10000);
 

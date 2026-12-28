@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChartDrawingLayer, type ChartDrawingControls } from './ChartDrawingLayer';
 import {
   AreaSeries,
   CandlestickSeries,
@@ -176,6 +177,8 @@ interface LwcThreePaneTerminalProps {
   /** Large symbol and live price at the top center of the chart. */
   showCenterQuote?: boolean;
   resetSignal: number;
+  /** Active drawing tool and switches. Without them the saved drawings are only shown. */
+  drawing?: ChartDrawingControls;
   onRangeChange?: (visibleStartIdx: number, visibleEndIdx: number, isZoomedOrPanned: boolean) => void;
   onCrosshairReadout?: (readout: LwcCrosshairReadout | null) => void;
   floatingChildren?: React.ReactNode;
@@ -241,6 +244,13 @@ class OverlayErrorBoundary extends React.Component<
   }
 }
 
+const READ_ONLY_DRAWING: ChartDrawingControls = {
+  tool: 'cursor_crosshair',
+  flags: { magnetEnabled: false, stayInDrawingMode: false, drawingsLocked: true, drawingsVisible: true },
+  stamp: 'arrow_up',
+  onToolDone: () => {},
+};
+
 export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.memo(({
   symbol,
   timeframe,
@@ -274,6 +284,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   compactMode,
   showCenterQuote = false,
   resetSignal,
+  drawing,
   onRangeChange,
   onCrosshairReadout,
   floatingChildren,
@@ -487,6 +498,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     });
   }, []);
 
+  const pane1BoxRef = useRef<HTMLDivElement | null>(null);
   const pane1Ref = useRef<HTMLDivElement | null>(null);
   const pane2Ref = useRef<HTMLDivElement | null>(null);
   const pane3Ref = useRef<HTMLDivElement | null>(null);
@@ -721,6 +733,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
         const endIdx = Math.max(startIdx, Math.min(currBars.length, Math.ceil(logicalRange.to)));
         const defaultStart = Math.max(0, currBars.length - DEFAULT_VISIBLE_BARS);
         const isZoomed =
+          !chart.priceScale('right').options().autoScale ||
           Math.abs(startIdx - defaultStart) > 4 ||
           endIdx < currBars.length - 2 ||
           (endIdx - startIdx) < Math.min(DEFAULT_VISIBLE_BARS, currBars.length) - 8;
@@ -745,6 +758,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     const range: LogicalRange = { from: from as Logical, to: to as Logical };
     isSyncingRef.current = true;
     try {
+      chart.priceScale('right').setAutoScale(true); // the zoom tool fixes the price range
       chart.timeScale().setVisibleLogicalRange(range);
       chart2Ref.current?.timeScale().setVisibleLogicalRange(range);
       chart3Ref.current?.timeScale().setVisibleLogicalRange(range);
@@ -1521,6 +1535,18 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     }
   }, [resetSignal, applyDefaultVisibleRange]);
 
+  // Dot and arrow cursor have no long crosshair lines, the arrow has no axis labels either
+  const cursorTool = drawing?.tool.startsWith('cursor_') ? drawing.tool : 'cursor_crosshair';
+  useEffect(() => {
+    const visible = cursorTool === 'cursor_crosshair';
+    const labelVisible = cursorTool !== 'cursor_arrow';
+    for (const ref of [chart1Ref, chart2Ref, chart3Ref]) {
+      ref.current?.applyOptions({
+        crosshair: { vertLine: { visible, labelVisible }, horzLine: { visible, labelVisible } },
+      });
+    }
+  }, [cursorTool, showPane2, showPane3, heights.p1, heights.p2, heights.p3]);
+
   // 60fps requestAnimationFrame tick batching for live orderbook price updates
   useEffect(() => {
     if (effectiveDataSource === 'SYNTHETIC' || !liveOrderbook) return;
@@ -1603,6 +1629,37 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     // A new function on every scale change makes the memoized overlays draw again
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projection.version]);
+
+  // The time scale is linear, so two bars give exact positions between bars
+  const logicalScale = () => {
+    const ts = chart1Ref.current?.timeScale();
+    const x0 = ts?.logicalToCoordinate(0 as Logical) ?? null;
+    const x1 = ts?.logicalToCoordinate(1 as Logical) ?? null;
+    return x0 === null || x1 === null || x1 === x0 ? null : { x0, step: x1 - x0 };
+  };
+  const xForLogical = (logical: number) => {
+    const s = logicalScale();
+    return s && s.x0 + logical * s.step;
+  };
+  const logicalForX = (x: number) => {
+    const s = logicalScale();
+    return s && (x - s.x0) / s.step;
+  };
+  const priceForY = (y: number) => {
+    const v = candleSeriesRef.current?.coordinateToPrice(y);
+    return v === null || v === undefined ? null : Number(v);
+  };
+  const drawingBars = useMemo(
+    () => effectiveBars.map((b) => ({ time: Number(b.time), open: b.open, high: b.high, low: b.low, close: b.close })),
+    [effectiveBars]
+  );
+  const zoomToBox = (from: number, to: number, low: number, high: number) => {
+    const chart = chart1Ref.current;
+    if (!chart) return;
+    chart.timeScale().setVisibleLogicalRange({ from: from as Logical, to: to as Logical });
+    chart.priceScale('right').setVisibleRange({ from: low, to: high });
+    scheduleProjectionSync();
+  };
 
   const hasValidProjection =
     projection.plotW > 80 && projection.plotH > 80 && bars.length > 0;
@@ -1717,6 +1774,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     <div className="relative flex flex-col w-full bg-[#07090E]">
       {/* PANE 1: Candles + Volume + EMAs + VWAP + Synced React/Tailwind Overlays */}
       <div
+        ref={pane1BoxRef}
         className="relative w-full overflow-hidden border-b border-[#1B2230]"
         style={{ height: heights.p1 }}
       >
@@ -2341,6 +2399,27 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
           </>
         )}
 
+        {hasValidProjection && (
+          <OverlayErrorBoundary name="drawings" resetKey={`${symbol}::${timeframe}`}>
+            <ChartDrawingLayer
+              {...(drawing ?? READ_ONLY_DRAWING)}
+              containerRef={pane1BoxRef}
+              symbol={symbol}
+              timeframe={timeframe}
+              bars={drawingBars}
+              stepSec={futureSpace.barStepSec}
+              plotW={projection.plotW}
+              plotH={projection.plotH}
+              xForLogical={xForLogical}
+              logicalForX={logicalForX}
+              yForPrice={yForPrice}
+              priceForY={priceForY}
+              formatPrice={(p) => formatLwcPrice(p, priceFormatSpec.precision)}
+              onZoomBox={zoomToBox}
+            />
+          </OverlayErrorBoundary>
+        )}
+
         {/* Interactive mouse-wheel zoom zone aligned strictly over the right-side Orderbook Heatmap / Footprint strip */}
         {hasValidProjection && hasRightProfileLayer && (
           <div
@@ -2361,6 +2440,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
             }}
           >
             <div
+              data-chart-floating
               onMouseDown={(e) => e.stopPropagation()}
               onDoubleClick={(e) => e.stopPropagation()}
               className={`absolute top-1.5 right-1.5 flex flex-col gap-1 px-1.5 py-1 bg-[#07090E]/92 border text-[9px] font-mono tabular-nums transition-opacity ${
@@ -2462,7 +2542,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
         )}
 
         {/* Collapsible Pionex-Style OHLCV & Engine Legend inside Pane 1 top-left */}
-        <div className="absolute top-1.5 left-2.5 z-20 flex flex-col gap-1 pointer-events-none text-[10px] font-mono tabular-nums">
+        <div data-chart-floating className="absolute top-1.5 left-2.5 z-20 flex flex-col gap-1 pointer-events-none text-[10px] font-mono tabular-nums">
           <div className="flex items-center gap-1.5">
             <span className="text-[#E6EDF3] font-semibold tracking-tight">{symbol}</span>
             <span className="text-[#566173]">·</span>
@@ -2602,7 +2682,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
         </AnimatePresence>
 
         {/* Slot for floating LiveAnkerInset & Prediction30mFloatingPanel */}
-        {floatingChildren}
+        <div data-chart-floating className="contents">{floatingChildren}</div>
       </div>
 
       {/* PANE 2: Synchronized Signal & Momentum Oscillator */}

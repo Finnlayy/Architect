@@ -5,6 +5,7 @@ import {
   PropFirmPersistentState,
   PropFirmPreset,
   PropFirmStrategySnapshot,
+  StrategyDefinition,
   TimeframeId,
   VerifiedPropFirmSetup,
 } from '../types/terminal';
@@ -32,7 +33,8 @@ export function loadLocalSetupsMirror(): VerifiedPropFirmSetup[] {
   }
 }
 
-export async function fetchPropFirmState(): Promise<PropFirmPersistentState> {
+/** null when the server can't be reached, which must not look like "no challenges". */
+export async function fetchPropFirmState(): Promise<PropFirmPersistentState | null> {
   try {
     const resp = await fetch('/api/prop-firm/state');
     const data = await resp.json();
@@ -61,13 +63,7 @@ export async function fetchPropFirmState(): Promise<PropFirmPersistentState> {
     }
     return normalized;
   } catch {
-    return {
-      setups: loadLocalSetupsMirror(),
-      liveSessions: [],
-      activeLive: null,
-      history: [],
-      maxConcurrentLiveSessions: 10,
-    };
+    return null;
   }
 }
 
@@ -117,6 +113,8 @@ export async function removeVerifiedPropFirmSetup(id: string): Promise<VerifiedP
 export async function startLivePaperChallengeApi(params: {
   preset: PropFirmPreset;
   strategy: Partial<PropFirmStrategySnapshot>;
+  /** The strategy that trades. The server keeps its own copy. */
+  bot: StrategyDefinition;
   setupId?: string;
   setupLabel?: string;
   autoTradeEnabled?: boolean;
@@ -136,14 +134,19 @@ export async function startLivePaperChallengeApi(params: {
   };
 }
 
+export type ChallengeControl =
+  | 'PAUSE' | 'RESUME' | 'RESET' | 'TOGGLE_AUTO' | 'REMOVE'
+  | 'DETACH_BOT' | 'ATTACH_BOT' | 'ABANDON';
+
 export async function controlLivePaperChallengeApi(
-  action: 'PAUSE' | 'RESUME' | 'RESET' | 'TOGGLE_AUTO' | 'CLEAR_ACTIVE' | 'REMOVE',
-  sessionId?: string
+  action: ChallengeControl,
+  sessionId?: string,
+  bot?: StrategyDefinition
 ): Promise<PropFirmPersistentState> {
   const resp = await fetch('/api/prop-firm/live/control', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, sessionId }),
+    body: JSON.stringify({ action, sessionId, bot }),
   });
   const data = await resp.json();
   if (!resp.ok || !data?.success || !data?.state) {
@@ -157,6 +160,8 @@ export async function openManualLivePaperOrderApi(params: {
   side: 'LONG' | 'SHORT';
   riskPct?: number;
   tpRMultiple?: number;
+  /** One per click, so that a double click opens one position. */
+  requestId: string;
 }): Promise<PropFirmPersistentState> {
   const resp = await fetch('/api/prop-firm/live/order', {
     method: 'POST',

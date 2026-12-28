@@ -22,7 +22,7 @@ interface PineControlsProps {
 const BUTTON =
   'px-2 py-0.5 bg-[#0C1017] border border-[#1B2230] text-[10px] font-mono flex items-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed';
 
-const PineInputField: React.FC<{
+export const PineInputField: React.FC<{
   meta: PineInputMeta;
   value: PineInputValue;
   disabled: boolean;

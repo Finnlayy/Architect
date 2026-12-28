@@ -414,7 +414,8 @@ export async function runPineBacktest(
   candles: OHLCVCandle[],
   provider: DataProviderId,
   symbol: string,
-  loadSymbol?: LoadSymbol
+  loadSymbol?: LoadSymbol,
+  now?: number
 ): Promise<{
   trades: BacktestTrade[];
   pipelineEvents: PipelineLogEvent[];
@@ -427,6 +428,7 @@ export async function runPineBacktest(
     timeframe: strategy.timeframe,
     inputs: strategy.pineInputs,
     loadSymbol,
+    now,
   });
   const initialCapital = raw.strategy?.initialCapital ?? strategy.initialCapital;
   const lastBar = candles[candles.length - 1];
