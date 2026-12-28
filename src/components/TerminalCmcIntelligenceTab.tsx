@@ -115,7 +115,9 @@ export const TerminalCmcIntelligenceTab: React.FC<TerminalCmcIntelligenceTabProp
 
   const { globalMetrics } = data;
   const fgColor =
-    globalMetrics.fearAndGreedIndex >= 60
+    globalMetrics.fearAndGreedIndex === null
+      ? 'text-[#8B95A5] border-[#1C212A]'
+      : globalMetrics.fearAndGreedIndex >= 60
       ? 'text-[#089981] border-[#089981]/40 bg-[#089981]/10'
       : globalMetrics.fearAndGreedIndex <= 40
       ? 'text-[#F23645] border-[#F23645]/40 bg-[#F23645]/10'
@@ -173,7 +175,7 @@ export const TerminalCmcIntelligenceTab: React.FC<TerminalCmcIntelligenceTabProp
           <div className={`flex items-center gap-1 px-1.5 py-0.5 border ${fgColor}`}>
             <Flame className="w-3 h-3" />
             <span className="font-bold">
-              F&G: {globalMetrics.fearAndGreedIndex}/100 ({globalMetrics.fearAndGreedLabel})
+              F&G: {globalMetrics.fearAndGreedIndex ?? '—'}/100 ({globalMetrics.fearAndGreedLabel})
             </span>
           </div>
         </div>

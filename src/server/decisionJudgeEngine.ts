@@ -7,6 +7,8 @@ import type {
   DecisionJudgeMetrics,
 } from '../types/terminal';
 import { getTensorLoopState } from './tensorClosedLoopEngine';
+import { getMlStatus } from './mlInferenceBridge';
+import { getCachedPredictionModelScores } from './predictionModelScoreCache';
 
 const DECISIONS_MODEL = 'gemini-decision-2';
 
@@ -128,6 +130,49 @@ function buildLiveMlSnapshot(symbol: string): {
   }
 }
 
+/**
+ * Trained 30m model context for the judge: artifact/gate status plus the latest
+ * cached snapshot scores. Purely informational — it never blocks execution.
+ */
+function buildPredictionModelsSnapshot(symbol: string): Record<string, unknown> {
+  try {
+    const status = getMlStatus();
+    const symbols = ['BTC/USD', symbol.toUpperCase()];
+    const scores: Record<string, unknown> = {};
+    for (const sym of symbols) {
+      const cached = getCachedPredictionModelScores(sym);
+      if (!cached) continue;
+      scores[sym] = {
+        snapshotAt: cached.createdAt,
+        xgb30m: cached.xgb30m,
+        candleSeqNet: cached.candleSeqNet,
+      };
+    }
+    return {
+      included: Object.keys(scores).length > 0,
+      runtimePresent: status.runtimePresent,
+      models: Object.fromEntries(
+        Object.entries(status.models).map(([id, m]) => [
+          id,
+          {
+            accepted: m.accepted,
+            artifactExists: m.artifactExists,
+            trainedAt: m.trainedAt,
+            reason: m.reason,
+            valAccuracy: m.metrics?.valAccuracy ?? null,
+            baselineAccuracy: m.metrics?.baselineAccuracy ?? null,
+            valBrier: m.metrics?.valBrier ?? null,
+            valRows: m.metrics?.valRows ?? null,
+          },
+        ])
+      ),
+      latestScores: scores,
+    };
+  } catch {
+    return { included: false, models: {}, latestScores: {} };
+  }
+}
+
 function normalizeHttpError(err: unknown): DecisionJudgeError {
   if (err instanceof DecisionJudgeError) return err;
   const anyErr = err as { status?: number; statusCode?: number; message?: string } | null;
@@ -185,6 +230,7 @@ export async function evaluateDecisionJudge(
   const started = Date.now();
   const decisionsAi = getDecisionsClient();
   const mlSnapshot = buildLiveMlSnapshot(req.market.symbol);
+  const predictionModels = buildPredictionModelsSnapshot(req.market.symbol);
   const lessons = req.lessons || [];
 
   const payload = {
@@ -218,6 +264,7 @@ export async function evaluateDecisionJudge(
         }
       : null,
     machineLearningClosedLoop: mlSnapshot.summary,
+    predictionModels,
     lessonsLearned: lessons.slice(0, 4).map((l) => ({
       id: l.id,
       title: l.title,

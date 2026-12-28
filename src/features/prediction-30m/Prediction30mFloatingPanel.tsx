@@ -12,6 +12,7 @@ import {
   Prediction30mSnapshot,
 } from '../../shared/prediction30mContracts';
 import { formatCompactPrice } from '../../engine/inducementAnalysis';
+import { PREDICTION_30M_PANEL_MAX_HEIGHT_PX } from './prediction30mPanelLayout';
 
 interface Prediction30mFloatingPanelProps {
   symbol: string;
@@ -63,11 +64,12 @@ export const Prediction30mFloatingPanel: React.FC<Prediction30mFloatingPanelProp
 
   return (
     <div
-      className={`${widthClass} bg-[#090D14]/95 border border-[#1B2230] text-[#E6EDF3] font-mono shadow-xl backdrop-blur-sm select-none`}
+      className={`${widthClass} flex flex-col overflow-hidden bg-[#090D14]/95 border border-[#1B2230] text-[#E6EDF3] font-mono shadow-xl backdrop-blur-sm select-none`}
+      style={{ maxHeight: PREDICTION_30M_PANEL_MAX_HEIGHT_PX }}
       aria-label="30-Minuten Prognose Fenster"
     >
       {/* Header Row */}
-      <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-[#1B2230] bg-[#070B11]">
+      <div className="flex shrink-0 items-center justify-between px-2.5 py-1.5 border-b border-[#1B2230] bg-[#070B11]">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-[10px] font-bold tracking-wider text-[#00E5FF] whitespace-nowrap">
             30M PROGNOSE
@@ -95,7 +97,7 @@ export const Prediction30mFloatingPanel: React.FC<Prediction30mFloatingPanelProp
       </div>
 
       {/* Body */}
-      <div className="p-2.5 space-y-2 text-[10px] tabular-nums">
+      <div className="min-h-0 flex-1 overflow-y-auto p-2.5 space-y-2 text-[10px] tabular-nums">
         {error && !snapshot ? (
           <div className="text-[#FCA5A5] text-[9px]">{error}</div>
         ) : !snapshot ? (

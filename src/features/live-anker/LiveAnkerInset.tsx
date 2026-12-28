@@ -14,9 +14,7 @@ import {
 import {
   CanonicalMarketKey,
   DataHealth,
-  LIVE_ANKER_HORIZONS,
   LIVE_ANKER_VISIBLE_CANDLES,
-  LiveAnkerHorizonMinutes,
   LiveAnkerHostProfile,
   LiveAnkerSizeMode,
   ONE_MINUTE_MS,
@@ -27,6 +25,7 @@ import {
   formatLiveAnkerPrice,
   serializeMarketKey,
 } from '../../shared/liveAnkerContracts';
+import { computeLiveAnkerCandleGeometry } from './liveAnkerChartGeometry';
 import { marketDataHub } from '../../shared/marketDataHub';
 import {
   loadLiveAnkerPreferences,
@@ -276,78 +275,11 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
 
   const isMini = prefs.sizeMode === 'mini' || chartHeightPx < 250;
   const svgW = isMini ? 248 : 306;
-  const svgH = isMini ? 68 : isLivestream ? 88 : 106;
-  const padX = 6;
-  const padY = 8;
-  const hasCone = quant.cone !== null;
-  const coneWidth = hasCone || !isMini ? Math.round(svgW * 0.36) : 0;
-  const candlePlotW = Math.max(96, svgW - padX * 2 - coneWidth - 4);
-  const coneStartX = padX + candlePlotW + 4;
-  const conePlotW = Math.max(50, svgW - coneStartX - padX);
-
-  const chartGeometry = useMemo(() => {
-    if (visibleCandles.length === 0) return null;
-    let minP = Infinity;
-    let maxP = -Infinity;
-    for (const c of visibleCandles) {
-      if (c.low < minP) minP = c.low;
-      if (c.high > maxP) maxP = c.high;
-    }
-    if (quant.cone) {
-      minP = Math.min(minP, quant.cone.lowerFinal);
-      maxP = Math.max(maxP, quant.cone.upperFinal);
-    }
-    if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
-      const mid = visibleCandles[visibleCandles.length - 1].close;
-      minP = mid * 0.999;
-      maxP = mid * 1.001;
-    }
-    const pad = (maxP - minP) * 0.1;
-    minP -= pad;
-    maxP += pad;
-    const range = maxP - minP;
-    const toY = (p: number) => padY + ((maxP - p) / range) * (svgH - padY * 2);
-
-    const stepX = candlePlotW / Math.max(1, visibleCandles.length);
-    const bodyW = Math.max(2, Math.min(6, stepX * 0.62));
-
-    let coneUpperPath = '';
-    let coneLowerPath = '';
-    let bullPoly = '';
-    let bearPoly = '';
-    let midY = 0;
-
-    if (quant.cone && quant.cone.upper.length >= 2) {
-      const { upper, lower, anchorPrice } = quant.cone;
-      midY = toY(anchorPrice);
-      const count = upper.length - 1;
-      const uPts: string[] = [];
-      const lPts: string[] = [];
-      for (let i = 0; i <= count; i++) {
-        const x = coneStartX + (i / count) * conePlotW;
-        uPts.push(`${x.toFixed(1)},${toY(upper[i]).toFixed(1)}`);
-        lPts.push(`${x.toFixed(1)},${toY(lower[i]).toFixed(1)}`);
-      }
-      coneUpperPath = `M ${uPts.join(' L ')}`;
-      coneLowerPath = `M ${lPts.join(' L ')}`;
-      const midEndX = (coneStartX + conePlotW).toFixed(1);
-      bullPoly = `${uPts.join(' ')} ${midEndX},${midY.toFixed(1)} ${coneStartX.toFixed(1)},${midY.toFixed(1)}`;
-      bearPoly = `${coneStartX.toFixed(1)},${midY.toFixed(1)} ${midEndX},${midY.toFixed(1)} ${[...lPts].reverse().join(' ')}`;
-    }
-
-    return {
-      minP,
-      maxP,
-      toY,
-      stepX,
-      bodyW,
-      coneUpperPath,
-      coneLowerPath,
-      bullPoly,
-      bearPoly,
-      midY,
-    };
-  }, [visibleCandles, quant.cone, candlePlotW, coneStartX, conePlotW, svgH, padX, padY]);
+  const svgH = isMini ? 96 : isLivestream ? 128 : 156;
+  const chartGeometry = useMemo(
+    () => computeLiveAnkerCandleGeometry(visibleCandles, svgW, svgH),
+    [visibleCandles, svgW, svgH]
+  );
 
   const deltaColor =
     price.openToLiveDelta === null
@@ -493,7 +425,7 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
         </div>
       )}
 
-      {/* 3. Mini 1m Candlestick Chart + Target Range Projection Cone */}
+      {/* 3. Mini 1m Candlestick Chart: last 20 candles, zoomed to visible range */}
       <div className="mx-2.5 bg-[#07090E]/90 border border-[#1B2230] p-1.5">
         <div className="flex items-center justify-between text-[8px] font-mono uppercase tracking-wider text-[#566173] px-0.5 pb-1">
           <span>
@@ -505,8 +437,10 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
               </span>
             )}
           </span>
-          <span className={quant.cone ? 'text-[#8B95A5]' : 'text-[#566173]'}>
-            {quant.cone ? `HEURISTIC · ${quant.cone.horizonMinutes}m` : 'KEGEL GESPERRT'}
+          <span className="text-[#8B95A5]">
+            {chartGeometry
+              ? `${formatLiveAnkerPrice(chartGeometry.minP)} – ${formatLiveAnkerPrice(chartGeometry.maxP)}`
+              : '1M ZOOM'}
           </span>
         </div>
 
@@ -539,40 +473,29 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
             viewBox={`0 0 ${svgW} ${svgH}`}
             className="block overflow-visible"
             role="img"
-            aria-label={`1-Minuten Kerzenchart mit Projektionskegel für ${symbol}`}
+            aria-label={`1-Minuten Kerzenchart der letzten 20 Kerzen für ${symbol}`}
           >
-            <defs>
-              <linearGradient id={`laBull-${gradId}`} x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor="#089981" stopOpacity="0.16" />
-                <stop offset="100%" stopColor="#089981" stopOpacity="0.42" />
-              </linearGradient>
-              <linearGradient id={`laBear-${gradId}`} x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor="#F23645" stopOpacity="0.14" />
-                <stop offset="100%" stopColor="#F23645" stopOpacity="0.38" />
-              </linearGradient>
-            </defs>
-
             {/* Subtle horizontal reference gridlines */}
             <line
-              x1={padX}
+              x1={chartGeometry.padLeft}
               y1={svgH * 0.25}
-              x2={svgW - padX}
+              x2={svgW - chartGeometry.padRight}
               y2={svgH * 0.25}
               stroke="#1B2230"
               strokeWidth="0.6"
             />
             <line
-              x1={padX}
+              x1={chartGeometry.padLeft}
               y1={svgH * 0.5}
-              x2={svgW - padX}
+              x2={svgW - chartGeometry.padRight}
               y2={svgH * 0.5}
               stroke="#1B2230"
               strokeWidth="0.6"
             />
             <line
-              x1={padX}
+              x1={chartGeometry.padLeft}
               y1={svgH * 0.75}
-              x2={svgW - padX}
+              x2={svgW - chartGeometry.padRight}
               y2={svgH * 0.75}
               stroke="#1B2230"
               strokeWidth="0.6"
@@ -580,14 +503,14 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
 
             {/* Gap markers (never invent missing 1m candles) */}
             {quant.gapIndices.map((idx) => {
-              const gx = padX + idx * chartGeometry.stepX;
+              const gx = chartGeometry.padLeft + idx * chartGeometry.stepX;
               return (
                 <line
                   key={`gap-${idx}`}
                   x1={gx}
-                  y1={padY}
+                  y1={chartGeometry.padY}
                   x2={gx}
-                  y2={svgH - padY}
+                  y2={svgH - chartGeometry.padY}
                   stroke="#F59E0B"
                   strokeWidth="0.8"
                   strokeDasharray="2 2"
@@ -596,9 +519,9 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
               );
             })}
 
-            {/* 28 canonical 1m candles */}
+            {/* Last 20 canonical 1m candles, scaled to the visible high/low */}
             {visibleCandles.map((c, idx) => {
-              const cx = padX + (idx + 0.5) * chartGeometry.stepX;
+              const cx = chartGeometry.candleCenterX(idx);
               const isBull = c.close >= c.open;
               const color = isBull ? '#089981' : '#F23645';
               const yHigh = chartGeometry.toY(c.high);
@@ -606,7 +529,7 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
               const yOpen = chartGeometry.toY(c.open);
               const yClose = chartGeometry.toY(c.close);
               const bodyTop = Math.min(yOpen, yClose);
-              const bodyH = Math.max(1.2, Math.abs(yClose - yOpen));
+              const bodyH = Math.max(1.4, Math.abs(yClose - yOpen));
               const isForming = !c.isFinal;
 
               return (
@@ -617,7 +540,7 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
                     x2={cx}
                     y2={yLow}
                     stroke={color}
-                    strokeWidth="1"
+                    strokeWidth="1.25"
                   />
                   <rect
                     x={cx - chartGeometry.bodyW / 2}
@@ -626,128 +549,74 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
                     height={bodyH}
                     fill={color}
                     stroke={isForming ? '#00E5FF' : 'none'}
-                    strokeWidth={isForming ? 0.6 : 0}
+                    strokeWidth={isForming ? 0.7 : 0}
                   />
                 </g>
               );
             })}
 
-            {/* Anchor vertical dashed divider at P0 */}
-            <line
-              x1={coneStartX}
-              y1={padY}
-              x2={coneStartX}
-              y2={svgH - padY}
-              stroke="#334155"
-              strokeWidth="0.9"
-              strokeDasharray="3 3"
-            />
-
-            {/* Target Range Projection Cone (strictly guarded) */}
-            {quant.cone && chartGeometry.bullPoly ? (
-              <g>
-                <polygon points={chartGeometry.bullPoly} fill={`url(#laBull-${gradId})`} />
-                <polygon points={chartGeometry.bearPoly} fill={`url(#laBear-${gradId})`} />
-                <path
-                  d={chartGeometry.coneUpperPath}
-                  fill="none"
-                  stroke="#10B981"
-                  strokeWidth="1.2"
-                />
-                <path
-                  d={chartGeometry.coneLowerPath}
-                  fill="none"
-                  stroke="#F23645"
-                  strokeWidth="1.2"
-                />
-                <line
-                  x1={coneStartX}
-                  y1={chartGeometry.midY}
-                  x2={coneStartX + conePlotW}
-                  y2={chartGeometry.midY}
-                  stroke="#E6EDF3"
-                  strokeWidth="1.1"
-                  strokeDasharray="3 3"
-                  opacity="0.85"
-                />
-                <circle
-                  cx={coneStartX}
-                  cy={chartGeometry.midY}
-                  r="2.4"
-                  fill="#00E5FF"
-                />
-                <text
-                  x={coneStartX + conePlotW - 1}
-                  y={Math.max(padY + 6, chartGeometry.toY(quant.cone.upperFinal) - 2)}
-                  textAnchor="end"
-                  fill="#10B981"
-                  fontSize="7.5"
-                  fontFamily="monospace"
-                >
-                  +{quant.cone.upperFinalPct.toFixed(2)}%
-                </text>
-                <text
-                  x={coneStartX + conePlotW - 1}
-                  y={Math.min(svgH - 2, chartGeometry.toY(quant.cone.lowerFinal) + 7)}
-                  textAnchor="end"
-                  fill="#F23645"
-                  fontSize="7.5"
-                  fontFamily="monospace"
-                >
-                  {quant.cone.lowerFinalPct.toFixed(2)}%
-                </text>
-              </g>
-            ) : (
-              <g>
-                <text
-                  x={coneStartX + conePlotW / 2}
-                  y={svgH / 2 - 2}
-                  textAnchor="middle"
-                  fill="#566173"
-                  fontSize="7.5"
-                  fontFamily="monospace"
-                >
-                  {quant.blockedReason === 'SYNTHETIC_ORIGIN' ? 'SYNTHETIC' : 'BLOCKED'}
-                </text>
-                <text
-                  x={coneStartX + conePlotW / 2}
-                  y={svgH / 2 + 8}
-                  textAnchor="middle"
-                  fill="#475569"
-                  fontSize="7"
-                  fontFamily="monospace"
-                >
-                  NO CONE
-                </text>
-              </g>
-            )}
+            {(() => {
+              const last = visibleCandles[visibleCandles.length - 1];
+              const lastPrice = price.lastPrice ?? last.close;
+              const yLast = chartGeometry.toY(lastPrice);
+              const yHigh = chartGeometry.toY(chartGeometry.maxP);
+              const yLow = chartGeometry.toY(chartGeometry.minP);
+              return (
+                <g>
+                  <line
+                    x1={chartGeometry.padLeft}
+                    y1={yLast}
+                    x2={svgW - chartGeometry.padRight}
+                    y2={yLast}
+                    stroke="#00E5FF"
+                    strokeWidth="0.8"
+                    strokeDasharray="2 2"
+                    opacity="0.7"
+                  />
+                  <text
+                    x={svgW - 4}
+                    y={Math.max(chartGeometry.padY + 7, yHigh + 8)}
+                    textAnchor="end"
+                    fill="#8B95A5"
+                    fontSize="7.5"
+                    fontFamily="monospace"
+                  >
+                    {formatLiveAnkerPrice(chartGeometry.maxP)}
+                  </text>
+                  <text
+                    x={svgW - 4}
+                    y={Math.min(svgH - 3, yLow - 2)}
+                    textAnchor="end"
+                    fill="#8B95A5"
+                    fontSize="7.5"
+                    fontFamily="monospace"
+                  >
+                    {formatLiveAnkerPrice(chartGeometry.minP)}
+                  </text>
+                  <text
+                    x={svgW - 4}
+                    y={Math.max(chartGeometry.padY + 8, Math.min(svgH - 4, yLast + 3))}
+                    textAnchor="end"
+                    fill="#00E5FF"
+                    fontSize="8"
+                    fontFamily="monospace"
+                  >
+                    {formatLiveAnkerPrice(lastPrice)}
+                  </text>
+                </g>
+              );
+            })()}
           </svg>
         )}
 
-        {/* Horizon selector inside chart footer (hidden in mini & read-only livestream) */}
         {!isMini && !isLivestream && (
           <div className="flex items-center justify-between pt-1 mt-0.5 border-t border-[#1B2230]/70">
             <span className="text-[8px] font-mono text-[#566173] uppercase">
-              {quant.cone
-                ? `ATR ${quant.cone.atrPct.toFixed(3)}% · ${quant.regime.replace('_', ' ')}`
+              {quant.atrPct !== null
+                ? `ATR ${quant.atrPct.toFixed(3)}% · ${quant.regime.replace('_', ' ')}`
                 : `WARMUP ${quant.warmupClosedCount}/${quant.warmupTargetCount}`}
             </span>
-            <div className="flex items-center gap-0.5">
-              {LIVE_ANKER_HORIZONS.map((h: LiveAnkerHorizonMinutes) => (
-                <button
-                  key={h}
-                  type="button"
-                  onClick={() => updatePrefs({ horizon: h })}
-                  className={`px-1 py-0.2 text-[8px] font-mono tabular-nums border ${
-                    prefs.horizon === h
-                      ? 'border-[#00E5FF]/60 bg-[#00E5FF]/15 text-[#00E5FF] font-bold'
-                      : 'border-transparent text-[#566173] hover:text-[#E6EDF3]'
-                  }`}
-                >
-                  {h}m
-                </button>
-              ))}
-            </div>
+            <span className="text-[8px] font-mono text-[#566173] uppercase">letzte 20 × 1m</span>
           </div>
         )}
       </div>

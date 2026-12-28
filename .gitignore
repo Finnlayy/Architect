@@ -8,5 +8,14 @@ coverage/
 !.env.example
 .hermes/
 .omega_redis_paper_lake.json*
+.omega_pine_live.json*
+.omega_gemini_usage.json
 # Local secrets written by `elevenlabs onboard`
 /.env
+# Local ML runtime, lake, datasets and trained weights (never committed)
+.venv-ml/
+data/ml/
+
+# Python bytecode from the ML scripts
+__pycache__/
+*.pyc

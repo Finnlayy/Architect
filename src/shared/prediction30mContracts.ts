@@ -6,7 +6,9 @@ export type TensorFactorId =
   | 'smc_inducement'
   | 'orderflow_microstructure'
   | 'ccxt_lead_lag'
-  | 'ai_debate_judge';
+  | 'ai_debate_judge'
+  | 'xgb_30m'
+  | 'candle_seq_net';
 
 export type Prediction30mBias = 'BULLISH' | 'NEUTRAL' | 'BEARISH';
 export type QuantumBandState = 'INNER' | 'STRETCH' | 'OUTLIER';
@@ -27,17 +29,21 @@ export const TENSOR_FACTOR_LABELS: Record<TensorFactorId, string> = {
   orderflow_microstructure: 'Orderflow',
   ccxt_lead_lag: 'CCXT Lead-Lag',
   ai_debate_judge: 'Bull/Bear/Judge',
+  xgb_30m: 'XGBoost 30m',
+  candle_seq_net: 'Kerzennetz 30m',
 };
 
 export const DEFAULT_TENSOR_WEIGHTS: Record<TensorFactorId, number> = {
-  mtf_1m_momentum: 0.14,
-  mtf_5m_structure: 0.16,
-  mtf_15m_regime: 0.15,
-  quantum_mean_reversion: 0.13,
-  smc_inducement: 0.14,
-  orderflow_microstructure: 0.10,
-  ccxt_lead_lag: 0.08,
-  ai_debate_judge: 0.10,
+  mtf_1m_momentum: 0.11,
+  mtf_5m_structure: 0.13,
+  mtf_15m_regime: 0.12,
+  quantum_mean_reversion: 0.10,
+  smc_inducement: 0.11,
+  orderflow_microstructure: 0.08,
+  ccxt_lead_lag: 0.07,
+  ai_debate_judge: 0.08,
+  xgb_30m: 0.12,
+  candle_seq_net: 0.08,
 };
 
 export interface TensorFactorReading {

@@ -108,6 +108,7 @@ export interface PendingConfirmationItem {
   anchorPrice: number;
   currentPrice: number;
   moveFromAnchorPct: number;
+  moveBar2Pct?: number;
   createdAt: number;
   nextCheckDueAt: number;
   headline: string;
@@ -718,7 +719,6 @@ class LiveVoiceCommentatorService {
         this.bundleFlushTimer = null;
       }
       this.pendingBundleItems.clear();
-      this.pendingConfirmations.clear();
     }
     this.emitState();
   }
@@ -882,6 +882,7 @@ class LiveVoiceCommentatorService {
         anchorPrice: p.anchorPrice,
         currentPrice: p.currentPrice,
         moveFromAnchorPct: p.moveFromAnchorPct,
+        moveBar2Pct: p.moveBar2Pct,
         createdAt: p.createdAt,
         nextCheckDueAt: p.nextCheckDueAt,
         headline: p.headline,
@@ -1508,10 +1509,6 @@ class LiveVoiceCommentatorService {
     const baseRef = priorRangeBars[0].close || closedBar.open;
     const changePct = baseRef > 0 ? Number((((closedBar.close - baseRef) / baseRef) * 100).toFixed(2)) : 0;
 
-    if (!this.isVoiceModeEnabled() || this.isPaused || this.prefs.externalLogMode) {
-      return false;
-    }
-
     const directionLabel = bullBreakout ? 'Aufwärts-Breakout' : 'Abwärts-Breakout';
     const ev: ChronicleAnomalyEvent = {
       id: `CLOSED-BO-${opts.symbol}-${opts.timeframe}-${closedBar.time}`,
@@ -1529,8 +1526,75 @@ class LiveVoiceCommentatorService {
       isSynthetic: false,
       isClosedCandleConfirmed: true,
     };
+    // Chart closed-loop checks run even when the voice commentator is muted.
+    this.beginChartClosedLoopCheck(ev, opts.cmcData ?? this.latestFeedSnapshot.cmcData ?? null);
+
+    if (!this.isVoiceModeEnabled() || this.isPaused || this.prefs.externalLogMode) {
+      return true;
+    }
+
     this.enqueueChronicleEvent(ev, opts.cmcData ?? this.latestFeedSnapshot.cmcData ?? null, false);
     return true;
+  }
+
+  private beginChartClosedLoopCheck(
+    ev: ChronicleAnomalyEvent,
+    cmcData: CmcIntelligencePayload | null
+  ): void {
+    if (!this.prefs.threeBarConfirmEnabled) return;
+    if (ev.isSynthetic || ev.isClosedCandleConfirmed === false) return;
+
+    const bundled = this.chronicleToBundledItem(ev);
+    const cleanSource = formatCommentarySourceLabel(ev.provider, ev.eventType);
+    const req: CommentaryGenerateRequest = {
+      eventId: ev.id,
+      category: 'CHRONICLE',
+      mode: 'SINGLE_EVENT',
+      eventType: ev.eventType,
+      symbol: ev.symbol,
+      provider: cleanSource,
+      headline: ev.headline,
+      detail: ev.detail,
+      price: ev.price,
+      rvol: ev.rvol,
+      changePct: ev.changePct,
+      changeWindowLabel: bundled?.changeWindowLabel || 'auf 24-Stunden-Sicht',
+      shortChangePct: bundled?.shortChangePct,
+      shortChangeWindowLabel: bundled?.shortChangeWindowLabel,
+      severity: ev.severity,
+      isSynthetic: ev.isSynthetic,
+      isClosedCandleConfirmed: ev.isClosedCandleConfirmed,
+      metaFacts: buildMetaFactsContext(ev.symbol, cmcData),
+      bundledItems: bundled
+        ? [bundled]
+        : [
+            {
+              id: ev.id,
+              pillar: classifyChroniclePillar(ev),
+              sourceLabel: cleanSource,
+              symbol: ev.symbol,
+              headline: ev.headline,
+              detail: ev.detail,
+              price: ev.price > 0 ? ev.price : undefined,
+              changePct: ev.changePct,
+              changeWindowLabel: 'auf 24-Stunden-Sicht',
+              rvol: ev.rvol,
+              severity: ev.severity,
+              isSynthetic: ev.isSynthetic,
+              isClosedCandleConfirmed: ev.isClosedCandleConfirmed,
+              timestamp: ev.timestamp,
+            },
+          ],
+    };
+    const item: InternalQueuedItem = {
+      req,
+      clipCategory: 'HIGH_OF_DAY',
+      sourceLabel: cleanSource,
+    };
+    const gate = this.shouldBufferForThreeBarConfirmation(item);
+    if (gate.buffer && gate.direction && gate.anchorPrice > 0) {
+      this.bufferAnnouncementForConfirmation(item, gate.assetKey, gate.direction, gate.anchorPrice);
+    }
   }
 
   public ingestLiveFeedSnapshot(input: LiveFeedIngestPayload): void {
@@ -1544,15 +1608,15 @@ class LiveVoiceCommentatorService {
     // Always track live price history so 5m / 15m deltas are accurate even before an alert fires
     this.recordLivePriceSamples(this.latestFeedSnapshot, Date.now());
 
+    // Pending closed-loop checks keep running even when voice is muted.
+    this.evaluatePendingConfirmations(Date.now());
+    this.evaluateActivePredictions(Date.now());
+
     const voiceActive = this.isVoiceModeEnabled();
     if (!voiceActive) {
       this.lastFeedIngestActive = false;
       return;
     }
-
-    // Evaluate pending 3-bar confirmations & open predictions against fresh live prices first
-    this.evaluatePendingConfirmations(Date.now());
-    this.evaluateActivePredictions(Date.now());
 
     // In "Nur Warnungen" or "Externer Input Log" mode, suppress routine background LLM calls
     if (this.prefs.criticalOnlyMode || this.prefs.externalLogMode) {
@@ -3533,11 +3597,13 @@ class LiveVoiceCommentatorService {
           ? `${confirmedDetailPrefix} · ${pending.queueItem.req.detail}`
           : confirmedDetailPrefix,
       };
-      this.pushQueueItem({
-        ...pending.queueItem,
-        req: updatedReq,
-        bypassConfirmationGate: true,
-      });
+      if (this.isVoiceModeEnabled() && !this.isPaused) {
+        this.pushQueueItem({
+          ...pending.queueItem,
+          req: updatedReq,
+          bypassConfirmationGate: true,
+        });
+      }
     });
   }
 
@@ -3746,6 +3812,7 @@ class LiveVoiceCommentatorService {
 
   private async processNextInQueue(): Promise<void> {
     if (this.isProcessing || this.isPaused) return;
+    if (!this.isVoiceModeEnabled()) return;
     const next = this.queue.shift();
     if (!next) return;
 

@@ -20,6 +20,11 @@ import {
   enrichCandlesWithIndicators,
   fetchCascadedMarketData,
 } from './terminalEngine.ts';
+import {
+  computeSignedCosPhi,
+  computeWilderRsiSeries,
+  evaluateRsiCosPhiSignal,
+} from '../engine/rsiCosPhiStrategy.ts';
 
 const PROP_FIRM_STORE_PATH = path.resolve(process.cwd(), '.omega_prop_firm_store.json');
 export const MAX_CONCURRENT_LIVE_SESSIONS = 10;
@@ -494,7 +499,7 @@ export function evaluateStrategyEntrySignal(
   const cosPhi = bar.cosPhi ?? 0.65;
   const zScore = bar.zScore ?? 0;
 
-  if (cosPhi < strategy.cosPhiThreshold) return null;
+  if (strategy.templateType !== 'RSI_COS_PHI' && cosPhi < strategy.cosPhiThreshold) return null;
 
   const emaFast = bar.emaFast || bar.close;
   const emaSlow = bar.emaSlow || bar.close;
@@ -505,7 +510,23 @@ export function evaluateStrategyEntrySignal(
   let side: 'LONG' | 'SHORT' | null = null;
   let reason = '';
 
-  if (strategy.templateType === 'SIGMA_ZSCORE') {
+  if (strategy.templateType === 'RSI_COS_PHI') {
+    const rsiSeries = computeWilderRsiSeries(candles.map((c) => c.close), 14);
+    const signedNow = computeSignedCosPhi(emaFast, emaSlow, atr);
+    const prevAtr = prevBar.atr || Math.max(prevBar.close * 0.005, prevBar.high - prevBar.low);
+    const signedPrev = computeSignedCosPhi(prevFast, prevSlow, prevAtr);
+    const signal = evaluateRsiCosPhiSignal(rsiSeries[i], signedNow, {
+      rsi: rsiSeries[i - 1],
+      signedCosPhi: signedPrev,
+    });
+    if (signal === 'LONG') {
+      side = 'LONG';
+      reason = `Live RSI(14)=${rsiSeries[i].toFixed(1)} < 30 + cos(φ)=${signedNow.toFixed(2)} > 0.60`;
+    } else if (signal === 'SHORT') {
+      side = 'SHORT';
+      reason = `Live RSI(14)=${rsiSeries[i].toFixed(1)} > 70 + cos(φ)=${signedNow.toFixed(2)} < -0.60`;
+    }
+  } else if (strategy.templateType === 'SIGMA_ZSCORE') {
     const zThresh = strategy.zScoreThreshold || 1.4;
     if (zScore <= -zThresh && bar.close > bar.open) {
       side = 'LONG';

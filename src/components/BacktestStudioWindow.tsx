@@ -33,6 +33,7 @@ import {
   Layers,
   Radio,
   RotateCcw,
+  Shield,
   ShieldAlert,
   Sparkles,
   Wallet,
@@ -59,6 +60,7 @@ interface BacktestStudioWindowProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenOptimizer: () => void;
+  onOpenPropFirm?: () => void;
   onOpenStream?: () => void;
   onOpenPaperLedgers: () => void;
   strategies: StrategyDefinition[];
@@ -79,6 +81,7 @@ interface BacktestStudioWindowProps {
   customCsvCandles: { fileName: string; candles: OHLCVCandle[] } | null;
   editablePineScript: string;
   onChangeEditablePineScript: (code: string) => void;
+  pineControls: React.ReactNode;
   onSelectStrategy: (strategy: StrategyDefinition) => void;
   onUpdateStrategy: (strategy: StrategyDefinition) => void;
   onCreateNewStrategy: () => void;
@@ -120,6 +123,7 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
   isOpen,
   onClose,
   onOpenOptimizer,
+  onOpenPropFirm,
   onOpenStream,
   onOpenPaperLedgers,
   strategies,
@@ -140,6 +144,7 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
   customCsvCandles,
   editablePineScript,
   onChangeEditablePineScript,
+  pineControls,
   onSelectStrategy,
   onUpdateStrategy,
   onCreateNewStrategy,
@@ -290,6 +295,17 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
               <Cpu className="w-3 h-3 shrink-0" />
               <span>OPTIMIZER-LAB</span>
             </button>
+            {onOpenPropFirm && (
+              <button
+                type="button"
+                onClick={onOpenPropFirm}
+                title="Prop Firm Arena als eigenen Workspace öffnen (Paper-Simulator)"
+                className="px-2 sm:px-2.5 py-0.5 uppercase font-bold flex items-center gap-1 whitespace-nowrap shrink-0 text-[#8B95A5] hover:text-[#F59E0B] hover:bg-[#F59E0B]/10 transition-colors"
+              >
+                <Shield className="w-3 h-3 shrink-0" />
+                <span>PROP-FIRM</span>
+              </button>
+            )}
             {onOpenStream && (
               <button
                 type="button"
@@ -428,8 +444,9 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
               isSynthetic={effectiveIsSynthetic}
               candles={candles}
               trades={backtestResult?.trades || []}
+              pine={backtestResult?.pine}
               equityCurve={backtestResult?.equityCurve || []}
-              initialCapital={activeStrategy.initialCapital}
+              initialCapital={backtestResult?.pine ? backtestResult.metrics.initialCapital : activeStrategy.initialCapital}
               selectedTradeId={selectedTradeId}
               onSelectTrade={setSelectedTradeId}
               fastEmaPeriod={activeStrategy.advanced.fastPeriod}
@@ -442,7 +459,7 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
             {backtestResult && (
               <EquityDrawdownHeatmap
                 equityCurve={backtestResult.equityCurve}
-                initialCapital={activeStrategy.initialCapital}
+                initialCapital={backtestResult?.pine ? backtestResult.metrics.initialCapital : activeStrategy.initialCapital}
                 symbol={activeStrategy.symbol}
                 timeframe={activeStrategy.timeframe}
                 showShadowCurve={backtestResult.shadow.enabled}
@@ -1157,10 +1174,10 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
                                 </td>
                                 <td className="py-1 px-1.5 text-right text-[10px]">
                                   <div className={pos.isBreakEven ? 'text-[#00E5FF] font-bold' : 'text-[#F59E0B]'}>
-                                    SL ${formatPrice(pos.stopLossPrice)}{pos.isBreakEven ? ' (BE)' : ''}
+                                    SL {pos.stopLossPrice > 0 ? `$${formatPrice(pos.stopLossPrice)}` : 'laut Skript'}{pos.isBreakEven ? ' (BE)' : ''}
                                   </div>
                                   <div className="text-[#089981]">
-                                    TP ${formatPrice(pos.takeProfitPrice)}
+                                    TP {pos.takeProfitPrice > 0 ? `$${formatPrice(pos.takeProfitPrice)}` : 'laut Skript'}
                                   </div>
                                 </td>
                                 <td
@@ -1246,6 +1263,7 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
                       </button>
                     </div>
                   </div>
+                  {pineControls}
                   <textarea
                     value={pineCode}
                     onChange={(e) => onChangeEditablePineScript(e.target.value)}

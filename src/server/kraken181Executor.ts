@@ -148,24 +148,11 @@ export function getKrakenMarketPrice(pairOrSymbol: string): number {
       const live = livePriceProvider(pairOrSymbol);
       if (typeof live === 'number' && live > 0) return live;
     } catch {
-      // Ignore and proceed to fallback
+      // No live price
     }
   }
 
-  const norm = (pairOrSymbol || 'BTC/USD').toUpperCase().replace('/', '').replace('.P', '').replace('XXBT', 'BTC').replace('ZUSD', 'USD').replace('XETH', 'ETH');
-  if (norm.includes('BTC') || norm.includes('XBT')) return 77087.95;
-  if (norm.includes('ETH')) return 2485.86;
-  if (norm.includes('SOL')) return 100.40;
-  if (norm.includes('HYPE')) return 77.58;
-  if (norm.includes('NIO')) return 5.82;
-  if (norm.includes('AVAX')) return 26.80;
-  if (norm.includes('XRP')) return 2.15;
-  if (norm.includes('DOT')) return 7.45;
-  if (norm.includes('LINK')) return 16.20;
-  if (norm.includes('ADA')) return 0.78;
-  if (norm.includes('DOGE')) return 0.245;
-  if (norm.includes('SUI')) return 3.25;
-  return 77.58;
+  return 0;
 }
 
 /**
@@ -250,6 +237,15 @@ export function executeKraken181Leaf(
   options: Record<string, any>,
   state: KrakenCliState
 ): { data: any; exitCode: number } {
+  // Paper money only: nothing that would touch a real account answers with success
+  const leaf = KRAKEN_181_LEAF_COMMANDS.find((l) => l.id === leafId);
+  if (leaf?.writesBook === 'LIVE' || /^(futures\/)?order\//.test(leafId)) {
+    return {
+      data: { error: 'LIVE_ORDER_BLOCKED', message: 'Echte Orders sind gesperrt. Die App handelt nur mit Papiergeld.' },
+      exitCode: 1,
+    };
+  }
+
   const pLedger = state.paperLedger;
   const fLedger = state.futuresPaperLedger;
 
@@ -257,7 +253,7 @@ export function executeKraken181Leaf(
   const updatePaperMarks = () => {
     let unrealizedTotal = 0;
     pLedger.positions = pLedger.positions.map((pos) => {
-      const curPrice = getKrakenMarketPrice(pos.pair);
+      const curPrice = getKrakenMarketPrice(pos.pair) || pos.current_price || pos.entry_price;
       const uPnl = (curPrice - pos.entry_price) * pos.vol * (pos.type === 'buy' ? 1 : -1);
       const uPnlPct = pos.cost > 0 ? (uPnl / pos.cost) * 100 : 0;
       unrealizedTotal += uPnl;
@@ -344,6 +340,12 @@ export function executeKraken181Leaf(
       const vol = parseFloat(args[1]) || 0.1;
       const priceIdx = args.indexOf('--price');
       const price = priceIdx !== -1 && args[priceIdx + 1] ? parseFloat(args[priceIdx + 1]) : getKrakenMarketPrice(pair);
+      if (!(price > 0)) {
+        return {
+          data: { error: 'NO_LIVE_PRICE', message: `No live price for ${pair}, order not executed` },
+          exitCode: 1,
+        };
+      }
       const cost = Math.round(vol * price * 100) / 100;
       const fee = Math.round(cost * 0.0016 * 100) / 100;
 
@@ -429,6 +431,12 @@ export function executeKraken181Leaf(
       const priceIdx = args.indexOf('--price');
       const price = priceIdx !== -1 && args[priceIdx + 1] ? parseFloat(args[priceIdx + 1]) : getKrakenMarketPrice(pair);
 
+      if (!(price > 0)) {
+        return {
+          data: { error: 'NO_LIVE_PRICE', message: `No live price for ${pair}, order not executed` },
+          exitCode: 1,
+        };
+      }
       const posIdx = pLedger.positions.findIndex((p) => p.pair === pair);
       if (posIdx === -1) {
         return {

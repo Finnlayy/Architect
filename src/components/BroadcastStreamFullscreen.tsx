@@ -14,8 +14,6 @@ import {
   Newspaper,
   Radar,
   ExternalLink,
-  Tv,
-  Shield,
   Sparkles,
   MessageSquare,
   Bot,
@@ -62,7 +60,6 @@ import {
 import { TerminalWorkspaceChart } from './TerminalWorkspaceChart';
 import { ArcadeAudioControl } from './ArcadeAudioControl';
 import { AnalogStudioRack } from './AnalogStudioRack';
-import { PropFirmArenaPage } from './PropFirmArenaPage';
 import { StudioKeyTakeawayDeck } from './StudioKeyTakeawayDeck';
 import { StudioLiveChatPanel } from './StudioLiveChatPanel';
 import { MultiAgentDualLoopPanel } from './MultiAgentDualLoopPanel';
@@ -120,7 +117,6 @@ interface BroadcastStreamFullscreenProps {
   onUpdateDualLoopConfig?: (patch: Partial<MultiAgentDualLoopConfig>) => void;
 }
 
-type StreamPage = 'STUDIO' | 'PROP_FIRM';
 type StudioLayoutMode = 'FULL' | 'FOCUS' | 'SPLIT';
 type DeckTab = 'KEY_TAKEAWAY' | 'AGENTS' | 'HEADLINES' | 'PIONEX' | 'DEX' | 'RANKED';
 type RightDeskTab = 'CHRONICLE' | 'LIVE_CHAT';
@@ -366,7 +362,6 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
   onDeleteRule,
   onUpdateDualLoopConfig,
 }) => {
-  const [streamPage, setStreamPage] = useState<StreamPage>('STUDIO');
   const [studioLayout, setStudioLayout] = useState<StudioLayoutMode>('FULL');
   const [deckTab, setDeckTab] = useState<DeckTab>('KEY_TAKEAWAY');
   const [rightDeskTab, setRightDeskTab] = useState<RightDeskTab>('CHRONICLE');
@@ -489,7 +484,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
 
   // 1-Second countdown tick + automatic 30-min spoken bulletin & 3-min balanced digest triggers
   useEffect(() => {
-    if (!isOpen || streamPage !== 'STUDIO') return;
+    if (!isOpen) return;
     const tick = () => {
       const remaining = Math.max(0, Math.ceil((nextTakeawayAt - Date.now()) / 1000));
       setCountdownSec(remaining);
@@ -512,7 +507,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
     tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [isOpen, streamPage, nextTakeawayAt, autoEvery30m, autoDigestEvery3m, handleTriggerKeyTakeaway]);
+  }, [isOpen, nextTakeawayAt, autoEvery30m, autoDigestEvery3m, handleTriggerKeyTakeaway]);
 
   const resolveChartableAnnouncementSymbol = React.useCallback(
     (rawSymbol?: string | null, fallbackText?: string | null): string | null => {
@@ -604,7 +599,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
 
   // Auto-switch Studio chart whenever the active announcement changes (skip Viewer Q&A replies to keep open chart steady)
   useEffect(() => {
-    if (!isOpen || streamPage !== 'STUDIO' || !autoSyncChartToAnnouncement) return;
+    if (!isOpen || !autoSyncChartToAnnouncement) return;
     const item = voiceSnap.currentItem;
     if (!item) return;
     if (lastSyncedAnnouncementIdRef.current === item.id) return;
@@ -624,7 +619,6 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
     }
   }, [
     isOpen,
-    streamPage,
     autoSyncChartToAnnouncement,
     voiceSnap.currentItem,
     resolveChartableAnnouncementSymbol,
@@ -733,14 +727,14 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
   );
 
   useEffect(() => {
-    if (!isOpen || streamPage !== 'STUDIO') return;
+    if (!isOpen) return;
     void syncLiveChat(false);
     const intervalMs = chatState.youtubeConnected ? 5000 : 10000;
     const timer = window.setInterval(() => {
       void syncLiveChat(chatState.youtubeConnected);
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isOpen, streamPage, chatState.youtubeConnected, syncLiveChat]);
+  }, [isOpen, chatState.youtubeConnected, syncLiveChat]);
 
   const handleConnectYoutube = async (urlOrId: string) => {
     setChatError(null);
@@ -1812,72 +1806,42 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
             <span>{isSpeaking ? 'ON AIR · STUDIO LIVE' : 'BÖRSENSTUDIO'}</span>
           </div>
 
-          {/* 2-Page Stream Switcher */}
-          <div className="flex items-center bg-[#07090E] border border-[#263042] p-0.5 shrink-0">
+          {/* Studio Layout Presets (FULL · FOCUS · SPLIT) */}
+          <div className="hidden lg:flex items-center bg-[#07090E] border border-[#263042] p-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => setStreamPage('STUDIO')}
-              className={`px-2.5 py-1 text-[10px] font-mono font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                streamPage === 'STUDIO'
-                  ? 'bg-[#F59E0B] text-[#07090E]'
+              onClick={() => setStudioLayout('FULL')}
+              className={`px-2 py-1 text-[10px] font-mono whitespace-nowrap ${
+                studioLayout === 'FULL'
+                  ? 'bg-[#1E2634] text-[#F59E0B] font-bold'
                   : 'text-[#8B95A5] hover:text-[#E6EDF3]'
               }`}
             >
-              <Tv className="w-3 h-3" />
-              <span>1. TV STUDIO STREAM</span>
+              KOMPLETT
             </button>
             <button
               type="button"
-              onClick={() => setStreamPage('PROP_FIRM')}
-              className={`px-2.5 py-1 text-[10px] font-mono font-bold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                streamPage === 'PROP_FIRM'
-                  ? 'bg-[#00E5FF] text-[#07090E]'
+              onClick={() => setStudioLayout('FOCUS')}
+              className={`px-2 py-1 text-[10px] font-mono whitespace-nowrap ${
+                studioLayout === 'FOCUS'
+                  ? 'bg-[#1E2634] text-[#F59E0B] font-bold'
                   : 'text-[#8B95A5] hover:text-[#E6EDF3]'
               }`}
             >
-              <Shield className="w-3 h-3" />
-              <span>2. PROP FIRM ARENA</span>
+              FOKUS CHART
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioLayout('SPLIT')}
+              className={`px-2 py-1 text-[10px] font-mono whitespace-nowrap ${
+                studioLayout === 'SPLIT'
+                  ? 'bg-[#1E2634] text-[#F59E0B] font-bold'
+                  : 'text-[#8B95A5] hover:text-[#E6EDF3]'
+              }`}
+            >
+              RADAR &amp; AUDIO SPLIT
             </button>
           </div>
-
-          {/* 3 Studio Layout Presets (only on Page 1) */}
-          {streamPage === 'STUDIO' && (
-            <div className="hidden lg:flex items-center bg-[#07090E] border border-[#263042] p-0.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setStudioLayout('FULL')}
-                className={`px-2 py-1 text-[10px] font-mono whitespace-nowrap ${
-                  studioLayout === 'FULL'
-                    ? 'bg-[#1E2634] text-[#F59E0B] font-bold'
-                    : 'text-[#8B95A5] hover:text-[#E6EDF3]'
-                }`}
-              >
-                KOMPLETT
-              </button>
-              <button
-                type="button"
-                onClick={() => setStudioLayout('FOCUS')}
-                className={`px-2 py-1 text-[10px] font-mono whitespace-nowrap ${
-                  studioLayout === 'FOCUS'
-                    ? 'bg-[#1E2634] text-[#F59E0B] font-bold'
-                    : 'text-[#8B95A5] hover:text-[#E6EDF3]'
-                }`}
-              >
-                FOKUS CHART
-              </button>
-              <button
-                type="button"
-                onClick={() => setStudioLayout('SPLIT')}
-                className={`px-2 py-1 text-[10px] font-mono whitespace-nowrap ${
-                  studioLayout === 'SPLIT'
-                    ? 'bg-[#1E2634] text-[#F59E0B] font-bold'
-                    : 'text-[#8B95A5] hover:text-[#E6EDF3]'
-                }`}
-              >
-                RADAR &amp; AUDIO SPLIT
-              </button>
-            </div>
-          )}
 
           {/* Live Symbol & Macro Readout */}
           <div className="hidden xl:flex items-center gap-2.5 text-xs font-mono tabular-nums text-[#8B95A5] truncate">
@@ -1914,7 +1878,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
               <>
                 <span aria-hidden="true">·</span>
                 <span>
-                  F&amp;G <strong className="text-[#E6EDF3]">{cmcData.globalMetrics.fearAndGreedIndex}</strong>
+                  F&amp;G <strong className="text-[#E6EDF3]">{cmcData.globalMetrics.fearAndGreedIndex ?? '—'}</strong>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -1948,8 +1912,6 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
         </div>
       </header>
 
-      {/* PAGE 1: ANALOG TV BÖRSENSTUDIO */}
-      {streamPage === 'STUDIO' && (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {studioLayout === 'SPLIT' ? (
             /* SPLIT VIEW: Left = Pionex/DEX/Yahoo-MSN Radar · Right = Analog Audio & Moderation Studio */
@@ -2107,29 +2069,6 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
             </div>
           )}
         </div>
-      )}
-
-      {/* PAGE 2: PROP FIRM CHALLENGE ARENA (LuxAlgo prop-firm-sim) */}
-      {streamPage === 'PROP_FIRM' && (
-        <PropFirmArenaPage
-          backtestResult={backtestResult}
-          activeStrategy={activeStrategy}
-          savedStrategies={savedStrategies}
-          activeSymbol={symbol}
-          activeTimeframe={timeframe}
-          dataSource={dataSource}
-          isSynthetic={isSynthetic}
-          onVoiceBriefing={(firmName, challengeName, passPct, optRisk, evUsd) => {
-            voiceCommentatorService.announcePropFirmBriefing(
-              firmName,
-              challengeName,
-              passPct,
-              optRisk,
-              evUsd
-            );
-          }}
-        />
-      )}
     </div>
   );
 };

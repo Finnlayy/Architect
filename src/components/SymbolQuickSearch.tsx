@@ -7,14 +7,22 @@ import {
   ScreenerScheduleStatus,
   StrategyDefinition,
 } from '../types/terminal';
-import { ArrowRight, Check, ChevronDown, GripHorizontal, Pin, PinOff, Search, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, GripHorizontal, Pin, PinOff, Search, Star, X } from 'lucide-react';
+import {
+  isSymbolSearchFavorite,
+  listSymbolSearchFavorites,
+  loadSymbolSearchFavoriteState,
+  recordSymbolSearchSelection,
+  saveSymbolSearchFavoriteState,
+  type SymbolSearchFavoriteState,
+} from '../features/symbol-search/symbolSearchFavorites';
 
-type SourceFilter = 'ALL' | 'SCREENER' | 'PIONEX' | 'CMC_DEX';
+type SourceFilter = 'ALL' | 'FAVORITES' | 'SCREENER' | 'PIONEX' | 'CMC_DEX';
 
 export interface SymbolSearchOption {
   symbol: string;
   label: string;
-  sourceBucket: Exclude<SourceFilter, 'ALL'>;
+  sourceBucket: 'SCREENER' | 'PIONEX' | 'CMC_DEX';
   sourceDetail: string;
   searchTokens: string;
   baseAsset: string;
@@ -82,6 +90,9 @@ export const SymbolQuickSearch: React.FC<SymbolQuickSearchProps> = ({
   const [keepOpen, setKeepOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('ALL');
+  const [favoriteState, setFavoriteState] = useState<SymbolSearchFavoriteState>(() =>
+    loadSymbolSearchFavoriteState(typeof window === 'undefined' ? null : window.localStorage)
+  );
   const [highlightedIdx, setHighlightedIdx] = useState(0);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
@@ -209,19 +220,47 @@ export const SymbolQuickSearch: React.FC<SymbolQuickSearchProps> = ({
     return { total: allOptions.length, screener, pionex, cmcDex };
   }, [allOptions]);
 
+  const favoriteSymbols = useMemo(() => listSymbolSearchFavorites(favoriteState), [favoriteState]);
+
   const filteredOptions = useMemo(() => {
     const rawQ = query.trim().toUpperCase();
     const normQ = normalizeSearchKey(rawQ);
     const queryBase = rawQ ? extractBaseAsset(rawQ) : '';
+    const favoriteRank = new Map<string, number>(favoriteSymbols.map((sym, idx) => [sym, idx]));
 
+    const optionBySymbol = new Map(allOptions.map((opt) => [opt.symbol.toUpperCase(), opt]));
+    const favoriteOptions: SymbolSearchOption[] = favoriteSymbols.map((sym) => {
+      const existing = optionBySymbol.get(sym);
+      if (existing) return existing;
+      return {
+        symbol: sym,
+        label: 'Favorit aus wiederholter Suche',
+        sourceBucket: 'SCREENER',
+        sourceDetail: 'Favorit',
+        searchTokens: `${sym} ${extractBaseAsset(sym)} FAVORIT`,
+        baseAsset: extractBaseAsset(sym),
+      };
+    });
+
+    const extraFavorites = favoriteOptions.filter(
+      (opt) => !optionBySymbol.has(opt.symbol.toUpperCase())
+    );
     const pool =
       sourceFilter === 'ALL'
-        ? allOptions
-        : allOptions.filter((o) => o.sourceBucket === sourceFilter);
+        ? [...extraFavorites, ...allOptions]
+        : sourceFilter === 'FAVORITES'
+          ? favoriteOptions
+          : allOptions.filter((o) => o.sourceBucket === sourceFilter);
 
     if (!rawQ) {
       return [...pool]
         .sort((a, b) => {
+          const aFav = favoriteRank.has(a.symbol.toUpperCase()) ? 1 : 0;
+          const bFav = favoriteRank.has(b.symbol.toUpperCase()) ? 1 : 0;
+          if (aFav !== bFav) return bFav - aFav;
+          if (aFav && bFav) {
+            return (favoriteRank.get(a.symbol.toUpperCase()) ?? 0) - (favoriteRank.get(b.symbol.toUpperCase()) ?? 0);
+          }
           const aActive = a.symbol.toUpperCase() === activeSymbol.toUpperCase() ? 1 : 0;
           const bActive = b.symbol.toUpperCase() === activeSymbol.toUpperCase() ? 1 : 0;
           if (aActive !== bActive) return bActive - aActive;
@@ -252,6 +291,7 @@ export const SymbolQuickSearch: React.FC<SymbolQuickSearchProps> = ({
       }
 
       if (score > 0) {
+        if (favoriteRank.has(opt.symbol.toUpperCase())) score += 80;
         if (opt.sourceBucket === 'SCREENER') score += 30;
         if (opt.volume24hUsd) {
           score += Math.min(25, Math.log10(Math.max(10, opt.volume24hUsd)) * 2.5);
@@ -264,7 +304,7 @@ export const SymbolQuickSearch: React.FC<SymbolQuickSearchProps> = ({
       .sort((a, b) => b.score - a.score)
       .slice(0, 120)
       .map((s) => s.opt);
-  }, [allOptions, query, sourceFilter, activeSymbol]);
+  }, [allOptions, query, sourceFilter, activeSymbol, favoriteSymbols]);
 
   const cleanTypedQuery = query.trim().toUpperCase();
   const hasExactMatch = useMemo(() => {
@@ -347,6 +387,11 @@ export const SymbolQuickSearch: React.FC<SymbolQuickSearchProps> = ({
   const commitSelection = (sym: string) => {
     const clean = sym.trim().toUpperCase();
     if (!clean) return;
+    setFavoriteState((prev) => {
+      const next = recordSymbolSearchSelection(prev, clean, Date.now());
+      saveSymbolSearchFavoriteState(typeof window === 'undefined' ? null : window.localStorage, next);
+      return next;
+    });
     if (!keepOpen) {
       setIsOpen(false);
       setQuery('');
@@ -520,6 +565,17 @@ export const SymbolQuickSearch: React.FC<SymbolQuickSearchProps> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={() => setSourceFilter('FAVORITES')}
+                      className={`px-2.5 py-1 border whitespace-nowrap transition-colors ${
+                        sourceFilter === 'FAVORITES'
+                          ? 'bg-[#131924] border-[#F59E0B]/70 text-[#F59E0B] font-bold'
+                          : 'bg-[#07090E] border-[#1B2230] text-[#8B95A5] hover:text-[#E6EDF3]'
+                      }`}
+                    >
+                      Favoriten ({favoriteSymbols.length})
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setSourceFilter('SCREENER')}
                       className={`px-2.5 py-1 border whitespace-nowrap transition-colors ${
                         sourceFilter === 'SCREENER'
@@ -596,6 +652,8 @@ export const SymbolQuickSearch: React.FC<SymbolQuickSearchProps> = ({
                         <span className="font-mono text-[#E6EDF3]">{cleanTypedQuery}</span> — oben
                         klicken oder Enter drücken, um direkt über die Börsen-Kaskade zu laden.
                       </span>
+                    ) : sourceFilter === 'FAVORITES' ? (
+                      <span>Noch keine Favoriten. Ein Symbol wird Favorit, sobald du es zweimal suchst.</span>
                     ) : (
                       <span>Märkte werden geladen...</span>
                     )}
@@ -629,6 +687,9 @@ export const SymbolQuickSearch: React.FC<SymbolQuickSearchProps> = ({
                             <span className="text-xs font-mono font-bold text-[#E6EDF3] truncate">
                               {opt.symbol}
                             </span>
+                            {isSymbolSearchFavorite(favoriteState, opt.symbol) && (
+                              <Star className="w-3 h-3 text-[#F59E0B] fill-[#F59E0B] shrink-0" />
+                            )}
                             {isSelected && <Check className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" />}
                           </div>
                           <div className="text-[11px] text-[#8B95A5] truncate">

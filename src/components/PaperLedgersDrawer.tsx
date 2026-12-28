@@ -132,7 +132,7 @@ export const PaperLedgersDrawer: React.FC<PaperLedgersDrawerProps> = ({
             </span>
             {data?.lakeInfo && (
               <span className="text-[10px] font-mono px-1.5 py-0.5 bg-[#131924] border border-[#263042] text-[#00E5FF]">
-                {data.lakeInfo.backend === 'REDIS_RESP' ? 'Redis RESP' : 'Redis Paper Lake'} ·{' '}
+                {data.lakeInfo.backend === 'REDIS_OFFLINE' ? 'Redis nicht verbunden' : 'Redis'} ·{' '}
                 {books.length} Ledgers
               </span>
             )}

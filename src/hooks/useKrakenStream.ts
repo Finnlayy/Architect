@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { OrderbookData, ConnectionEvent, ConnectionEventType, ConnectionSeverity } from '../types/trading';
-import { createInitialMarketData } from '../engine/marketEngine';
 import { executeKrakenPriceRecalibration, KrakenRecalibrationResult } from '../services/krakenCliRouter';
 
 export type KrakenStreamStatus = 'LIVE' | 'CONNECTING' | 'FALLBACK_REST' | 'OFFLINE';
@@ -130,16 +129,13 @@ export function useKrakenStream(
   } = options;
 
   // In-memory market buffer to decouple rapid WS ticks from React state renders
-  const initialMarkets = useRef<Record<string, OrderbookData>>(createInitialMarketData());
-  const marketsRef = useRef<Record<string, OrderbookData>>({ ...initialMarkets.current });
+  const marketsRef = useRef<Record<string, OrderbookData>>({});
   const hasPendingUpdateRef = useRef<boolean>(false);
   const rawMsgCountRef = useRef<number>(0);
   const lastTickTimeRef = useRef<Date | null>(new Date());
 
   // React state exposed to consumer components
-  const [markets, setMarkets] = useState<Record<string, OrderbookData>>(() => ({
-    ...initialMarkets.current,
-  }));
+  const [markets, setMarkets] = useState<Record<string, OrderbookData>>({});
   const [streamStatus, setStreamStatus] = useState<KrakenStreamStatus>('CONNECTING');
   const [streamSource, setStreamSource] = useState<KrakenStreamSource>('KRAKEN_WS_PORT_1000');
   const [latencyMs, setLatencyMs] = useState<number>(1.2);

@@ -20,6 +20,10 @@ import {
   WalkForwardSummary,
   WalkForwardWindowResult,
 } from '../types/terminal';
+import {
+  computeSignedCosPhi,
+  evaluateRsiCosPhiSignal,
+} from './rsiCosPhiStrategy';
 
 export const MAX_CONCURRENT_TRADES_HARD_CAP = 20;
 export const OPTIMIZER_SENTINEL = -999.0;
@@ -46,6 +50,7 @@ export interface EnrichedQuantCandle extends OHLCVCandle {
   rsiFast: number;
   zScore: number;
   cosPhi: number;
+  signedCosPhi: number;
   volMa20: number;
   superTrendValue: number;
   superTrendDir: 1 | -1;
@@ -350,6 +355,7 @@ export function enrichCandlesQuant(
       0.08,
       0.99
     );
+    const signedCosPhi = computeSignedCosPhi(emaFast, emaSlow, atr);
 
     // Non-repainting 5-Bar Williams Fractal confirmation (pivot at idx = i - 2, strictly confirmed on bar i)
     if (i >= 4) {
@@ -446,20 +452,21 @@ export function enrichCandlesQuant(
 
     result[i] = {
       ...c,
-      vwap: Number(vwap.toFixed(6)),
-      emaFast: Number(emaFast.toFixed(6)),
-      emaSlow: Number(emaSlow.toFixed(6)),
-      ema50: Number(ema50.toFixed(6)),
-      ema200: Number(ema200.toFixed(6)),
-      atr: Number(atr.toFixed(6)),
-      atrFast: Number(atrFast.toFixed(6)),
+      vwap: Number(vwap.toPrecision(10)),
+      emaFast: Number(emaFast.toPrecision(10)),
+      emaSlow: Number(emaSlow.toPrecision(10)),
+      ema50: Number(ema50.toPrecision(10)),
+      ema200: Number(ema200.toPrecision(10)),
+      atr: Number(atr.toPrecision(10)),
+      atrFast: Number(atrFast.toPrecision(10)),
       atrRatio: Number(atrRatio.toFixed(4)),
       atrPercentile: Number(atrPercentile.toFixed(1)),
       rsiFast: Number(rsiFast.toFixed(2)),
       zScore: Number(zScore.toFixed(3)),
       cosPhi: Number(cosPhi.toFixed(3)),
+      signedCosPhi: Number(signedCosPhi.toFixed(4)),
       volMa20: Number(volMa20.toFixed(2)),
-      superTrendValue: Number(stVal.toFixed(6)),
+      superTrendValue: Number(stVal.toPrecision(10)),
       superTrendDir: stDir,
       confirmedFractalHigh: latestFractalHigh,
       confirmedFractalLow: latestFractalLow,
@@ -576,6 +583,18 @@ export function runMonteCarloDrawdown(
  * Enforces SL-first intrabar collision realism, Max 20 Concurrent Trades cap, 2R partial TP +
  * unidirectional trailing stop, Anti-Martingale sizing, Profit Efficiency Ratio (PER), and Monte Carlo.
  */
+/** One fill of the built-in logic, unrounded. A partial take-profit is a row of its own. */
+export interface BuiltinTrade {
+  side: 'LONG' | 'SHORT';
+  entryTime: number;
+  entryPrice: number;
+  quantity: number;
+  fee: number;
+  exitTime?: number;
+  exitPrice?: number;
+  netPnl?: number;
+}
+
 export function simulateStrategyDeterministic(
   rawCandles: OHLCVCandle[],
   strategy: StrategyDefinition,
@@ -586,6 +605,8 @@ export function simulateStrategyDeterministic(
     monteCarloRuns?: number;
     preEnriched?: EnrichedQuantCandle[];
     fastMode?: boolean;
+    /** Live run on closed candles only: the last bar may open trades, and open ones stay open. */
+    liveTrades?: BuiltinTrade[];
   }
 ): SimulationRunOutput {
   const symbol = symbolOverride || strategy.symbol;
@@ -619,6 +640,7 @@ export function simulateStrategyDeterministic(
     quantity: number;
     remainingFraction: number;
     realizedPartialUsd: number;
+    partialTime?: number;
     notionalUsd: number;
     sizePctEquity: number;
     cosPhiAtEntry: number;
@@ -669,6 +691,23 @@ export function simulateStrategyDeterministic(
   const volumeMult = strategy.advanced.volumeMultiplier ?? 1.2;
   const atrMinPct = strategy.advanced.atrMinPct ?? 0.12;
   const antiMartingale = Boolean(strategy.advanced.antiMartingale);
+
+  const live = options?.liveTrades;
+  const recordLive = (pos: OpenSimPosition, exitTime?: number, exitPrice?: number) => {
+    const row = (quantity: number, time?: number, price?: number) => {
+      const oneFee = quantity * pos.entryPrice * feeRate;
+      const base = { side: pos.side, entryTime: pos.entryTime, entryPrice: pos.entryPrice, quantity };
+      if (time === undefined || price === undefined) return live!.push({ ...base, fee: oneFee });
+      const gross = (price - pos.entryPrice) * quantity * (pos.side === 'LONG' ? 1 : -1);
+      return live!.push({ ...base, fee: oneFee * 2, exitTime: time, exitPrice: price, netPnl: gross - oneFee * 2 });
+    };
+    if (pos.partialTime !== undefined) {
+      const partialQty = pos.quantity * (1 - pos.remainingFraction);
+      const move = (pos.realizedPartialUsd / partialQty) * (pos.side === 'LONG' ? 1 : -1);
+      row(partialQty, pos.partialTime, pos.entryPrice + move);
+    }
+    row(pos.quantity * pos.remainingFraction, exitTime, exitPrice);
+  };
 
   // Track RSI-50 momentum state machine for Adaptive RSI
   let recentOversoldBar = -999;
@@ -731,6 +770,7 @@ export function simulateStrategyDeterministic(
             pos.realizedPartialUsd += (partialPx - pos.entryPrice) * partialQty;
             pos.remainingFraction = 0.5;
             pos.partialTaken = true;
+            pos.partialTime = bar.time;
             pos.breakevenArmed = true;
             pos.stopLossPrice = Math.max(pos.stopLossPrice, pos.entryPrice);
           }
@@ -814,6 +854,7 @@ export function simulateStrategyDeterministic(
             pos.realizedPartialUsd += (pos.entryPrice - partialPx) * partialQty;
             pos.remainingFraction = 0.5;
             pos.partialTaken = true;
+            pos.partialTime = bar.time;
             pos.breakevenArmed = true;
             pos.stopLossPrice = Math.min(pos.stopLossPrice, pos.entryPrice);
           }
@@ -862,7 +903,7 @@ export function simulateStrategyDeterministic(
         }
       }
 
-      if (!exitTriggered && i === candles.length - 1) {
+      if (!exitTriggered && i === candles.length - 1 && !live) {
         exitTriggered = true;
         exitPrice = bar.close;
         exitReason = 'END_OF_DATA';
@@ -871,6 +912,7 @@ export function simulateStrategyDeterministic(
 
       if (exitTriggered) {
         openPositions.splice(pIdx, 1);
+        if (live) recordLive(pos, bar.time, exitPrice);
 
         const priceDelta =
           pos.side === 'LONG' ? exitPrice - pos.entryPrice : pos.entryPrice - exitPrice;
@@ -1103,6 +1145,18 @@ export function simulateStrategyDeterministic(
         rawSignalSide = 'SHORT';
         entryReasonText = `ATR structure breakdown below 2-bar low`;
       }
+    } else if (strategy.templateType === 'RSI_COS_PHI') {
+      const signal = evaluateRsiCosPhiSignal(bar.rsiFast, bar.signedCosPhi, {
+        rsi: prevBar.rsiFast,
+        signedCosPhi: prevBar.signedCosPhi,
+      });
+      if (signal === 'LONG') {
+        rawSignalSide = 'LONG';
+        entryReasonText = `RSI(14)=${bar.rsiFast.toFixed(1)} < 30 + cos(φ)=${bar.signedCosPhi.toFixed(2)} > 0.60`;
+      } else if (signal === 'SHORT') {
+        rawSignalSide = 'SHORT';
+        entryReasonText = `RSI(14)=${bar.rsiFast.toFixed(1)} > 70 + cos(φ)=${bar.signedCosPhi.toFixed(2)} < -0.60`;
+      }
     } else if (strategy.templateType === 'FLIP_SENSOR_1M') {
       if (
         bar.close > vwap &&
@@ -1152,7 +1206,7 @@ export function simulateStrategyDeterministic(
     if (rawSignalSide === 'LONG' && strategy.direction === 'SHORT') rawSignalSide = null;
     if (rawSignalSide === 'SHORT' && strategy.direction === 'LONG') rawSignalSide = null;
 
-    if (rawSignalSide && i < candles.length - 1) {
+    if (rawSignalSide && (live || i < candles.length - 1)) {
       const decimals = bar.close < 0.05 ? 6 : bar.close < 2 ? 4 : 2;
 
       if (openPositions.length >= maxConcurrentCap) {
@@ -1172,7 +1226,10 @@ export function simulateStrategyDeterministic(
             activeSlots: openPositions.length,
           });
         }
-      } else if (cosPhi < (strategy.advanced.cosPhiThreshold || 0.25)) {
+      } else if (
+        strategy.templateType !== 'RSI_COS_PHI' &&
+        cosPhi < (strategy.advanced.cosPhiThreshold || 0.25)
+      ) {
         filteredSignalsCount++;
         filteredByCosPhiChop++;
         if (!options?.fastMode && pipelineEvents.length < 160) {
@@ -1303,6 +1360,8 @@ export function simulateStrategyDeterministic(
       });
     }
   }
+
+  if (live) for (const pos of openPositions) recordLive(pos);
 
   // Aggregate metrics
   const winningList = completedTrades.filter((t) => t.netPnlUsd > 0);
@@ -2426,7 +2485,7 @@ bool shortSignal  = canOpenSlot and atrShortGate and stDir > 0 and (bearScore >=
 
 float slDist      = math.max(atrSlow * slAtrMult, close * 0.0025)
 float riskDollars = strategy.equity * (riskPerTradePct / 100.0)
-float posQty      = math.round_to_mintick(math.max(0.001, riskDollars / slDist))
+float posQty      = math.max(0.000001, riskDollars / slDist)
 
 varip float activeTrailStop = na
 varip float activeEntryPx   = na

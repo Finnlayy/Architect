@@ -45,6 +45,8 @@ import type {
   BacktestTrade,
   DataSourceQuality,
   EquityCurvePoint,
+  PinePlotLine,
+  PineRunInfo,
 } from '../../types/terminal';
 import type { OrderbookData } from '../../types/trading';
 import type {
@@ -84,7 +86,12 @@ import {
 import { ChevronDown, ChevronUp, Info, Sparkles } from 'lucide-react';
 import { MtfShadowOverlaySvg } from './MtfShadowOverlaySvg';
 import { ClosedLoopMarkerOverlay } from './ClosedLoopMarkerOverlay';
-import { PatternGlowOverlaySvg } from './PatternGlowOverlaySvg';
+import { detectVisiblePatternGlowHits, PatternGlowOverlaySvg } from './PatternGlowOverlaySvg';
+import {
+  buildPatternCandleColorByIndex,
+  toPatternAwareCandlePoint,
+} from './patternCandleColors';
+import { buildCandleSeqMatrix, closedBarsOnly } from '../../server/predictionFeatureEngine';
 import {
   transformBarsToHeikinAshi,
   type ChartPriceBasis,
@@ -166,6 +173,8 @@ interface LwcThreePaneTerminalProps {
   heatmapBands: OrderbookHeatmapBand[];
   broadcastMode: boolean;
   compactMode: boolean;
+  /** Large symbol and live price at the top center of the chart. */
+  showCenterQuote?: boolean;
   resetSignal: number;
   onRangeChange?: (visibleStartIdx: number, visibleEndIdx: number, isZoomedOrPanned: boolean) => void;
   onCrosshairReadout?: (readout: LwcCrosshairReadout | null) => void;
@@ -174,6 +183,7 @@ interface LwcThreePaneTerminalProps {
   priceBasis?: ChartPriceBasis;
   mtfLayers?: MtfShadowLayerConfig[];
   mtfCandleStyleMode?: 'UNIFIED' | 'INDIVIDUAL';
+  pine?: PineRunInfo;
   closedLoopMarkers?: ClosedLoopChartMarker[];
   showClosedLoopDots?: boolean;
   selectedClosedLoopMarkerId?: string | null;
@@ -189,6 +199,7 @@ interface ProjectionState {
   visibleFrom: number;
   visibleTo: number;
   barSpacing: number;
+  priceScaleSig: string; // changes whenever the price scale moves
   version: number;
 }
 
@@ -235,6 +246,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   timeframe,
   bars,
   trades,
+  pine,
   equityCurve,
   initialCapital,
   selectedTradeId,
@@ -260,6 +272,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   heatmapBands,
   broadcastMode,
   compactMode,
+  showCenterQuote = false,
   resetSignal,
   onRangeChange,
   onCrosshairReadout,
@@ -296,6 +309,10 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     }
     return true;
   });
+
+  const [netScorePct, setNetScorePct] = useState<number | null>(null);
+  const [netScoreNote, setNetScoreNote] = useState<string | null>(null);
+  const netScoreRequestRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
 
   const handleTogglePatternGlow = useCallback(() => {
     setShowPatternGlow((prev) => {
@@ -342,6 +359,70 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const heatmapZoneRef = useRef<HTMLDivElement | null>(null);
   const chartStyleRef = useRef<PionexChartStyle>(chartStyle);
   chartStyleRef.current = chartStyle;
+
+  // Candle-net score for the glow hover card. Only 5m bars of this chart are
+  // scored; every other timeframe and every failed call stays without a number.
+  useEffect(() => {
+    if (!showPatternGlow || !showPatternHoverCard) {
+      setNetScorePct(null);
+      setNetScoreNote(null);
+      return;
+    }
+    if (timeframe !== '5m') {
+      setNetScorePct(null);
+      setNetScoreNote('Kerzennetz: nur 5m');
+      return;
+    }
+    const currentBars = barsRef.current;
+    const nowMs = Date.now();
+    // Only closed 5m candles are scored, exactly like the training matrix.
+    const closedBars = closedBarsOnly(currentBars, '5m', nowMs);
+    if (closedBars.length < 34) {
+      setNetScorePct(null);
+      setNetScoreNote(null);
+      return;
+    }
+    const lastBarTime = closedBars[closedBars.length - 1]?.time ?? 0;
+    const key = `${symbol}::${lastBarTime}::${closedBars.length}`;
+    const previous = netScoreRequestRef.current;
+    const retryAfterMs = netScorePct === null ? 120_000 : 30_000;
+    if (previous.key === key && nowMs - previous.at < retryAfterMs) return;
+    netScoreRequestRef.current = { key, at: nowMs };
+
+    const seq = buildCandleSeqMatrix(closedBars);
+    if (!seq) {
+      setNetScorePct(null);
+      setNetScoreNote(null);
+      return;
+    }
+
+    let cancelled = false;
+    fetch('/api/ml/score-candle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol, seq }),
+    })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload: { ok?: boolean; pUp?: number | null; reason?: string } | null) => {
+        if (cancelled) return;
+        if (payload?.ok && typeof payload.pUp === 'number' && Number.isFinite(payload.pUp)) {
+          setNetScorePct(payload.pUp * 100);
+          setNetScoreNote(null);
+        } else {
+          setNetScorePct(null);
+          setNetScoreNote(null);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setNetScorePct(null);
+        setNetScoreNote(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showPatternGlow, showPatternHoverCard, timeframe, symbol, bars, netScorePct]);
 
   useEffect(() => {
     const syncOpacity = (e: Event) => {
@@ -419,6 +500,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const emaFastSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const emaSlowSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const vwapSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const pineSeriesRef = useRef<ISeriesApi<'Line'>[]>([]);
   const markerPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const positionPriceLinesRef = useRef<IPriceLine[]>([]);
 
@@ -465,6 +547,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     visibleFrom: 0,
     visibleTo: 0,
     barSpacing: 6,
+    priceScaleSig: '',
     version: 0,
   });
 
@@ -486,6 +569,22 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const effectiveBars = useMemo(
     () => (chartStyle === 'heikin_ashi' ? transformBarsToHeikinAshi(bars) : bars),
     [bars, chartStyle]
+  );
+
+  const patternCandleHits = useMemo(
+    () => detectVisiblePatternGlowHits(bars, inducementAnalysis, inducementStartIndex),
+    [bars, inducementAnalysis, inducementStartIndex]
+  );
+  const patternColorByIndex = useMemo(
+    () => buildPatternCandleColorByIndex(patternCandleHits),
+    [patternCandleHits]
+  );
+  const patternColorSig = useMemo(
+    () =>
+      Array.from(patternColorByIndex.entries())
+        .map(([idx, color]) => `${idx}:${color}`)
+        .join('|'),
+    [patternColorByIndex]
   );
 
   const priceFormatSpec = useMemo(() => inferPricePrecision(bars), [bars]);
@@ -546,6 +645,8 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const futureBarsCountRef = useRef<number>(futureSpace.futureBarsCount);
   futureBarsCountRef.current = futureSpace.futureBarsCount;
 
+  const lastPriceScaleSigRef = useRef<string>('');
+  const scheduleProjectionSyncRef = useRef<() => void>(() => {});
   const scheduleProjectionSync = useCallback(() => {
     if (projectionRafRef.current !== null) return;
     projectionRafRef.current = requestAnimationFrame(() => {
@@ -576,6 +677,9 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       const nextAnchorX = anchorCoord !== null && Number.isFinite(anchorCoord) ? anchorCoord : null;
       const nextEndX = endCoord !== null && Number.isFinite(endCoord) ? endCoord : null;
       const nextLiveY = liveY !== null && Number.isFinite(liveY) ? liveY : null;
+      const priceScaleSig = [series.coordinateToPrice(0), series.coordinateToPrice(plotH)]
+        .map((v) => (v === null ? '-' : Number(v).toPrecision(7)))
+        .join(':');
       const nextFrom = logicalRange?.from ?? 0;
       const nextTo = logicalRange?.to ?? currBars.length;
 
@@ -588,7 +692,8 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
           Math.abs((prev.livePriceY ?? -1) - (nextLiveY ?? -1)) < 0.5 &&
           Math.abs(prev.visibleFrom - nextFrom) < 0.15 &&
           Math.abs(prev.visibleTo - nextTo) < 0.15 &&
-          Math.abs(prev.barSpacing - barSpacing) < 0.05;
+          Math.abs(prev.barSpacing - barSpacing) < 0.05 &&
+          prev.priceScaleSig === priceScaleSig;
         if (same) return prev;
         return {
           plotW,
@@ -599,9 +704,16 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
           visibleFrom: nextFrom,
           visibleTo: nextTo,
           barSpacing,
+          priceScaleSig,
           version: prev.version + 1,
         };
       });
+
+      // The chart fits its price scale while painting, so look again until it stands still
+      if (lastPriceScaleSigRef.current !== priceScaleSig) {
+        lastPriceScaleSigRef.current = priceScaleSig;
+        scheduleProjectionSyncRef.current();
+      }
 
       const cb = onRangeChangeRef.current;
       if (logicalRange && currBars.length > 0 && cb) {
@@ -620,6 +732,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       }
     });
   }, []);
+  scheduleProjectionSyncRef.current = scheduleProjectionSync;
 
   const applyDefaultVisibleRange = useCallback(() => {
     const chart = chart1Ref.current;
@@ -988,6 +1101,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       emaFastSeriesRef.current = null;
       emaSlowSeriesRef.current = null;
       vwapSeriesRef.current = null;
+      pineSeriesRef.current = [];
       markerPluginRef.current = null;
       oscSeriesRef.current = null;
       oscMarkerPluginRef.current = null;
@@ -1008,7 +1122,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
 
     const lastBar = effectiveBars[effectiveBars.length - 1];
     const firstBar = effectiveBars[0];
-    const seriesSig = `${symbol}::${timeframe}::${paneLayout}::${chartStyle}::${priceFormatSpec.precision}::${effectiveBars.length}::${firstBar?.time ?? 0}`;
+    const seriesSig = `${symbol}::${timeframe}::${paneLayout}::${chartStyle}::${priceFormatSpec.precision}::${effectiveBars.length}::${firstBar?.time ?? 0}::${patternColorSig}`;
     const isSameSeriesShape = lastSeriesSigRef.current === seriesSig && effectiveBars.length > 0;
 
     const activeThemeForStyle = getActiveThemeTokens();
@@ -1032,21 +1146,17 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     if (isSameSeriesShape && lastBar) {
       // Only update the active tail candle without resetting the whole chart canvas
       try {
-        candleSeries.update({
-          time: lastBar.time,
-          open: lastBar.open,
-          high: lastBar.high,
-          low: lastBar.low,
-          close: lastBar.close,
-        });
+        candleSeries.update(
+          toPatternAwareCandlePoint(
+            lastBar,
+            isHollowStyle,
+            patternColorByIndex.get(effectiveBars.length - 1) ?? null
+          )
+        );
       } catch {
-        const candleData = effectiveBars.map((b) => ({
-          time: b.time,
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close,
-        }));
+        const candleData = effectiveBars.map((b, idx) =>
+          toPatternAwareCandlePoint(b, isHollowStyle, patternColorByIndex.get(idx) ?? null)
+        );
         candleSeries.setData([...candleData, ...futureSpace.bars]);
       }
       liveBarRef.current = { ...lastBar };
@@ -1056,13 +1166,9 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       }
     } else {
       lastSeriesSigRef.current = seriesSig;
-      const candleData = effectiveBars.map((b) => ({
-        time: b.time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      }));
+      const candleData = effectiveBars.map((b, idx) =>
+        toPatternAwareCandlePoint(b, isHollowStyle, patternColorByIndex.get(idx) ?? null)
+      );
       // Append invisible future whitespace bars so the 30m forecast cone sits in real chart space
       candleSeries.setData([...candleData, ...futureSpace.bars]);
       liveBarRef.current = lastBar ? { ...lastBar } : null;
@@ -1087,13 +1193,42 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     );
 
     const markers = overlayConfig.showTradeMarkers
-      ? buildTradeSeriesMarkers(bars, trades, selectedTradeId)
+      ? buildTradeSeriesMarkers(bars, trades, selectedTradeId, pine?.shapes)
       : [];
     markerPluginRef.current?.setMarkers(markers);
 
+    // Lines plotted by the user's own Pine script
+    const pineLines = pine?.lines || [];
+    while (pineSeriesRef.current.length > pineLines.length) {
+      c1.removeSeries(pineSeriesRef.current.pop()!);
+    }
+    pineLines.forEach((line, i) => {
+      const series = (pineSeriesRef.current[i] ??= c1.addSeries(LineSeries, {
+        lineWidth: 1,
+        lastValueVisible: false,
+        priceLineVisible: false,
+        crosshairMarkerVisible: false,
+        autoscaleInfoProvider: () => null,
+      }));
+      series.applyOptions({ color: line.color });
+      const bySec = new Map<number, PinePlotLine['points'][number]>(
+        line.points.map((p) => [Math.floor(p.time / 1000), p])
+      );
+      series.setData(
+        bars.flatMap((b) => {
+          const p = bySec.get(Number(b.time));
+          if (!p) return line.breaks ? [{ time: b.time }] : [];
+          return [{ time: b.time, value: p.value, ...(p.color ? { color: p.color } : {}) }];
+        })
+      );
+    });
+
     // Pane 2 Oscillator + Threshold Lines
     if (oscSeriesRef.current) {
-      const oscData = [...oscillatorBundle.points, ...futureSpace.bars];
+      // The oscillator starts after its warm-up. Empty points keep it under the same candles as pane 1.
+      const oscStart = Number(oscillatorBundle.points[0]?.time ?? Infinity);
+      const oscWarmup = bars.filter((b) => Number(b.time) < oscStart).map((b) => ({ time: b.time }));
+      const oscData = [...oscWarmup, ...oscillatorBundle.points, ...futureSpace.bars];
       oscModeRef.current = oscillatorBundle.mode;
       const activeTheme = getActiveThemeTokens();
       oscSeriesRef.current.setData(oscData);
@@ -1162,7 +1297,10 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     bars,
     effectiveBars,
     futureSpace.bars,
+    patternColorByIndex,
+    patternColorSig,
     trades,
+    pine,
     selectedTradeId,
     fastEmaPeriod,
     slowEmaPeriod,
@@ -1337,7 +1475,11 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
           lineStyle: LineStyle.Solid,
           axisLabelVisible: true,
           title: `#${selectedTrade.tradeNumber} ENTRY`,
-        }),
+        })
+      );
+    }
+    if (!broadcastMode && selectedTrade && selectedTrade.stopLossPrice > 0) {
+      created.push(
         candleSeries.createPriceLine({
           price: selectedTrade.stopLossPrice,
           color: '#F23645',
@@ -1458,7 +1600,9 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     if (!series || !Number.isFinite(price)) return -9999;
     const coord = series.priceToCoordinate(price);
     return coord !== null && Number.isFinite(coord) ? coord : -9999;
-  }, []);
+    // A new function on every scale change makes the memoized overlays draw again
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projection.version]);
 
   const hasValidProjection =
     projection.plotW > 80 && projection.plotH > 80 && bars.length > 0;
@@ -2155,6 +2299,8 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                   xForGlobalIdx={xForGlobalIdx}
                   yForPrice={yForPrice}
                   showHoverCard={showPatternHoverCard}
+                  netScorePct={netScorePct}
+                  netScoreNote={netScoreNote}
                 />
               </OverlayErrorBoundary>
             )}
@@ -2299,6 +2445,19 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {showCenterQuote && lastBarClose !== null && (
+          <div
+            data-testid="center-quote"
+            className="absolute top-1.5 z-20 -translate-x-1/2 flex items-baseline gap-2 px-2.5 py-0.5 bg-[#07090E]/90 border border-[#1B2230] pointer-events-none font-mono tabular-nums whitespace-nowrap"
+            style={{ left: projection.plotW > 0 ? projection.plotW / 2 : '50%' }}
+          >
+            <span className="text-sm font-semibold text-[#E6EDF3]">{symbol}</span>
+            <span className="text-base font-bold text-[#00E5FF]">
+              {formatLwcPrice(lastBarClose, priceFormatSpec.precision)}
+            </span>
           </div>
         )}
 

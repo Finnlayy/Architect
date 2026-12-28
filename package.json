@@ -9,7 +9,12 @@
     "start": "node dist/server.cjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "ml:venv": "python3 -m venv .venv-ml && .venv-ml/bin/pip install -r requirements-ml.txt",
+    "ml:collect": "tsx scripts/ml/collect_ohlc.ts",
+    "ml:dataset": "tsx scripts/ml/build_dataset.ts",
+    "ml:train": ".venv-ml/bin/python scripts/ml/train_xgb_30m.py && .venv-ml/bin/python scripts/ml/train_candle_seq.py && .venv-ml/bin/python scripts/ml/train_xgb_bar3.py",
+    "ml:selftest": "tsx scripts/ml/selftest_features.ts && tsx scripts/ml/selftest_bridge.ts && tsx scripts/ml/selftest_prediction_factors.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
@@ -25,6 +30,7 @@
     "lightweight-charts": "^5.4.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
+    "pinets": "0.13.2",
     "protobufjs": "^8.8.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

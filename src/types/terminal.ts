@@ -81,6 +81,7 @@ export interface StrategyDefinition {
     | 'KNN_SUPERTREND_FRACTAL'
     | 'STORY_ZONE_LIQUIDITY'
     | 'NEURAL_SCORING_TREND'
+    | 'RSI_COS_PHI'
     | 'CUSTOM';
   idea: string;
   symbol: string;
@@ -97,7 +98,105 @@ export interface StrategyDefinition {
   tpRMultiple: number; // e.g., 2.5R
   exitMode: ExitModeId;
   advanced: StrategyAdvancedParams;
+  /** Own Pine Script (v5/v6). When set, it generates the signals instead of the built-in template. */
+  pineSource?: string;
+  /** Overrides for the script's input.*() values, keyed by input id. */
+  pineInputs?: Record<string, PineInputValue>;
   updatedAt: number;
+}
+
+export type PineInputValue = string | number | boolean;
+
+export interface PineInputMeta {
+  id: string;
+  title: string;
+  type: string;
+  defval: PineInputValue;
+  options?: PineInputValue[];
+  minval?: number;
+  maxval?: number;
+  step?: number;
+}
+
+export interface PinePlotLine {
+  title: string;
+  color: string;
+  /** Leave gaps where the script plots na (plot.style_linebr). */
+  breaks: boolean;
+  points: Array<{ time: number; value: number; color?: string }>;
+}
+
+export interface PinePlotShape {
+  time: number;
+  position: 'aboveBar' | 'belowBar';
+  shape: 'arrowUp' | 'arrowDown' | 'circle' | 'square';
+  color: string;
+  text: string;
+}
+
+export interface PineTableCell {
+  row: number;
+  column: number;
+  colspan: number;
+  rowspan: number;
+  text: string;
+  color: string | null;
+  bgcolor: string | null;
+  align: string;
+  size: string | number;
+  bold: boolean;
+  /** Row height in percent of the chart, 0 = automatic */
+  height: number;
+}
+
+/** A table the script draws on the last bar, e.g. a dashboard */
+export interface PineTable {
+  position: string;
+  columns: number;
+  rows: number;
+  bgcolor: string | null;
+  borderColor: string | null;
+  borderWidth: number;
+  frameColor: string | null;
+  frameWidth: number;
+  cells: PineTableCell[];
+}
+
+export interface PineRunInfo {
+  title: string;
+  kind: 'strategy' | 'indicator';
+  overlay: boolean;
+  lines: PinePlotLine[];
+  shapes: PinePlotShape[];
+  inputs: PineInputMeta[];
+  warnings: string[];
+  tables?: PineTable[];
+  openTrades: number;
+}
+
+export interface PineLiveTrade {
+  key: string;
+  side: 'LONG' | 'SHORT';
+  entryTime: number;
+  entryPrice: number;
+  quantity: number;
+  fee: number;
+  exitTime?: number;
+  exitPrice?: number;
+  netPnl?: number;
+}
+
+export interface PineLiveSession {
+  strategyId: string;
+  strategyName: string;
+  symbol: string;
+  timeframe: TimeframeId;
+  running: boolean;
+  startedAt: number;
+  lastBarTime: number;
+  lastCheckedAt: number;
+  lastError: string | null;
+  trades: PineLiveTrade[];
 }
 
 export interface BacktestTrade {
@@ -123,7 +222,7 @@ export interface BacktestTrade {
   rMultiple: number;
   mfePct: number;
   maePct: number;
-  exitReason: 'TP' | 'SL' | 'TRAIL' | 'EARLY_OPP' | 'END_OF_DATA';
+  exitReason: 'TP' | 'SL' | 'TRAIL' | 'EARLY_OPP' | 'END_OF_DATA' | 'SIGNAL';
   reasonDetail: string;
   cosPhiAtEntry: number;
   concurrentSlot: number; // 1..20
@@ -217,6 +316,7 @@ export interface BacktestPerformanceMetrics {
     TRAIL: number;
     EARLY_OPP: number;
     END_OF_DATA: number;
+    SIGNAL?: number;
   };
 }
 
@@ -239,6 +339,7 @@ export interface BacktestResult {
   metrics: BacktestPerformanceMetrics;
   shadow: ShadowEngineSummary;
   pineScriptV6: string;
+  pine?: PineRunInfo;
 }
 
 export type OptimizerAlgorithmId = 'ESG' | 'GA' | 'SA' | 'PSO' | 'BO';
@@ -465,9 +566,8 @@ export interface CmcGlobalMetrics {
   activeCryptocurrencies: number;
   activeExchanges: number;
   activeMarketPairs: number;
-  fearAndGreedIndex: number; // 0..100
-  fearAndGreedLabel: 'EXTREME FEAR' | 'FEAR' | 'NEUTRAL' | 'GREED' | 'EXTREME GREED';
-  altcoinSeasonIndex: number;
+  fearAndGreedIndex: number | null; // 0..100, null while the index source is unreachable
+  fearAndGreedLabel: 'EXTREME FEAR' | 'FEAR' | 'NEUTRAL' | 'GREED' | 'EXTREME GREED' | 'UNBEKANNT';
   isDemo?: boolean;
   updatedAt: number;
 }

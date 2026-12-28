@@ -1,5 +1,6 @@
 import type { UTCTimestamp, SeriesMarker, Time } from 'lightweight-charts';
-import type { BacktestTrade, EquityCurvePoint, OHLCVCandle } from '../../types/terminal';
+import type { BacktestTrade,
+  PinePlotShape, EquityCurvePoint, OHLCVCandle } from '../../types/terminal';
 import type { LiveAnkerHostProfile } from '../../shared/liveAnkerContracts';
 
 export type LwcPaneLayout = '3_PANES' | '2_PANES' | 'FOCUS';
@@ -483,9 +484,10 @@ export function buildEquityBundle(
 export function buildTradeSeriesMarkers(
   bars: SanitizedBar[],
   trades: BacktestTrade[],
-  selectedTradeId: string | null
+  selectedTradeId: string | null,
+  pineShapes: PinePlotShape[] = []
 ): SeriesMarker<Time>[] {
-  if (!bars.length || !trades.length) return [];
+  if (!bars.length || (!trades.length && !pineShapes.length)) return [];
   const barSecs = bars.map((b) => Number(b.time));
   const minSec = barSecs[0];
   const maxSec = barSecs[barSecs.length - 1];
@@ -534,6 +536,19 @@ export function buildTradeSeriesMarkers(
         size: isSelected ? 1.5 : 0.7,
       });
     }
+  }
+
+  for (const shape of pineShapes) {
+    const sec = snapToBarSec(Number(toUtcSeconds(shape.time)));
+    if (sec === null) continue;
+    markers.push({
+      time: sec,
+      position: shape.position,
+      color: shape.color,
+      shape: shape.shape,
+      text: shape.text,
+      size: 0.6,
+    });
   }
 
   markers.sort((a, b) => Number(a.time) - Number(b.time));

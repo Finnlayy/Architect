@@ -1,7 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 import {
-  BoostTreeNode,
   GradientBoostMetrics,
   GradientBoostModelArtifact,
   TENSOR_FEATURE_COUNT,
@@ -17,12 +16,19 @@ import {
   sanitizeFiniteNumber,
   sanitizeTensorVector,
 } from '../shared/tensorLoopContracts';
+import type { MlArtifactMetrics } from '../shared/mlContracts';
+import {
+  ML_ARTIFACT_FILES,
+  ML_DATASETS_DIR,
+  readMlMetrics,
+  runMlTrainer,
+  scoreBar3,
+} from './mlInferenceBridge';
 
 const STORE_FILE_PATH = path.resolve(process.cwd(), '.omega_tensor_loop_store.json');
+const LIVE_BAR3_DATASET_PATH = path.join(ML_DATASETS_DIR, 'xgb_bar3_live.jsonl');
 const MAX_SAMPLES = 1000;
 const L2_LAMBDA = 1.5;
-const MIN_SPLIT_GAIN = 0.04;
-const MIN_CHILD_HESSIAN = 0.6;
 
 export const DEFAULT_TENSOR_LOOP_CONFIG: TensorLoopConfig = {
   enabled: true,
@@ -34,11 +40,27 @@ export const DEFAULT_TENSOR_LOOP_CONFIG: TensorLoopConfig = {
   learningRate: 0.14,
 };
 
+/**
+ * State of the Python XGBoost booster that replaced the TypeScript tree trainer.
+ * `accepted` is the walk-forward gate decision from `xgb_bar3.metrics.json`.
+ */
+interface BoosterState {
+  version: number;
+  treeCount: number;
+  accepted: boolean;
+  trainedAt: string | null;
+  valAccuracyPct: number;
+  valBrierScore: number;
+  valSamples: number;
+  note: string;
+}
+
 interface PersistedTensorLoopStore {
   config: TensorLoopConfig;
   model: GradientBoostModelArtifact;
   samples: TensorSampleRecord[];
   labeledSinceLastRetrain: number;
+  booster: BoosterState | null;
 }
 
 function sigmoid(x: number): number {
@@ -98,7 +120,7 @@ function createDefaultModel(cfg: TensorLoopConfig): GradientBoostModelArtifact {
   return {
     version: 0,
     trainedAt: null,
-    numTrees: cfg.numTrees,
+    numTrees: 0,
     maxDepth: cfg.maxDepth,
     learningRate: cfg.learningRate,
     l2Lambda: L2_LAMBDA,
@@ -109,22 +131,32 @@ function createDefaultModel(cfg: TensorLoopConfig): GradientBoostModelArtifact {
   };
 }
 
-function predictTree(node: BoostTreeNode, features: number[]): number {
-  let cur = node;
-  while (!cur.isLeaf && cur.featureIndex !== undefined && cur.threshold !== undefined) {
-    const val = features[cur.featureIndex] ?? 0;
-    cur = val <= cur.threshold ? (cur.left || cur) : (cur.right || cur);
-    if (!cur.left && !cur.right) break;
-  }
-  return cur.leafValue ?? 0;
-}
-
-function predictLogit(model: GradientBoostModelArtifact, features: number[]): number {
-  let score = model.baseLogit;
-  for (const tree of model.trees) {
-    score += model.learningRate * predictTree(tree, features);
-  }
-  return score;
+/**
+ * Booster state read from the metrics file the Python trainer writes. The
+ * TypeScript layer never invents a tree count: without an accepted artifact the
+ * state stays null and the closed loop keeps its cold-start prior in shadow mode.
+ */
+function readBoosterState(): BoosterState | null {
+  const metrics: MlArtifactMetrics | null = readMlMetrics('xgb_bar3');
+  if (!metrics) return null;
+  if (!fs.existsSync(ML_ARTIFACT_FILES.xgb_bar3)) return null;
+  return {
+    version: Number(metrics.version) || 0,
+    treeCount: Number(metrics.numTrees) || 0,
+    accepted: metrics.accepted === true,
+    trainedAt: metrics.trainedAt ?? null,
+    valAccuracyPct: Number.isFinite(metrics.valAccuracy as number)
+      ? Number(((metrics.valAccuracy as number) * 100).toFixed(1))
+      : 0,
+    valBrierScore: Number.isFinite(metrics.valBrier as number) ? Number(metrics.valBrier) : 0,
+    valSamples: Number(metrics.valRows) || 0,
+    note:
+      metrics.notes && metrics.notes.length
+        ? String(metrics.notes[metrics.notes.length - 1])
+        : metrics.accepted
+          ? 'Walk-Forward-Gate bestanden'
+          : 'Walk-Forward-Gate nicht bestanden',
+  };
 }
 
 /**
@@ -151,113 +183,6 @@ function coldStartPriorProbability(features: number[]): number {
   logit += isClosed > 0.5 ? 0.22 : 0;
   logit += (sourceTier - 0.5) * 0.3;
   return Number(sigmoid(logit).toFixed(4));
-}
-
-function computeAucProxy(pairs: Array<{ y: 0 | 1; p: number }>): number {
-  const pos = pairs.filter((x) => x.y === 1);
-  const neg = pairs.filter((x) => x.y === 0);
-  if (pos.length === 0 || neg.length === 0) return 0.5;
-  let wins = 0;
-  let total = 0;
-  for (const a of pos) {
-    for (const b of neg) {
-      total += 1;
-      if (a.p > b.p) wins += 1;
-      else if (a.p === b.p) wins += 0.5;
-    }
-  }
-  return Number((wins / Math.max(1, total)).toFixed(4));
-}
-
-function buildBoostTree(
-  indices: number[],
-  X: number[][],
-  grad: number[],
-  hess: number[],
-  depth: number,
-  maxDepth: number,
-  l2Lambda: number,
-  gainAccumulator: number[]
-): BoostTreeNode {
-  let G = 0;
-  let H = 0;
-  for (const i of indices) {
-    G += grad[i];
-    H += hess[i];
-  }
-
-  const leafValue = Number((-G / (H + l2Lambda)).toFixed(5));
-  if (depth >= maxDepth || indices.length < 4 || H < MIN_CHILD_HESSIAN * 2) {
-    return { isLeaf: true, leafValue };
-  }
-
-  const parentScore = (G * G) / (H + l2Lambda);
-  let bestGain = MIN_SPLIT_GAIN;
-  let bestFeature = -1;
-  let bestThreshold = 0;
-  let bestLeft: number[] = [];
-  let bestRight: number[] = [];
-
-  for (let f = 0; f < TENSOR_FEATURE_COUNT; f++) {
-    const vals = indices.map((idx) => X[idx][f] ?? 0).sort((a, b) => a - b);
-    if (vals[0] === vals[vals.length - 1]) continue;
-
-    // Candidate quantile split thresholds (fast, deterministic, avoids overfitting exact floats)
-    const candidateSet = new Set<number>();
-    const steps = Math.min(8, vals.length - 1);
-    for (let s = 1; s <= steps; s++) {
-      const qIdx = Math.floor((s / (steps + 1)) * vals.length);
-      candidateSet.add(vals[Math.max(0, Math.min(vals.length - 1, qIdx))]);
-    }
-
-    for (const threshold of candidateSet) {
-      let GL = 0;
-      let HL = 0;
-      let GR = 0;
-      let HR = 0;
-      const leftIdx: number[] = [];
-      const rightIdx: number[] = [];
-
-      for (const idx of indices) {
-        if ((X[idx][f] ?? 0) <= threshold) {
-          GL += grad[idx];
-          HL += hess[idx];
-          leftIdx.push(idx);
-        } else {
-          GR += grad[idx];
-          HR += hess[idx];
-          rightIdx.push(idx);
-        }
-      }
-
-      if (leftIdx.length < 2 || rightIdx.length < 2) continue;
-      if (HL < MIN_CHILD_HESSIAN || HR < MIN_CHILD_HESSIAN) continue;
-
-      const gain =
-        0.5 * ((GL * GL) / (HL + l2Lambda) + (GR * GR) / (HR + l2Lambda) - parentScore) - 0.01;
-      if (gain > bestGain) {
-        bestGain = gain;
-        bestFeature = f;
-        bestThreshold = Number(threshold.toFixed(5));
-        bestLeft = leftIdx;
-        bestRight = rightIdx;
-      }
-    }
-  }
-
-  if (bestFeature === -1) {
-    return { isLeaf: true, leafValue };
-  }
-
-  gainAccumulator[bestFeature] += bestGain;
-
-  return {
-    isLeaf: false,
-    featureIndex: bestFeature,
-    threshold: bestThreshold,
-    left: buildBoostTree(bestLeft, X, grad, hess, depth + 1, maxDepth, l2Lambda, gainAccumulator),
-    right: buildBoostTree(bestRight, X, grad, hess, depth + 1, maxDepth, l2Lambda, gainAccumulator),
-  };
 }
 
 function summarizeSampleCounts(
@@ -299,9 +224,14 @@ function persistStore(store: PersistedTensorLoopStore): void {
 
 function loadStore(): PersistedTensorLoopStore {
   if (inMemoryStore) return inMemoryStore;
+  const booster = readBoosterState();
   try {
     if (fs.existsSync(STORE_FILE_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(STORE_FILE_PATH, 'utf8'));
+      const raw = fs.readFileSync(STORE_FILE_PATH, 'utf8').trim();
+      if (!raw) {
+        throw new Error('Tensor-Loop-Store ist leer');
+      }
+      const parsed = JSON.parse(raw);
       const cfg = clampConfig(parsed?.config);
       const samples = Array.isArray(parsed?.samples)
         ? (parsed.samples as TensorSampleRecord[]).slice(0, MAX_SAMPLES)
@@ -311,6 +241,7 @@ function loadStore(): PersistedTensorLoopStore {
           ? {
               ...createDefaultModel(cfg),
               ...parsed.model,
+              trees: [],
               featureImportance:
                 Array.isArray(parsed.model.featureImportance) &&
                 parsed.model.featureImportance.length === TENSOR_FEATURE_COUNT
@@ -319,6 +250,11 @@ function loadStore(): PersistedTensorLoopStore {
             }
           : createDefaultModel(cfg);
       model.metrics = summarizeSampleCounts(samples, model.metrics);
+      if (booster) {
+        model.version = booster.version;
+        model.numTrees = booster.treeCount;
+        model.trainedAt = booster.trainedAt ? Date.parse(booster.trainedAt) || null : null;
+      }
       inMemoryStore = {
         config: cfg,
         model,
@@ -327,6 +263,7 @@ function loadStore(): PersistedTensorLoopStore {
           typeof parsed?.labeledSinceLastRetrain === 'number'
             ? parsed.labeledSinceLastRetrain
             : 0,
+        booster,
       };
       return inMemoryStore;
     }
@@ -334,31 +271,56 @@ function loadStore(): PersistedTensorLoopStore {
     console.error('[TensorLoop] Failed to load store, starting fresh:', err?.message || err);
   }
   const cfg = { ...DEFAULT_TENSOR_LOOP_CONFIG };
+  const model = createDefaultModel(cfg);
+  if (booster) {
+    model.version = booster.version;
+    model.numTrees = booster.treeCount;
+    model.trainedAt = booster.trainedAt ? Date.parse(booster.trainedAt) || null : null;
+  }
   inMemoryStore = {
     config: cfg,
-    model: createDefaultModel(cfg),
+    model,
     samples: [],
     labeledSinceLastRetrain: 0,
+    booster,
   };
+  persistStore(inMemoryStore);
   return inMemoryStore;
+}
+
+function isEnforcingWith(store: PersistedTensorLoopStore, labeled: number): boolean {
+  return (
+    store.config.enabled &&
+    store.booster !== null &&
+    store.booster.accepted &&
+    store.booster.treeCount > 0 &&
+    labeled >= store.config.minSamplesToEnforce
+  );
 }
 
 export function getTensorLoopState(): TensorLoopStateResponse {
   const store = loadStore();
   store.model.metrics = summarizeSampleCounts(store.samples, store.model.metrics);
   const labeled = store.model.metrics.labeledSamples;
-  const isEnforcing =
-    store.config.enabled &&
-    store.model.version > 0 &&
-    labeled >= store.config.minSamplesToEnforce;
+  const isEnforcing = isEnforcingWith(store, labeled);
   const shadowRemainingSamples = Math.max(0, store.config.minSamplesToEnforce - labeled);
   const { trees, ...modelMeta } = store.model;
+
+  if (store.booster) {
+    modelMeta.metrics = {
+      ...modelMeta.metrics,
+      trainSamples: modelMeta.metrics.trainSamples || 0,
+      valSamples: store.booster.valSamples,
+      valAccuracyPct: store.booster.valAccuracyPct,
+      valBrierScore: store.booster.valBrierScore,
+    };
+  }
 
   return {
     config: { ...store.config },
     model: {
       ...modelMeta,
-      treeCount: trees.length,
+      treeCount: store.booster ? store.booster.treeCount : trees.length,
     },
     isEnforcing,
     shadowRemainingSamples,
@@ -378,124 +340,71 @@ export function updateTensorLoopConfig(
   return getTensorLoopState();
 }
 
-export function retrainTensorLoopModel(): TensorLoopStateResponse {
-  const store = loadStore();
+/**
+ * Writes the labeled live samples the closed loop collected so far. The Python
+ * trainer concatenates this file with the historical bootstrap file.
+ */
+function writeLiveBar3Dataset(store: PersistedTensorLoopStore): number {
   const labeled = store.samples.filter(
     (s): s is TensorSampleRecord & { finalLabel: 0 | 1 } =>
       s.finalLabel === 0 || s.finalLabel === 1
   );
+  try {
+    fs.mkdirSync(ML_DATASETS_DIR, { recursive: true });
+    const body = labeled
+      .map((s) =>
+        JSON.stringify({
+          ts: s.outcomeRecordedAt ?? s.createdAt,
+          symbol: s.symbol,
+          x: sanitizeTensorVector(s.features),
+          y: s.finalLabel,
+          source: 'LIVE',
+        })
+      )
+      .join('\n');
+    fs.writeFileSync(LIVE_BAR3_DATASET_PATH, body ? `${body}\n` : '', 'utf8');
+  } catch (err: any) {
+    console.error('[TensorLoop] Failed to write live dataset:', err?.message || err);
+  }
+  return labeled.length;
+}
 
-  if (labeled.length < 8) {
+/**
+ * Retrains the 3-bar booster through the Python trainer. Without an accepted
+ * artifact the previous booster is kept and the loop stays in shadow.
+ */
+export async function retrainTensorLoopModel(): Promise<TensorLoopStateResponse> {
+  const store = loadStore();
+  const labeledCount = writeLiveBar3Dataset(store);
+
+  if (labeledCount < 8) {
     store.model.metrics = summarizeSampleCounts(store.samples, store.model.metrics);
     persistStore(store);
     return getTensorLoopState();
   }
 
-  // Interleaved chronological 80/20 split so both train & val cover different market regimes
-  const trainSet: Array<TensorSampleRecord & { finalLabel: 0 | 1 }> = [];
-  const valSet: Array<TensorSampleRecord & { finalLabel: 0 | 1 }> = [];
-  labeled.forEach((sample, idx) => {
-    if (idx % 5 === 4 && labeled.length >= 10) {
-      valSet.push(sample);
-    } else {
-      trainSet.push(sample);
-    }
-  });
-  if (valSet.length === 0) {
-    valSet.push(...trainSet.slice(-Math.max(1, Math.floor(trainSet.length * 0.2))));
+  const result = await runMlTrainer('xgb_bar3');
+  const booster = readBoosterState();
+  if (booster) {
+    store.booster = booster;
+    store.model.version = booster.version;
+    store.model.numTrees = booster.treeCount;
+    store.model.trainedAt = booster.trainedAt ? Date.parse(booster.trainedAt) || null : null;
+    store.model.metrics = {
+      ...store.model.metrics,
+      trainSamples: result.metrics?.trainRows ?? 0,
+      valSamples: booster.valSamples,
+      valAccuracyPct: booster.valAccuracyPct,
+      valBrierScore: booster.valBrierScore,
+    };
   }
-
-  const X = trainSet.map((s) => sanitizeTensorVector(s.features));
-  const y = trainSet.map((s) => s.finalLabel);
-  const posCount = y.reduce<number>((acc, v) => acc + v, 0);
-  const baseProb = Math.max(0.05, Math.min(0.95, posCount / Math.max(1, y.length)));
-  const baseLogit = Number(Math.log(baseProb / (1 - baseProb)).toFixed(5));
-
-  const rawScores = new Array<number>(X.length).fill(baseLogit);
-  const grad = new Array<number>(X.length).fill(0);
-  const hess = new Array<number>(X.length).fill(0);
-  const gainAccum = new Array<number>(TENSOR_FEATURE_COUNT).fill(0);
-  const trees: BoostTreeNode[] = [];
-  const allIndices = X.map((_, i) => i);
-
-  for (let t = 0; t < store.config.numTrees; t++) {
-    for (let i = 0; i < X.length; i++) {
-      const p = sigmoid(rawScores[i]);
-      grad[i] = p - y[i];
-      hess[i] = Math.max(0.01, p * (1 - p));
-    }
-
-    const tree = buildBoostTree(
-      allIndices,
-      X,
-      grad,
-      hess,
-      0,
-      store.config.maxDepth,
-      L2_LAMBDA,
-      gainAccum
-    );
-    if (tree.isLeaf && Math.abs(tree.leafValue ?? 0) < 1e-4) {
-      break;
-    }
-    trees.push(tree);
-
-    for (let i = 0; i < X.length; i++) {
-      rawScores[i] += store.config.learningRate * predictTree(tree, X[i]);
-    }
-  }
-
-  const totalGain = gainAccum.reduce((a, b) => a + b, 0);
-  const featureImportance =
-    totalGain > 0
-      ? gainAccum.map((g) => Number(((g / totalGain) * 100).toFixed(2)))
-      : new Array(TENSOR_FEATURE_COUNT).fill(0);
-
-  const nextModel: GradientBoostModelArtifact = {
-    version: store.model.version + 1,
-    trainedAt: Date.now(),
-    numTrees: trees.length,
-    maxDepth: store.config.maxDepth,
-    learningRate: store.config.learningRate,
-    l2Lambda: L2_LAMBDA,
-    baseLogit,
-    trees,
-    featureImportance,
-    metrics: createEmptyMetrics(),
-  };
-
-  // Evaluate on validation set
-  let correct = 0;
-  let brierSum = 0;
-  let logLossSum = 0;
-  const valPairs: Array<{ y: 0 | 1; p: number }> = [];
-  for (const s of valSet) {
-    const p = sigmoid(predictLogit(nextModel, sanitizeTensorVector(s.features)));
-    const pSafe = Math.max(1e-5, Math.min(1 - 1e-5, p));
-    const predClass = p >= store.config.minProbabilityThreshold ? 1 : 0;
-    if (predClass === s.finalLabel) correct += 1;
-    brierSum += (p - s.finalLabel) * (p - s.finalLabel);
-    logLossSum += -(s.finalLabel * Math.log(pSafe) + (1 - s.finalLabel) * Math.log(1 - pSafe));
-    valPairs.push({ y: s.finalLabel, p });
-  }
-
-  nextModel.metrics = summarizeSampleCounts(store.samples, {
-    ...createEmptyMetrics(),
-    trainSamples: trainSet.length,
-    valSamples: valSet.length,
-    valAccuracyPct: Number(((correct / Math.max(1, valSet.length)) * 100).toFixed(1)),
-    valBrierScore: Number((brierSum / Math.max(1, valSet.length)).toFixed(4)),
-    valLogLoss: Number((logLossSum / Math.max(1, valSet.length)).toFixed(4)),
-    valAucProxy: computeAucProxy(valPairs),
-  });
-
-  store.model = nextModel;
   store.labeledSinceLastRetrain = 0;
+  store.model.metrics = summarizeSampleCounts(store.samples, store.model.metrics);
   persistStore(store);
   return getTensorLoopState();
 }
 
-export function scoreTensorSignal(req: TensorScoreRequest): TensorScoreResponse {
+export async function scoreTensorSignal(req: TensorScoreRequest): Promise<TensorScoreResponse> {
   const store = loadStore();
   const safeId =
     typeof req.id === 'string' && req.id.trim()
@@ -509,18 +418,24 @@ export function scoreTensorSignal(req: TensorScoreRequest): TensorScoreResponse 
   const bar3Outcome = req.bar3Outcome === 'INVALIDATED' ? 'INVALIDATED' : 'VALID';
   const features = sanitizeTensorVector(req.features);
 
-  const rawProb =
-    store.model.trees.length > 0
-      ? Number(sigmoid(predictLogit(store.model, features)).toFixed(4))
-      : coldStartPriorProbability(features);
+  // Trained booster when the walk-forward gate accepted it, else the cold-start prior.
+  const boosterAccepted =
+    store.booster !== null && store.booster.accepted && store.booster.treeCount > 0;
+  let rawProb = coldStartPriorProbability(features);
+  let scoredBy: 'XGBOOST' | 'PRIOR' = 'PRIOR';
+  if (boosterAccepted) {
+    const bridge = await scoreBar3(features);
+    if (bridge.ok && bridge.pUp !== null) {
+      rawProb = Number(bridge.pUp.toFixed(4));
+      scoredBy = 'XGBOOST';
+    }
+  }
 
   const labeledSamples = store.samples.filter(
     (s) => s.finalLabel === 0 || s.finalLabel === 1
   ).length;
-  const isEnforcing =
-    store.config.enabled &&
-    store.model.version > 0 &&
-    labeledSamples >= store.config.minSamplesToEnforce;
+  const isEnforcing = isEnforcingWith(store, labeledSamples);
+  const modelVersion = store.booster ? store.booster.version : store.model.version;
 
   let decision: TensorDecision;
   let reason: string;
@@ -532,13 +447,19 @@ export function scoreTensorSignal(req: TensorScoreRequest): TensorScoreResponse 
     reason = `3/3 Bars valide (Tensor-Gate deaktiviert · p=${rawProb.toFixed(2)})`;
   } else if (!isEnforcing) {
     decision = 'SHADOW_PASSED';
-    reason = `Shadow-Modus (${labeledSamples}/${store.config.minSamplesToEnforce} Labels) · p=${rawProb.toFixed(2)}`;
+    reason =
+      scoredBy === 'XGBOOST'
+        ? `Shadow-Modus (${labeledSamples}/${store.config.minSamplesToEnforce} Labels) · XGB v${modelVersion} p=${rawProb.toFixed(2)}`
+        : `Shadow-Modus (${labeledSamples}/${store.config.minSamplesToEnforce} Labels) · Prior p=${rawProb.toFixed(2)}`;
+  } else if (scoredBy !== 'XGBOOST') {
+    decision = 'BLOCKED_MODEL';
+    reason = `XGB v${modelVersion} nicht erreichbar, Signal nicht freigegeben`;
   } else if (rawProb >= store.config.minProbabilityThreshold) {
     decision = 'RELEASED';
-    reason = `3/3 Bars + XGB v${store.model.version} OK (p=${rawProb.toFixed(2)} >= ${store.config.minProbabilityThreshold.toFixed(2)})`;
+    reason = `3/3 Bars + XGB v${modelVersion} OK (p=${rawProb.toFixed(2)} >= ${store.config.minProbabilityThreshold.toFixed(2)})`;
   } else {
     decision = 'BLOCKED_MODEL';
-    reason = `XGB v${store.model.version} blockiert (p=${rawProb.toFixed(2)} < ${store.config.minProbabilityThreshold.toFixed(2)})`;
+    reason = `XGB v${modelVersion} blockiert (p=${rawProb.toFixed(2)} < ${store.config.minProbabilityThreshold.toFixed(2)})`;
   }
 
   const record: TensorSampleRecord = {
@@ -558,7 +479,7 @@ export function scoreTensorSignal(req: TensorScoreRequest): TensorScoreResponse 
     outcomeRecordedAt: null,
     finalLabel: null,
     modelScoreAtDecision: rawProb,
-    modelVersionAtDecision: store.model.version,
+    modelVersionAtDecision: modelVersion,
     decision,
     reason,
   };
@@ -583,18 +504,18 @@ export function scoreTensorSignal(req: TensorScoreRequest): TensorScoreResponse 
     threshold: store.config.minProbabilityThreshold,
     decision,
     isEnforcing,
-    modelVersion: store.model.version,
+    modelVersion,
     labeledSamples,
     minSamplesToEnforce: store.config.minSamplesToEnforce,
     reason,
   };
 }
 
-export function recordTensorOutcome(req: TensorOutcomeRequest): {
+export async function recordTensorOutcome(req: TensorOutcomeRequest): Promise<{
   ok: boolean;
   retrained: boolean;
   state: TensorLoopStateResponse;
-} {
+}> {
   const store = loadStore();
   const sampleId = typeof req.sampleId === 'string' ? req.sampleId.trim() : '';
   const sample = store.samples.find((s) => s.id === sampleId);
@@ -623,7 +544,7 @@ export function recordTensorOutcome(req: TensorOutcomeRequest): {
     store.model.metrics.labeledSamples >= Math.max(8, store.config.minSamplesToEnforce - 2) &&
     store.labeledSinceLastRetrain >= store.config.autoRetrainEveryNSamples
   ) {
-    retrainTensorLoopModel();
+    await retrainTensorLoopModel();
     retrained = true;
   } else {
     persistStore(store);
@@ -688,12 +609,13 @@ export function exportTensorDatasetJson(): string {
   return JSON.stringify(
     {
       exportedAt: new Date().toISOString(),
-      schemaVersion: 1,
+      schemaVersion: 2,
       pythonHint:
-        'df = pd.read_csv("omega_tensor_loop.csv"); X = df[feature_names]; y = df["final_label"].dropna()',
+        'Rows are already the 14-feature tensor. Use data/ml/datasets/xgb_bar3_live.jsonl with scripts/ml/train_xgb_bar3.py.',
       featureNames: TENSOR_FEATURE_NAMES,
       featureLabels: TENSOR_FEATURE_LABELS,
       config: store.config,
+      booster: store.booster,
       model: store.model,
       samples: store.samples,
     },

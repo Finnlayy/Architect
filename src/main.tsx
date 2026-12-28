@@ -3,6 +3,19 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
+// After an update, a tab that was still open asks for files that no longer exist.
+// Reload it, but only if the server really delivers a different build.
+window.addEventListener('vite:preloadError', () => {
+  const entry = document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.getAttribute('src');
+  if (!entry) return;
+  fetch('/', { cache: 'no-store' })
+    .then((res) => (res.ok ? res.text() : ''))
+    .then((html) => {
+      if (html.includes('<script type="module"') && !html.includes(entry)) window.location.reload();
+    })
+    .catch(() => {});
+});
+
 // Additional runtime defense against browser extension errors (e.g. MetaMask inpage.js)
 if (typeof window !== 'undefined') {
   const isExtensionError = (err: unknown, source?: string) => {

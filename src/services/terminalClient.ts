@@ -4,6 +4,7 @@ import {
   DataSourceQuality,
   OHLCVCandle,
   ProviderAttemptTrace,
+  PineLiveSession,
   StrategyDefinition,
   BacktestResult,
   ScreenerScheduleStatus,
@@ -317,6 +318,38 @@ export const INITIAL_CLIENT_STRATEGIES: StrategyDefinition[] = [
     },
     updatedAt: Date.now(),
   },
+  {
+    id: 'strat_rsi_cos_phi',
+    name: 'RSI 30/70 + Cosinus Phi 0.6',
+    templateType: 'RSI_COS_PHI',
+    idea: 'Long wenn RSI(14) unter 30 und signed cos(φ) über 0.6. Short wenn RSI(14) über 70 und signed cos(φ) unter -0.6. Paper only.',
+    symbol: 'STRKUSDT.P',
+    timeframe: '1m',
+    lookbackBars: 240,
+    direction: 'BOTH',
+    initialCapital: 100,
+    maxConcurrentTrades: 20,
+    riskPerTradePct: 2.0,
+    leverage: 1,
+    feePct: 0.05,
+    slippageBps: 2,
+    slAtrMult: 1.6,
+    tpRMultiple: 2.4,
+    exitMode: 'AUTO_TP_MFE',
+    advanced: {
+      fastPeriod: 9,
+      slowPeriod: 21,
+      zScoreThreshold: 1.5,
+      cosPhiThreshold: 0.0,
+      profitLockGivebackR: 0.65,
+      mfeQuantileWindow: 20,
+      mfeQuantileTarget: 0.72,
+      enableShadowEngine: true,
+      maxSpreadBpsGuard: 12,
+      rsiFastPeriod: 14,
+    },
+    updatedAt: Date.now(),
+  },
 ];
 
 export interface SystemMemoryTelemetry {
@@ -480,7 +513,8 @@ export async function fetchStrategyStore(): Promise<PersistentTerminalStore> {
 export async function persistStrategyToBackend(
   strategy: StrategyDefinition,
   lastResult?: BacktestResult,
-  currentStore?: PersistentTerminalStore
+  currentStore?: PersistentTerminalStore,
+  options?: { keepPaperBook?: boolean }
 ): Promise<PersistentTerminalStore> {
   const baseStore = currentStore || loadLocalStore() || {
     strategies: INITIAL_CLIENT_STRATEGIES,
@@ -517,6 +551,7 @@ export async function persistStrategyToBackend(
         strategy: stamped,
         lastResult,
         activeStrategyId: strategy.id,
+        keepPaperBook: options?.keepPaperBook,
       }),
     });
     if (res.ok) {
@@ -562,6 +597,14 @@ export async function deleteStrategyFromBackend(
   }
 
   return nextStore;
+}
+
+export type BookLevel = { price: number; size: number };
+
+export async function fetchOrderBook(symbol: string): Promise<{ bids: BookLevel[]; asks: BookLevel[] }> {
+  const res = await fetch(`/api/market/depth?symbol=${encodeURIComponent(symbol)}`);
+  if (!res.ok) throw new Error(`Orderbuch für ${symbol} nicht verfügbar.`);
+  return res.json();
 }
 
 export async function fetchOhlcvCascade(
@@ -1221,3 +1264,22 @@ export async function deleteDualLoopLessonRule(
 }
 
 
+
+/** True when a text file is a Pine strategy or indicator. */
+export const looksLikePine = (text: string): boolean =>
+  /^\s*(strategy|indicator|study)\s*\(/m.test(text);
+
+async function pineLiveRequest(path: string, body?: unknown): Promise<PineLiveSession | null> {
+  const res = await fetch(`/api/pine/live/${path}`, body ? {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  } : undefined);
+  const data = await res.json();
+  if (!res.ok || !data.success) throw new Error(data.error || 'Pine-Ausführung nicht erreichbar.');
+  return data.session;
+}
+
+export const fetchPineLive = (strategyId: string) => pineLiveRequest(encodeURIComponent(strategyId));
+export const startPineLive = (strategy: StrategyDefinition) => pineLiveRequest('start', { strategy });
+export const stopPineLive = (strategyId: string) => pineLiveRequest('stop', { strategyId });
