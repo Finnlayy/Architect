@@ -41,6 +41,8 @@ FEATURE_NAMES = [
     "hour_sin_cos_phase",
 ]
 FEATURE_COUNT = len(FEATURE_NAMES)
+# Older bootstrap rows, and models trained on them, saw prices after the decision.
+DATA_VERSION = 2
 
 TRAIN_FRACTION = 0.7
 MIN_VAL_ROWS = 24
@@ -79,18 +81,25 @@ def load_rows(path: Path) -> tuple[list[dict], int]:
 
 def previous_metrics() -> dict:
     try:
-        return json.loads(METRICS_PATH.read_text(encoding="utf-8"))
+        metrics = json.loads(METRICS_PATH.read_text(encoding="utf-8"))
     except Exception:
         return {}
+    if metrics.get("dataVersion") != DATA_VERSION:
+        return {"version": metrics.get("version", 0)}
+    return metrics
 
 
 def write_metrics(payload: dict) -> None:
+    payload = {**payload, "dataVersion": DATA_VERSION}
     METRICS_PATH.parent.mkdir(parents=True, exist_ok=True)
     METRICS_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 def main() -> int:
     bootstrap, rejected_bootstrap = load_rows(BOOTSTRAP_FILE)
+    current = [r for r in bootstrap if r.get("v") == DATA_VERSION]
+    rejected_bootstrap += len(bootstrap) - len(current)
+    bootstrap = current
     live, rejected_live = load_rows(LIVE_FILE)
     rows = sorted(bootstrap + live, key=lambda r: r.get("ts", 0))
     metrics_prev = previous_metrics()
@@ -170,7 +179,7 @@ def main() -> int:
                 f"Gate verfehlt (acc={accuracy:.3f} brier={val_brier:.3f} valRows={val_rows})"
             )
 
-    kept_previous = bool(not accepted and MODEL_PATH.exists())
+    kept_previous = bool(not accepted and MODEL_PATH.exists() and metrics_prev.get("accepted") is True)
     if kept_previous:
         notes.append("vorheriges akzeptiertes Artefakt bleibt aktiv")
     # `accepted` describes the artifact that is actually on disk: a failed run

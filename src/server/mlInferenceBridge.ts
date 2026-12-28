@@ -215,7 +215,10 @@ export function readMlMetrics(model: MlModelId): MlArtifactMetrics | null {
   try {
     const file = ML_METRICS_FILES[model];
     if (!fs.existsSync(file)) return null;
-    return JSON.parse(fs.readFileSync(file, 'utf8')) as MlArtifactMetrics;
+    const metrics = JSON.parse(fs.readFileSync(file, 'utf8')) as MlArtifactMetrics & { dataVersion?: number };
+    // A 3-bar model from before data version 2 was trained on prices after the decision.
+    if (model === 'xgb_bar3' && metrics.dataVersion !== 2) metrics.accepted = false;
+    return metrics;
   } catch {
     return null;
   }

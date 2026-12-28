@@ -222,18 +222,25 @@ const { parentPort, workerData } = require('worker_threads');
 })().catch((e) => parentPort.postMessage({ ok: false, error: String((e && e.message) || e) }));
 `;
 
-/** syminfo.* for the script. The tick size comes from the decimals of the real prices. */
+/** syminfo.* for the script. The tick size is the largest step that all real prices are multiples of. */
 function symbolInfo(ticker: string, name: string, candles: OHLCVCandle[]) {
   let decimals = 0;
   for (const c of candles) {
-    for (const price of [c.open, c.close]) {
+    for (const price of [c.open, c.high, c.low, c.close]) {
       const text = price < 1e-6 ? price.toFixed(12).replace(/0+$/, '') : String(price);
       decimals = Math.max(decimals, Math.min(12, (text.split('.')[1] || '').length));
     }
   }
   const [base, quote] = name.toUpperCase().replace(/\.P$/, '').split('/');
   const currency = quote || /(USDT|USDC|USD|EUR)$/.exec(base)?.[1] || 'USD';
-  const mintick = Number((10 ** -decimals).toFixed(decimals));
+  let steps = 0;
+  for (const c of candles) {
+    for (const price of [c.open, c.high, c.low, c.close]) {
+      let rest = Math.round(price * 10 ** decimals);
+      while (rest) [steps, rest] = [rest, steps % rest];
+    }
+  }
+  const mintick = Number(((steps || 1) * 10 ** -decimals).toFixed(decimals));
   return {
     ticker,
     tickerid: ticker,
@@ -248,7 +255,7 @@ function symbolInfo(ticker: string, name: string, candles: OHLCVCandle[]) {
     session: '24x7',
     volumetype: 'base',
     mintick,
-    minmove: 1,
+    minmove: steps || 1,
     pricescale: 10 ** decimals,
     pointvalue: 1,
     mincontract: 0.000001,

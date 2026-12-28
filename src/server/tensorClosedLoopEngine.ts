@@ -451,6 +451,9 @@ export async function scoreTensorSignal(req: TensorScoreRequest): Promise<Tensor
       scoredBy === 'XGBOOST'
         ? `Shadow-Modus (${labeledSamples}/${store.config.minSamplesToEnforce} Labels) · XGB v${modelVersion} p=${rawProb.toFixed(2)}`
         : `Shadow-Modus (${labeledSamples}/${store.config.minSamplesToEnforce} Labels) · Prior p=${rawProb.toFixed(2)}`;
+  } else if (scoredBy !== 'XGBOOST') {
+    decision = 'BLOCKED_MODEL';
+    reason = `XGB v${modelVersion} nicht erreichbar, Signal nicht freigegeben`;
   } else if (rawProb >= store.config.minProbabilityThreshold) {
     decision = 'RELEASED';
     reason = `3/3 Bars + XGB v${modelVersion} OK (p=${rawProb.toFixed(2)} >= ${store.config.minProbabilityThreshold.toFixed(2)})`;

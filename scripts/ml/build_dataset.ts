@@ -53,6 +53,8 @@ interface Bar3Row {
   symbol: string;
   x: number[];
   y: 0 | 1;
+  /** 2 = change_5m only looks back. The trainer skips older rows. */
+  v: 2;
 }
 
 /** Bars that are fully closed at `cutoffMs` (bar open time + timeframe <= cutoff). */
@@ -184,7 +186,9 @@ function buildBar3Rows(symbol: string, c1: OHLCVCandle[]): Bar3Row[] {
 
     const rvol = relativeVolumeAt(c1, lastConfirm);
 
-    const change5mPct = t + 5 < c1.length ? aligned(c1[t + 5].close, anchor) : moveBar3Pct;
+    // Live, this is the 5-minute change already known when the signal fires, so only look back.
+    const change5mPct =
+      t >= 5 && c1[t - 5].close > 0 ? dir * ((anchor - c1[t - 5].close) / c1[t - 5].close) * 100 : 0;
     const change24hPct =
       t >= 1440 && c1[t - 1440].close > 0
         ? dir * ((anchor - c1[t - 1440].close) / c1[t - 1440].close) * 100
@@ -209,7 +213,7 @@ function buildBar3Rows(symbol: string, c1: OHLCVCandle[]): Bar3Row[] {
 
     if (!x.every((v) => Number.isFinite(v))) continue;
     const y: 0 | 1 = valid && outcome15mAlignedPct >= BAR3_MIN_ALIGNED_15M_PCT ? 1 : 0;
-    rows.push({ ts: c1[lastConfirm].time, symbol, x, y });
+    rows.push({ ts: c1[lastConfirm].time, symbol, x, y, v: 2 });
   }
 
   return rows;

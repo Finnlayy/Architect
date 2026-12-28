@@ -95,7 +95,7 @@ export async function fetchSymbolBars(
   if (!hit || Date.now() - hit.at > CACHE_MS) {
     const bars = yahoo
       ? yahooBars(yahoo, timeframe, from)
-      : fetchCrypto(`${pair![1]}/${pair![2] === 'USD' && chart.length > 700 ? 'USDT' : pair![2]}`, timeframe, chart.length + 5).then((r) => {
+      : fetchCrypto(pair![3] ? name : `${pair![1]}/${pair![2] === 'USD' && chart.length > 700 ? 'USDT' : pair![2]}`, timeframe, chart.length + 5).then((r) => {
           if (r.isSynthetic) throw new Error('Keine echten Marktdaten verfügbar.');
           return r.candles.map((c) => ({ ...c, closedAt: c.time + barMs }));
         });
