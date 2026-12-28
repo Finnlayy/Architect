@@ -484,13 +484,18 @@ export async function runPineBacktest(
   let peakConcurrent = 0;
   const equityCurve: EquityCurvePoint[] = candles.map((c) => {
     let equity = initialCapital;
+    let balance = initialCapital;
     let openCount = 0;
     for (const { t, open } of rows) {
       if (t.entry_time > c.time) continue;
-      if (!open && t.exit_time! <= c.time) equity += t.profit!;
-      else {
+      if (!open && t.exit_time! <= c.time) {
+        equity += t.profit!;
+        balance += t.profit!;
+      } else {
+        const entryFee = open ? t.commission || 0 : (t.commission || 0) / 2;
         openCount++;
-        equity += (c.close - t.entry_price) * t.size - (open ? t.commission || 0 : (t.commission || 0) / 2);
+        equity += (c.close - t.entry_price) * t.size - entryFee;
+        balance -= entryFee;
       }
     }
     peak = Math.max(peak, equity);
@@ -502,6 +507,7 @@ export async function runPineBacktest(
     return {
       time: c.time,
       equity: round(equity),
+      balance: round(balance),
       drawdownPct: round(ddPct, 2),
       drawdownUsd: round(dd),
       shadowEquity: initialCapital,

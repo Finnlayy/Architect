@@ -246,6 +246,8 @@ export interface PipelineLogEvent {
 export interface EquityCurvePoint {
   time: number;
   equity: number;
+  /** Equity without the open profit or loss. */
+  balance?: number;
   drawdownPct: number;
   drawdownUsd: number;
   shadowEquity: number;

@@ -6,12 +6,25 @@ export interface PineParamRange { id: string; min: number; max: number; step: nu
 export const optimizableInputs = (inputs: PineInputMeta[]) =>
   inputs.filter((m) => typeof m.defval === 'number' && !m.options?.length);
 
-/** Values of one range. Counted in steps, so 0.1 + 0.2 does not drift. */
-export function rangeValues({ min, max, step }: PineParamRange): number[] {
+/** Decimal places of a number, also for 1e-7. */
+const decimals = (v: number) => {
+  const [mantissa, exponent] = String(v).split('e');
+  return Math.min(100, Math.max(0, (mantissa.split('.')[1] || '').length - Number(exponent || 0)));
+};
+
+/** One range as count and value by index, so a huge range costs no memory. Counted in steps, so 0.1 + 0.2 does not drift. */
+function rangeAxis({ min, max, step }: PineParamRange) {
   if (![min, max, step].every(Number.isFinite) || step <= 0 || max < min) throw new Error('Ungültiger Bereich.');
-  const digits = Math.max(0, ...[min, step].map((v) => (String(v).split('.')[1] || '').length));
-  const count = Math.floor((max - min) / step + 1e-9) + 1;
-  return Array.from({ length: count }, (_, i) => Number((min + i * step).toFixed(digits)));
+  const digits = Math.max(decimals(min), decimals(step));
+  return {
+    count: Math.floor(((max - min) / step) * (1 + 1e-12) + 1e-9) + 1,
+    at: (i: number) => Number((min + i * step).toFixed(digits)),
+  };
+}
+
+export function rangeValues(range: PineParamRange): number[] {
+  const { count, at } = rangeAxis(range);
+  return Array.from({ length: count }, (_, i) => at(i));
 }
 
 /**
@@ -23,16 +36,17 @@ export function buildVariants(
   ranges: PineParamRange[],
   maxRuns: number
 ): Record<string, PineInputValue>[] {
-  const axes = ranges.map((r) => ({ id: r.id, values: rangeValues(r) }));
-  const total = axes.reduce((n, a) => n * a.values.length, 1);
+  const axes = ranges.map((r) => ({ id: r.id, ...rangeAxis(r) }));
+  const total = axes.reduce((n, a) => n * a.count, 1);
+  if (!Number.isFinite(total)) throw new Error('Zu viele Kombinationen, bitte weniger Eingaben oder größere Schritte wählen.');
   const wanted = Math.min(total, Math.max(1, maxRuns - 1));
   const out: Record<string, PineInputValue>[] = [{ ...base }];
   for (let k = 0; k < wanted; k++) {
     let index = wanted === 1 ? 0 : Math.round((k * (total - 1)) / (wanted - 1));
     const variant = { ...base };
     for (const a of axes) {
-      variant[a.id] = a.values[index % a.values.length];
-      index = Math.floor(index / a.values.length);
+      variant[a.id] = a.at(index % a.count);
+      index = Math.floor(index / a.count);
     }
     out.push(variant);
   }

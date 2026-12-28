@@ -15,6 +15,12 @@ near(fixed.worstTotalPct, 8);
 assert.equal(checkLossLimits(twoDays, 1000, { maxDailyLossPct: 5, maxTotalLossPct: 10, drawdownMode: 'STATIC' }).held, true);
 assert.equal(checkLossLimits(twoDays, 1000, { maxDailyLossPct: 3, maxTotalLossPct: 10, drawdownMode: 'STATIC' }).held, false);
 
+// A loss that stays open over midnight: the day counts from the balance, as in the live challenge
+const overnight = [[0, 1000], [HOUR, 960], [DAY, 960], [DAY + HOUR, 920]].map(([time, equity]) => ({ time, equity, balance: 1000 }));
+const open = checkLossLimits(overnight, 1000, { maxDailyLossPct: 5, maxTotalLossPct: 10, drawdownMode: 'STATIC' });
+near(open.worstDayPct, 8);
+assert.equal(open.held, false);
+
 // No daily rule: no daily value either
 assert.equal(checkLossLimits(twoDays, 1000, { maxDailyLossPct: 0, maxTotalLossPct: 10, drawdownMode: 'STATIC' }).worstDayPct, null);
 

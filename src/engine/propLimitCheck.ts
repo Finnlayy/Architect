@@ -20,13 +20,14 @@ export interface LimitCheck {
  * challenge also looks inside the candles. Same rules as evaluateSessionAgainstOhlc.
  */
 export function checkLossLimits(
-  curve: { time: number; equity: number }[],
+  curve: { time: number; equity: number; balance?: number }[],
   initialCapital: number,
   limits: LossLimits
 ): LimitCheck {
   let day = -1;
   let dayStart = 100;
   let last = 100;
+  let lastBalance = 100;
   let peak = 100;
   let worstDay = 0;
   let worstTotal = 0;
@@ -35,7 +36,7 @@ export function checkLossLimits(
     const today = Math.floor(point.time / 86_400_000);
     if (today !== day) {
       day = today;
-      dayStart = last;
+      dayStart = Math.max(lastBalance, last); // an open loss does not lower the daily floor
       if (limits.drawdownMode === 'TRAILING_EOD') peak = Math.max(peak, last);
     }
     if (limits.drawdownMode === 'TRAILING_INTRADAY') peak = Math.max(peak, equity);
@@ -44,6 +45,7 @@ export function checkLossLimits(
     worstDay = Math.max(worstDay, dayStart - equity);
     worstTotal = Math.max(worstTotal, reference - equity);
     last = equity;
+    lastBalance = ((point.balance ?? point.equity) / initialCapital) * 100;
   }
   const hasDaily = limits.maxDailyLossPct > 0;
   return {
