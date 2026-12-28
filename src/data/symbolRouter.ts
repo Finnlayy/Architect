@@ -134,7 +134,7 @@ class SymbolRouterImpl {
   /** Priority liquid spot for dense WS books first */
   priorityWsSymbols(): string[] {
     const all = this.wsSymbols();
-    const pri = PRIORITY_SPOT.filter((s) => all.includes(s) || all.includes(s.replace('BTC', 'XBT')));
+    const pri: string[] = PRIORITY_SPOT.filter((s) => all.includes(s) || all.includes(s.replace('BTC', 'XBT')));
     const rest = all.filter((s) => !pri.includes(s));
     return [...pri, ...rest];
   }

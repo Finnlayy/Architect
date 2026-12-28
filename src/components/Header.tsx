@@ -48,6 +48,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'portfolio', label: 'Portfolio & Executions' },
     { id: 'orderbook', label: 'L2 Microstructure' },
     { id: 'outbound', label: 'Kraken Outbound' },
+    { id: 'pionex', label: 'Pionex Wallet & Trading' },
     { id: 'blueprint', label: 'Drive & Blueprint Specs' },
   ];
 
@@ -220,7 +221,7 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           <div className="flex items-center gap-1.5 bg-slate-950 px-2.5 py-1 rounded border border-slate-800">
-            <span className="text-slate-400">NAV:</span>
+            <span className="text-slate-400">DEMO NAV:</span>
             <span className="font-semibold text-slate-100">
               ${portfolio.navUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>

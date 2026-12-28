@@ -178,6 +178,7 @@ export interface OrderbookData {
     side: 'BUY' | 'SELL';
     timestamp: number;
   }[];
+  ohlc?: import('../engine/ohlcMetrics').OhlcMetrics;
 }
 
 export interface DriveBlueprintItem {
@@ -288,6 +289,14 @@ export interface WorkerBotData {
   aprPct?: number;
   dcaOrdersTriggered?: number;
   lastUpdated?: string;
+  liquidationPrice?: number;
+  liquidationDistancePct?: number;
+  cyclesCompleted?: number;
+  cycleProgressPct?: number;
+  runtimeDays?: number;
+  runtimeHours?: number;
+  dcaRangeLow?: number;
+  dcaRangeHigh?: number;
 }
 
 export type WorkerBot = WorkerBotData;

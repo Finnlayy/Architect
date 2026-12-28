@@ -10,6 +10,7 @@ import { DriveBlueprintModal } from './components/DriveBlueprintModal';
 import { WorkerBotsView } from './components/WorkerBotsView';
 import { ConnectionHistoryModal } from './components/ConnectionHistoryModal';
 import { KrakenOutboundView } from './components/KrakenOutboundView';
+import { tradingAuthHeaders } from './services/pionexApi';
 
 import {
   RawSignal,
@@ -32,13 +33,17 @@ import {
 } from './engine/marketEngine';
 import { generateSwarmSignals } from './engine/swarmEngine';
 import { adjudicateSignal } from './engine/judgeEngine';
+import type { OhlcMetrics } from './engine/ohlcMetrics';
 import { INITIAL_JUDGE_CONFIG, INITIAL_SWARM_STRATEGIES } from './data/canonicalBlueprint';
 import { INITIAL_WORKER_BOTS, updateWorkerBotsWithMarket } from './data/workerBots';
 import { useKrakenStream } from './hooks/useKrakenStream';
+import { useOhlcFeeds, OHLC_PRIORITY_SYMBOLS } from './hooks/useOhlcFeeds';
 import { initAuth, googleSignIn, logout, getAccessToken, setAccessTokenInMemory } from './services/firebase';
 import { searchDriveFiles, fetchFileContent } from './services/googleDrive';
 import { submitViaGateway } from './services/krakenOutbound';
 import { SymbolRouter, type ExecutionMode } from './data/symbolRouter';
+
+const PionexView = React.lazy(() => import('./components/PionexView'));
 
 export default function App() {
   // Engine execution state
@@ -55,6 +60,9 @@ export default function App() {
 
   // Real-Time Kraken Market Stream Hook (Multi-tier WebSocket & Cloud Run Bridge)
   const kraken = useKrakenStream(isRunning);
+  const ohlcMetrics = useOhlcFeeds(isRunning);
+  const ohlcMetricsRef = useRef<Record<string, OhlcMetrics>>(ohlcMetrics);
+  ohlcMetricsRef.current = ohlcMetrics;
 
   // Live Kraken L2 only — when offline keep last real snapshot / empty shells (never invent mids)
   const activeMarkets = kraken.isRealKrakenData ? kraken.markets : markets;
@@ -170,7 +178,7 @@ export default function App() {
     try {
       const res = await fetch('/api/kraken/gateway/mode', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...await tradingAuthHeaders() },
         body: JSON.stringify({ mode }),
       });
       const data = await res.json();
@@ -412,8 +420,12 @@ export default function App() {
       // Live Kraken only — offline keeps last snapshot / empty; never invent realistic books
       let currentM: Record<string, OrderbookData>;
       if (kraken.isRealKrakenData) {
-        currentM = kraken.markets;
-        setMarkets(currentM);
+        setMarkets(marketsRef.current);
+        currentM = { ...marketsRef.current };
+        for (const symbol of OHLC_PRIORITY_SYMBOLS) {
+          const ohlc = ohlcMetricsRef.current[symbol];
+          if (ohlc && currentM[symbol]) currentM[symbol] = { ...currentM[symbol], ohlc };
+        }
       } else {
         currentM = marketsRef.current;
       }
@@ -567,6 +579,7 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6">
         {activeTab === 'judge' && (
           <JudgeGateView
+            ohlcStatus={`OHLC 1m: ${Object.keys(ohlcMetrics).length}/${OHLC_PRIORITY_SYMBOLS.length} priorisierte Märkte · nur echte Kraken-Kerzen`}
             verdicts={verdicts}
             config={judgeConfig}
             onUpdateConfig={setJudgeConfig}
@@ -575,8 +588,11 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'pionex' && <React.Suspense fallback={<p role="status" className="text-slate-400">Loading Pionex workspace…</p>}><PionexView /></React.Suspense>}
+
         {activeTab === 'swarm' && (
           <SwarmView
+            ohlcStatus={`OHLC 1m: ${Object.keys(ohlcMetrics).length}/${OHLC_PRIORITY_SYMBOLS.length} priorisierte Märkte · nur echte Kraken-Kerzen`}
             strategies={strategies}
             signals={signals}
             onUpdateWeights={handleUpdateStrategyWeight}
@@ -596,12 +612,15 @@ export default function App() {
         )}
 
         {activeTab === 'portfolio' && (
-          <PortfolioView
-            portfolio={portfolio}
-            orders={orders}
-            onClosePosition={handleClosePosition}
-            equityHistory={equityHistory}
-          />
+          <div>
+            <p className="mb-4 text-sm text-amber-300">Legacy simulation portfolio — these figures are not your Pionex wallet balances.</p>
+            <PortfolioView
+              portfolio={portfolio}
+              orders={orders}
+              onClosePosition={handleClosePosition}
+              equityHistory={equityHistory}
+            />
+          </div>
         )}
 
         {activeTab === 'orderbook' && (
@@ -630,7 +649,7 @@ export default function App() {
             credentialStatus={gatewayCredStatus}
             onClear={() => {
               setOutboundLog([]);
-              void fetch('/api/kraken/outbound', { method: 'DELETE' });
+              void tradingAuthHeaders().then((headers) => fetch('/api/kraken/outbound', { method: 'DELETE', headers })).catch(() => {});
             }}
           />
         )}

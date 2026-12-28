@@ -20,6 +20,7 @@ import { StrategyAlphaChart } from './StrategyAlphaChart';
 import { WorkerBotCard } from './WorkerBotCard';
 
 interface SwarmViewProps {
+  ohlcStatus: string;
   strategies: StrategyAgent[];
   signals: RawSignal[];
   onUpdateWeights: (strategyId: string, newWeight: number) => void;
@@ -29,6 +30,7 @@ interface SwarmViewProps {
 }
 
 export const SwarmView: React.FC<SwarmViewProps> = ({
+  ohlcStatus,
   strategies,
   signals,
   onUpdateWeights,
@@ -56,6 +58,7 @@ export const SwarmView: React.FC<SwarmViewProps> = ({
             <p className="text-xs text-slate-400 mt-1 max-w-3xl">
               Independent algorithmic agents continuously mining microsecond market data for statistical anomalies, orderbook toxicity (VPIN), and Ornstein-Uhlenbeck drift. Signals carry zero authority until adjudicated by The Judge.
             </p>
+            <p className="text-xs text-slate-400 mt-1" role="status">{ohlcStatus}. Ohne OHLC gelten die bisherigen Ersatzwerte.</p>
           </div>
 
           <div className="flex items-center gap-3 text-xs font-mono">

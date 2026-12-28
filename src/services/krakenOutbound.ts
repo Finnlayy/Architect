@@ -5,6 +5,7 @@
 
 import { ExecutionOrder, JudgeVerdict, KrakenOutboundLogEntry, KrakenAddOrderPayload } from '../types/trading';
 import { SymbolRouter, type KrakenVenue } from '../data/symbolRouter';
+import { tradingAuthHeaders } from './pionexApi';
 
 export function toKrakenPair(symbol: string): string {
   return SymbolRouter.toRestPair(symbol);
@@ -105,7 +106,7 @@ export async function submitViaGateway(
   try {
     const res = await fetch('/api/kraken/gateway/order', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...await tradingAuthHeaders() },
       body: JSON.stringify({
         action: 'AddOrder',
         symbol: order.symbol,
@@ -142,7 +143,7 @@ export async function publishOutboundEntry(entry: KrakenOutboundLogEntry): Promi
   try {
     await fetch('/api/kraken/outbound', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...await tradingAuthHeaders() },
       body: JSON.stringify(entry),
     });
   } catch {

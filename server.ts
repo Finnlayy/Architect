@@ -6,6 +6,8 @@ import { createServer as createViteServer } from 'vite';
 import { resolveLiveBookSymbol } from './src/data/krakenUniverse';
 import { SymbolRouter } from './src/data/symbolRouter';
 import { createMarketHub } from './src/data/marketHub';
+import { fetchCascadedMarketData } from './src/server/terminalEngine';
+import type { TimeframeId } from './src/types/terminal';
 import { KrakenGateway } from './src/services/krakenGateway';
 import { loadCandles } from './src/engine/candleLoader';
 import { runBacktest } from './src/engine/backtestEngine';
@@ -21,11 +23,31 @@ import {
   journalStats,
 } from './src/engine/decisionJournal';
 import type { JudgeConfig } from './src/types/trading';
+import { createTradingOwnerAuth, rejectClientOutboundPreview } from './src/server/requireTradingOwner';
+import { PionexClient } from './src/server/pionex/client';
+import { resolvePionexCredentials, tradingConfig } from './src/server/pionex/credentials';
+import { createPionexStore } from './src/server/pionex/store';
+import { WalletService } from './src/server/pionex/walletService';
+import { OrderService } from './src/server/pionex/orderService';
+import { createPionexRouter } from './src/server/pionex/routes';
+import { startPionexReconciler } from './src/server/pionex/reconciler';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json());
+
+const tradingOwnerAuth = createTradingOwnerAuth();
+const pionexDatabase = createPionexStore(process.env.DATABASE_URL);
+const pionexWallet = new WalletService(new PionexClient(resolvePionexCredentials()));
+const pionexOrders = new OrderService(pionexDatabase.store, pionexWallet, () => tradingConfig());
+app.use('/api/pionex', createPionexRouter(pionexOrders, tradingOwnerAuth));
+// The old live-order paths must not remain an unauthenticated bypass.
+app.use('/api/kraken/gateway', tradingOwnerAuth);
+app.use('/api/kraken/outbound', tradingOwnerAuth);
+const stopPionexReconciler = process.env.DATABASE_URL ? startPionexReconciler(pionexOrders) : () => {};
+process.once('SIGTERM', () => { stopPionexReconciler(); void pionexDatabase.close(); });
+process.once('SIGINT', () => { stopPionexReconciler(); void pionexDatabase.close(); });
 
 const marketHub = createMarketHub();
 const marketsState = marketHub.marketsState;
@@ -138,6 +160,90 @@ app.get('/api/kraken/universe', (_req: Request, res: Response) => {
 app.get('/api/kraken/gateway', (_req: Request, res: Response) => {
   res.json(KrakenGateway.getStatus());
 });
+
+// Monotonic sequence tracker per canonical OHLCV key for Live Anker Hub reconciliation
+const ohlcEpochByKey = new Map<string, { epoch: string; seq: number; provider: string }>();
+
+function timeframeDurationMs(tf: string): number {
+  switch (tf) {
+    case '1m': return 60_000;
+    case '5m': return 300_000;
+    case '15m': return 900_000;
+    case '1h': return 3_600_000;
+    case '4h': return 14_400_000;
+    case '1d': return 86_400_000;
+    default: return 60_000;
+  }
+}
+
+// 1. Fetch OHLCV Candles via 6-Provider Cascade (Kraken -> CCXT -> Gainium -> Binance -> Alpaca -> Alpha Vantage)
+app.get('/api/market/ohlc', async (req: Request, res: Response) => {
+  try {
+    const symbol = String(req.query.symbol || 'BTC/USD');
+    const timeframe = String(req.query.timeframe || '15m') as TimeframeId;
+    const limit = Math.min(2000, Math.max(40, Number(req.query.limit) || 240));
+    const data = await fetchCascadedMarketData(symbol, timeframe, limit, getKrakenMarketPrice);
+    const serverTimeMs = Date.now();
+    const tfMs = timeframeDurationMs(timeframe);
+    const activeProvider = String(data.activeProvider || 'UNKNOWN');
+    const key = `${symbol.toUpperCase()}::${timeframe}::${activeProvider}`;
+    let seqEntry = ohlcEpochByKey.get(key);
+    if (!seqEntry || seqEntry.provider !== activeProvider) {
+      seqEntry = {
+        epoch: `ep_${serverTimeMs}_${Math.random().toString(36).slice(2, 8)}`,
+        seq: 0,
+        provider: activeProvider,
+      };
+      ohlcEpochByKey.set(key, seqEntry);
+      if (ohlcEpochByKey.size > 200) {
+        const oldestKey = ohlcEpochByKey.keys().next().value;
+        if (oldestKey) ohlcEpochByKey.delete(oldestKey);
+      }
+    }
+    seqEntry.seq += 1;
+
+    const origin: 'observed' | 'synthetic' = data.isSynthetic ? 'synthetic' : 'observed';
+    const sourceTier: 'primary' | 'fallback' =
+      data.dataSource === 'LIVE' ? 'primary' : 'fallback';
+    const rawCandles = Array.isArray(data.candles) ? data.candles : [];
+    const annotatedCandles = rawCandles.map((c) => {
+      const openTimeMs = Number(c.time);
+      const closeTimeMsExclusive = openTimeMs + tfMs;
+      const isFinal = closeTimeMsExclusive <= serverTimeMs;
+      return {
+        ...c,
+        openTimeMs,
+        closeTimeMsExclusive,
+        isFinal,
+        origin,
+        sourceId: activeProvider,
+      };
+    });
+
+    res.json({
+      success: true,
+      schemaVersion: 1,
+      ...data,
+      candles: annotatedCandles,
+      timeframe,
+      timeframeMs: tfMs,
+      serverTimeMs,
+      streamEpoch: seqEntry.epoch,
+      lastSeq: seqEntry.seq,
+      origin,
+      sourceTier,
+    });
+  } catch (err: any) {
+    res.status(404).json({
+      success: false,
+      error: err.message || 'Marktdaten konnten über die 6-Stufen-Kaskade nicht geladen werden.',
+    });
+  }
+});
+
+function getKrakenMarketPrice(symbol: string): number | undefined {
+  return marketsState[symbol]?.lastPrice || undefined;
+}
 
 app.post('/api/kraken/gateway/mode', (req: Request, res: Response) => {
   const mode = String(req.body?.mode || '').toUpperCase();
@@ -353,47 +459,7 @@ app.get('/api/kraken/outbound', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/kraken/outbound', (req: Request, res: Response) => {
-  const body = req.body || {};
-  const entry = {
-    ...body,
-    receivedAt: Date.now(),
-    mode: body.mode === 'LIVE' ? 'LIVE' : body.mode || 'PAPER_DRY_RUN',
-    transmitted: !!body.transmitted,
-  };
-  outboundOrderLog.unshift(entry);
-  if (outboundOrderLog.length > OUTBOUND_LOG_MAX) {
-    outboundOrderLog.length = OUTBOUND_LOG_MAX;
-  }
-
-  const pair = entry?.payload?.pair ?? entry?.symbol ?? '?';
-  const side = entry?.payload?.type ?? entry?.side ?? '?';
-  const vol = entry?.payload?.volume ?? '?';
-  const route = entry?.executionRoute ?? '?';
-  const label =
-    entry.mode === 'LIVE'
-      ? entry.transmitted
-        ? 'LIVE_SENT'
-        : entry.authBlocked
-          ? 'LIVE_AUTH_BLOCKED'
-          : 'LIVE_FAILED'
-      : 'PAPER';
-  console.log(
-    `[Kraken Outbound ${label}] ${String(side).toUpperCase()} ${vol} ${pair} via ${route} transmitted=${entry.transmitted}${entry.error ? ' err=' + entry.error : ''}`
-  );
-  if (entry.mode !== 'LIVE') {
-    console.log(`[Kraken Outbound PAPER] body: ${entry.httpBody || JSON.stringify(entry.payload)}`);
-  }
-
-  broadcastOutbound(entry);
-  res.json({
-    success: true,
-    logged: true,
-    transmitted: entry.transmitted,
-    mode: entry.mode,
-    id: entry.id,
-  });
-});
+app.post('/api/kraken/outbound', rejectClientOutboundPreview);
 
 app.delete('/api/kraken/outbound', (_req: Request, res: Response) => {
   outboundOrderLog.length = 0;

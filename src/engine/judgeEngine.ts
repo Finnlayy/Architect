@@ -75,7 +75,8 @@ export function adjudicateSignal(
   // M3: Volatility Regime Filter (Parkinson / Spread)
   // ----------------------------------------------------
   const currentSpreadBps = marketBook ? marketBook.spreadBps : 2.5;
-  const volRatio = signal.rawMetrics.volRatio || 1.1;
+  const ohlc = marketBook?.symbol === signal.symbol ? marketBook.ohlc : undefined;
+  const volRatio = ohlc?.volRatio ?? (signal.rawMetrics.volRatio || 1.1);
   const m3NormalRegime = volRatio <= config.volatilityCeilingAtrRatio;
 
   if (!m3NormalRegime) {
@@ -91,8 +92,8 @@ export function adjudicateSignal(
     metricValue: volRatio,
     threshold: config.volatilityCeilingAtrRatio,
     reason: m3NormalRegime
-      ? `Calm regime (Vol ratio ${volRatio.toFixed(2)} <= ${config.volatilityCeilingAtrRatio})`
-      : `Turbulent volatility (${volRatio.toFixed(2)} > ${config.volatilityCeilingAtrRatio}). Sized dampened to 60%.`,
+      ? `Calm regime${ohlc ? ' (OHLC)' : ''} (Vol ratio ${volRatio.toFixed(2)} <= ${config.volatilityCeilingAtrRatio})`
+      : `Turbulent volatility${ohlc ? ' (OHLC)' : ''} (${volRatio.toFixed(2)} > ${config.volatilityCeilingAtrRatio}). Sized dampened to 60%.`,
   });
 
   // ----------------------------------------------------

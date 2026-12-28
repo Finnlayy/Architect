@@ -6,7 +6,7 @@ let signalCounter = 1000;
 /** Cap swarm evaluations per tick — full catalog is huge; prefer liquid books */
 const MAX_SYMBOLS_PER_TICK = 24;
 
-function pickSymbolsForTick(
+export function pickSymbolsForTick(
   marketData: Record<string, OrderbookData>,
   currentTick: number
 ): string[] {
@@ -23,12 +23,16 @@ function pickSymbolsForTick(
     ...live.filter((s) => !priority.has(s) && SymbolRouter.venueOf(s) !== 'Kraken Pro'),
   ];
 
-  // Rotate window so the full live set gets coverage over time
+  // Keep markets with an active OHLC feed in every evaluation.
   if (ranked.length <= MAX_SYMBOLS_PER_TICK) return ranked;
-  const offset = (currentTick * 3) % ranked.length;
-  const out: string[] = [];
-  for (let i = 0; i < MAX_SYMBOLS_PER_TICK; i++) {
-    out.push(ranked[(offset + i) % ranked.length]);
+  const withOhlc = ranked.filter((symbol) => marketData[symbol].ohlc);
+  const remaining = ranked.filter((symbol) => !marketData[symbol].ohlc);
+  const out = withOhlc.slice(0, MAX_SYMBOLS_PER_TICK);
+  if (remaining.length === 0) return out;
+  const offset = (currentTick * 3) % remaining.length;
+  const slots = MAX_SYMBOLS_PER_TICK - out.length;
+  for (let i = 0; i < slots; i++) {
+    out.push(remaining[(offset + i) % remaining.length]);
   }
   return out;
 }
@@ -69,11 +73,12 @@ export function generateSwarmSignals(
         let timeHorizonSec = 60;
         let rawMetrics: Record<string, number> = {
           venueCode: SymbolRouter.venueOf(symbol) === 'Kraken Pro' ? 2 : 1,
+          ...(book.ohlc ? { volRatio: book.ohlc.volRatio, ohlcObserved: 1 } : {}),
         };
 
         switch (strategy.type) {
           case 'MOMENTUM': {
-            const zScore =
+            const zScore = book.ohlc?.zScore ??
               ((midPrice - book.low24h) / Math.max(book.high24h - book.low24h, 1) - 0.5) * 4;
             rawMetrics = {
               ...rawMetrics,
@@ -85,7 +90,7 @@ export function generateSwarmSignals(
             break;
           }
           case 'MEAN_REVERSION': {
-            const zScore = Math.cos(currentTick * 0.25 + symbol.length) * 2.8;
+            const zScore = book.ohlc?.zScore ?? Math.cos(currentTick * 0.25 + symbol.length) * 2.8;
             rawMetrics = {
               ...rawMetrics,
               zScore: Math.round(zScore * 100) / 100,
@@ -110,10 +115,10 @@ export function generateSwarmSignals(
             break;
           }
           case 'VOL_ARB': {
-            const volRatio = 1.0 + Math.abs(Math.sin(currentTick * 0.3)) * 0.9;
+            const volRatio = book.ohlc?.volRatio ?? 1.0 + Math.abs(Math.sin(currentTick * 0.3)) * 0.9;
             rawMetrics = {
               ...rawMetrics,
-              volRatio: Math.round(volRatio * 100) / 100,
+              volRatio: book.ohlc ? volRatio : Math.round(volRatio * 100) / 100,
               ivRvSpread: 3.4,
             };
             timeHorizonSec = 300;
