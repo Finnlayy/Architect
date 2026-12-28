@@ -4387,6 +4387,12 @@ export function App() {
             customCsvCandles={customCsvCandles}
             onSetCustomCsvCandles={setCustomCsvCandles}
             onApplyOptimizedStrategy={handleApplyOptimizedStrategy}
+            pineInputs={backtestResult?.strategyId === activeStrategy.id ? backtestResult.pine?.inputs : undefined}
+            isPineLive={Boolean(pineLive?.running)}
+            onApplyPineInputs={(inputs) => {
+              applyPineSource(activeStrategy.pineSource, inputs);
+              setStatusNotice('Eingaben übernommen. Backtest läuft mit den neuen Werten.');
+            }}
           />
         </MicroFrontendBoundary>
       )}

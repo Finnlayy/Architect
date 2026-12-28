@@ -106,6 +106,7 @@ import {
   stopPineLive,
   tickPineLive,
 } from './src/server/pineLive.ts';
+import { cancelPineOptimize, getPineOptimize, startPineOptimize } from './src/server/pineOptimizer.ts';
 import {
   generateLiveAnchorCommentary,
   getVoiceAgentMemoryState,
@@ -232,6 +233,7 @@ import {
   DualLoopTrigger,
   OHLCVCandle,
   OptimizerBenchmarkReport,
+  PineOptimizeJob,
   StrategyDefinition,
   TimeframeId,
   WalkForwardAiAuditResponse,
@@ -5353,6 +5355,36 @@ app.get('/api/market/ohlc', async (req: Request, res: Response) => {
   }
 });
 
+function readCustomCandles(input: unknown): OHLCVCandle[] | undefined {
+  const rawCustom = Array.isArray(input) ? input : null;
+  let validCustomCandles: OHLCVCandle[] | undefined;
+  if (rawCustom && rawCustom.length >= 10) {
+    validCustomCandles = rawCustom
+      .slice(-2500)
+      .map((c: any) => ({
+        time: Number(c.time),
+        open: Number(c.open),
+        high: Number(c.high),
+        low: Number(c.low),
+        close: Number(c.close),
+        volume: Number(c.volume) || 0,
+      }))
+      .filter(
+        (c: OHLCVCandle) =>
+          Number.isFinite(c.time) &&
+          Number.isFinite(c.open) &&
+          Number.isFinite(c.high) &&
+          Number.isFinite(c.low) &&
+          Number.isFinite(c.close) &&
+          c.close > 0
+      );
+    if (validCustomCandles.length < 10) {
+      validCustomCandles = undefined;
+    }
+  }
+  return validCustomCandles;
+}
+
 // 2. Execute Deterministic Bar-by-Bar Backtest & Inverse Shadow Engine ($100 Paper Basis, Max 20 Trades)
 app.post('/api/backtest/run', async (req: Request, res: Response) => {
   try {
@@ -5364,33 +5396,7 @@ app.post('/api/backtest/run', async (req: Request, res: Response) => {
       });
     }
 
-    const rawCustom = Array.isArray(req.body?.customCandles) ? req.body.customCandles : null;
-    let validCustomCandles: OHLCVCandle[] | undefined;
-    if (rawCustom && rawCustom.length >= 10) {
-      validCustomCandles = rawCustom
-        .slice(-2500)
-        .map((c: any) => ({
-          time: Number(c.time),
-          open: Number(c.open),
-          high: Number(c.high),
-          low: Number(c.low),
-          close: Number(c.close),
-          volume: Number(c.volume) || 0,
-        }))
-        .filter(
-          (c: OHLCVCandle) =>
-            Number.isFinite(c.time) &&
-            Number.isFinite(c.open) &&
-            Number.isFinite(c.high) &&
-            Number.isFinite(c.low) &&
-            Number.isFinite(c.close) &&
-            c.close > 0
-        );
-      if (validCustomCandles.length < 10) {
-        validCustomCandles = undefined;
-      }
-    }
-
+    const validCustomCandles = readCustomCandles(req.body?.customCandles);
     const result = await runStrategyBacktest(strategy, getKrakenMarketPrice, validCustomCandles);
 
     // Persist latest backtest result alongside strategy
@@ -5730,6 +5736,27 @@ async function stopPineLiveAtMarket(strategyId: string) {
 
 app.get('/api/pine/live/:id', (req: Request, res: Response) => {
   res.json({ success: true, session: getPineLiveSession(req.params.id) });
+});
+
+app.post('/api/pine/optimize', async (req: Request, res: Response) => {
+  try {
+    const { strategy, ranges, maxRuns } = req.body || {};
+    const customCandles = readCustomCandles(req.body?.customCandles);
+    res.json({ success: true, job: await startPineOptimize({ strategy, ranges, maxRuns, customCandles }, fetchPineCandles) });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err?.message || 'Optimierung fehlgeschlagen.' });
+  }
+});
+
+const sendPineOptimize = (res: Response, job: PineOptimizeJob | null) =>
+  job ? res.json({ success: true, job }) : res.status(404).json({ success: false, error: 'Diese Optimierung gibt es nicht mehr.' });
+
+app.get('/api/pine/optimize/:id', (req: Request, res: Response) => {
+  sendPineOptimize(res, getPineOptimize(req.params.id));
+});
+
+app.post('/api/pine/optimize/:id/cancel', (req: Request, res: Response) => {
+  sendPineOptimize(res, cancelPineOptimize(req.params.id));
 });
 
 app.post('/api/pine/live/start', async (req: Request, res: Response) => {

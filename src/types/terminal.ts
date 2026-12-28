@@ -320,6 +320,24 @@ export interface BacktestPerformanceMetrics {
   };
 }
 
+export interface PineOptimizeRow {
+  inputs: Record<string, PineInputValue>;
+  /** The numbers the backtest shows for these inputs. Missing if the run failed. */
+  metrics?: BacktestPerformanceMetrics;
+  error?: string;
+}
+
+export interface PineOptimizeJob {
+  id: string;
+  strategyId: string;
+  status: 'RUNNING' | 'DONE' | 'CANCELLED';
+  done: number;
+  total: number;
+  candles: { from: number; to: number; count: number };
+  /** The first row always holds the current inputs. */
+  rows: PineOptimizeRow[];
+}
+
 export interface BacktestResult {
   runId: string;
   strategyId: string;

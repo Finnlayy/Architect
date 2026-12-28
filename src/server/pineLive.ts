@@ -91,7 +91,7 @@ async function runLogic(
 }
 
 /** Loads prices of other symbols. Bars the session already used are taken from `known`. */
-function symbolLoader(
+export function symbolLoader(
   timeframe: StrategyDefinition['timeframe'],
   fetchCandles: FetchCandles,
   known: SymbolBars = {},
@@ -116,7 +116,7 @@ export function backtestSymbolLoader(
   return symbolLoader(strategy.timeframe, fetchCandles, sameRun ? s.symbolBars : undefined);
 }
 
-type FetchCandles = (
+export type FetchCandles = (
   symbol: string,
   timeframe: StrategyDefinition['timeframe'],
   limit: number
