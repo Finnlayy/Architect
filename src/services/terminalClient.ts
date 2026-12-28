@@ -1,4 +1,5 @@
 import type { PineParamRange } from '../engine/pineParameterGrid';
+import type { LossLimits } from '../engine/propLimitCheck';
 import {
   TimeframeId,
   DataProviderId,
@@ -1304,6 +1305,7 @@ export const startPineOptimize = (request: {
   ranges: PineParamRange[];
   maxRuns: number;
   customCandles?: OHLCVCandle[];
+  limits?: LossLimits;
 }) => pineOptimizeRequest('', request);
 export const fetchPineOptimize = (id: string) => pineOptimizeRequest(`/${encodeURIComponent(id)}`);
 export const cancelPineOptimize = (id: string) => pineOptimizeRequest(`/${encodeURIComponent(id)}/cancel`, {});

@@ -16,6 +16,7 @@ import {
   Shield,
   X,
 } from 'lucide-react';
+import { liveStatusMeta } from './propChallengeShared';
 
 interface PaperLedgersDrawerProps {
   isOpen: boolean;
@@ -572,7 +573,7 @@ export const PaperLedgersDrawer: React.FC<PaperLedgersDrawerProps> = ({
                         {pl.firmName} · {pl.challengeName}
                       </div>
                       <div className="text-[10px] text-[#8B95A5]">
-                        {pl.strategyName} ({pl.symbol} · {pl.timeframe}) · Phase {pl.phase} · {pl.status}
+                        {pl.strategyName} ({pl.symbol} · {pl.timeframe}) · Phase {pl.phase === 3 ? 'FUNDED' : pl.phase} · {liveStatusMeta(pl.status).label}
                       </div>
                     </div>
                   </div>

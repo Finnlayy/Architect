@@ -1,5 +1,6 @@
 import type { OHLCVCandle, PineOptimizeJob, PineOptimizeRow, StrategyDefinition } from '../types/terminal';
 import { buildVariants, type PineParamRange } from '../engine/pineParameterGrid';
+import { checkLossLimits, type LossLimits } from '../engine/propLimitCheck';
 import { symbolLoader, type FetchCandles } from './pineLive';
 import { runPineBacktest, type LoadSymbol } from './pineRunner';
 
@@ -13,6 +14,8 @@ export interface PineOptimizeRequest {
   ranges: PineParamRange[];
   maxRuns: number;
   customCandles?: OHLCVCandle[];
+  /** Loss limits of a prop challenge. Each variant then says whether it would have kept them. */
+  limits?: LossLimits;
 }
 
 interface StoredJob extends PineOptimizeJob {
@@ -35,6 +38,8 @@ export async function startPineOptimize(
   if (!Array.isArray(ranges) || !ranges.length) throw new Error('Bitte mindestens eine Eingabe auswählen.');
   const maxRuns = Math.round(Number(req.maxRuns));
   if (!(maxRuns >= 1 && maxRuns <= MAX_RUNS)) throw new Error(`Erlaubt sind 1 bis ${MAX_RUNS} Varianten.`);
+  const limits = req.limits;
+  if (limits && !(limits.maxTotalLossPct > 0 && limits.maxDailyLossPct >= 0)) throw new Error('Die Verlustgrenzen der Challenge sind ungültig.');
   const variants = buildVariants(strategy.pineInputs || {}, ranges, maxRuns);
   if (starting || [...jobs.values()].some((j) => j.status === 'RUNNING')) {
     throw new Error('Es läuft schon eine Optimierung.');
@@ -78,11 +83,12 @@ export async function startPineOptimize(
         const index = next++;
         const inputs = variants[index];
         try {
-          const { metrics } = await run(
+          const { metrics, equityCurve } = await run(
             { ...strategy, pineInputs: inputs }, data.candles, data.activeProvider, data.symbol, loadOnce, now
           );
           const { monteCarloHistogram: _h, ...numbers } = metrics;
           results[index] = { inputs, metrics: numbers };
+          if (limits) results[index].limits = checkLossLimits(equityCurve, metrics.initialCapital, limits);
         } catch (err: any) {
           results[index] = { inputs, error: err?.message || String(err) };
         }

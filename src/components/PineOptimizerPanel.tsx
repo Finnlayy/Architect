@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Play, Square } from 'lucide-react';
 import { buildVariants, optimizableInputs, type PineParamRange } from '../engine/pineParameterGrid';
+import type { LossLimits } from '../engine/propLimitCheck';
 import { cancelPineOptimize, fetchPineOptimize, startPineOptimize } from '../services/terminalClient';
 import type {
   BacktestPerformanceMetrics,
@@ -18,6 +19,8 @@ interface PineOptimizerPanelProps {
   customCandles: OHLCVCandle[] | undefined;
   /** The strategy is being executed, its inputs must not change now. */
   isLive: boolean;
+  /** Loss limits of the chosen prop challenge, to show which variants would have kept them. */
+  limits?: LossLimits;
   onApply: (inputs: Record<string, PineInputValue>) => void;
 }
 
@@ -54,6 +57,7 @@ export const PineOptimizerPanel: React.FC<PineOptimizerPanelProps> = ({
   inputs,
   customCandles,
   isLive,
+  limits,
   onApply,
 }) => {
   const metas = useMemo(() => optimizableInputs(inputs || []), [inputs]);
@@ -121,7 +125,7 @@ export const PineOptimizerPanel: React.FC<PineOptimizerPanelProps> = ({
     setJob(null);
     setIsStarting(true);
     try {
-      setJob(await startPineOptimize({ strategy, ranges, maxRuns, customCandles }));
+      setJob(await startPineOptimize({ strategy, ranges, maxRuns, customCandles, limits }));
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -234,6 +238,7 @@ export const PineOptimizerPanel: React.FC<PineOptimizerPanelProps> = ({
           </div>
           <div className="text-[10px] text-[#8B95A5]">
             {job.candles.count} Kerzen, {day(job.candles.from)} bis {day(job.candles.to)}. Alle Varianten rechnen auf denselben Kerzen.
+            {limits && ' Die Verlustgrenzen sind eine Schätzung auf Kerzenschlusskursen, live zählt auch der Verlauf in der Kerze.'}
           </div>
           {isLive && <div className="text-[#F59E0B]">Die Strategie wird gerade ausgeführt. Zum Übernehmen bitte erst stoppen.</div>}
           <div className="overflow-x-auto">
@@ -249,6 +254,7 @@ export const PineOptimizerPanel: React.FC<PineOptimizerPanelProps> = ({
                       </button>
                     </th>
                   ))}
+                  {limits && <th className="px-2 py-1">VERLUSTGRENZEN</th>}
                   <th />
                 </tr>
               </thead>
@@ -265,9 +271,16 @@ export const PineOptimizerPanel: React.FC<PineOptimizerPanelProps> = ({
                         {METRICS.map((m) => (
                           <td key={m.key} className="px-2 py-1">{Number(r.metrics![m.key]).toFixed(2)}{m.unit}</td>
                         ))}
+                        {limits && (
+                          <td className={`px-2 py-1 whitespace-nowrap ${r.limits?.held ? 'text-[#089981]' : 'text-[#F23645]'}`}>
+                            {r.limits
+                              ? `${r.limits.held ? 'gehalten' : 'gerissen'} (${r.limits.worstDayPct === null ? '' : `Tag ${r.limits.worstDayPct.toFixed(1)}%, `}gesamt ${r.limits.worstTotalPct.toFixed(1)}%)`
+                              : '–'}
+                          </td>
+                        )}
                       </>
                     ) : (
-                      <td colSpan={METRICS.length + 1} className="px-2 py-1 text-[#F23645]">{r.error}</td>
+                      <td colSpan={METRICS.length + (limits ? 2 : 1)} className="px-2 py-1 text-[#F23645]">{r.error}</td>
                     )}
                     <td className="px-2 py-1 text-right whitespace-nowrap">
                       {r === currentRow && <span className="text-[9px] text-[#00E5FF] mr-2">BEIM START</span>}

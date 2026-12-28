@@ -4407,7 +4407,7 @@ app.get('/api/kraken/cli/paper-bridge/books', async (_req: Request, res: Respons
         setupLabel: sess.setupLabel || sess.strategy?.name || sess.id,
         firmName: sess.preset?.firmName || 'Prop Firm',
         challengeName: sess.preset?.challengeName || 'Live Paper Challenge',
-        strategyName: sess.strategy?.name || 'Strategy',
+        strategyName: sess.engine && !sess.run ? 'Kein Bot' : sess.strategy?.name || 'Strategy',
         symbol: sess.strategy?.symbol || 'BTC/USD',
         timeframe: sess.strategy?.timeframe || '15m',
         status: sess.status,
@@ -5742,9 +5742,9 @@ app.get('/api/pine/live/:id', (req: Request, res: Response) => {
 
 app.post('/api/pine/optimize', async (req: Request, res: Response) => {
   try {
-    const { strategy, ranges, maxRuns } = req.body || {};
+    const { strategy, ranges, maxRuns, limits } = req.body || {};
     const customCandles = readCustomCandles(req.body?.customCandles);
-    res.json({ success: true, job: await startPineOptimize({ strategy, ranges, maxRuns, customCandles }, fetchPineCandles) });
+    res.json({ success: true, job: await startPineOptimize({ strategy, ranges, maxRuns, customCandles, limits }, fetchPineCandles) });
   } catch (err: any) {
     res.status(400).json({ success: false, error: err?.message || 'Optimierung fehlgeschlagen.' });
   }

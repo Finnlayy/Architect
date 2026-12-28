@@ -50,7 +50,7 @@ const counted: typeof runPineBacktest = async (...args) => {
   }
 };
 
-const request = { strategy, ranges: [{ id, min: 5, max: 16, step: 1 }], maxRuns: 50 };
+const request = { strategy, ranges: [{ id, min: 5, max: 16, step: 1 }], maxRuns: 50, limits: { maxDailyLossPct: 5, maxTotalLossPct: 10, drawdownMode: 'STATIC' as const } };
 const started = await startPineOptimize(request, fetchCandles, counted);
 await assert.rejects(startPineOptimize(request, fetchCandles, counted), /läuft schon/);
 const job = await wait(started.id);
@@ -67,6 +67,9 @@ const direct = await runPineBacktest({ ...strategy, pineInputs: best.inputs }, c
 for (const key of ['netProfitUsd', 'totalTrades', 'profitFactor', 'maxDrawdownPct', 'sharpeRatio', 'winRatePct'] as const) {
   assert.equal(best.metrics![key], direct.metrics[key], key);
 }
+
+assert.ok(job.rows.every((r) => Boolean(r.limits) === Boolean(r.metrics)));
+assert.equal(best.limits!.held, best.limits!.worstTotalPct < 10 && best.limits!.worstDayPct! < 5);
 
 calls = 0;
 const second = await startPineOptimize(request, fetchCandles, counted);

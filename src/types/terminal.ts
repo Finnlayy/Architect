@@ -324,6 +324,8 @@ export interface PineOptimizeRow {
   inputs: Record<string, PineInputValue>;
   /** The numbers the backtest shows for these inputs. Missing if the run failed. */
   metrics?: BacktestPerformanceMetrics;
+  /** Only when the run was started for a prop challenge. An estimate on candle closes. */
+  limits?: { held: boolean; worstDayPct: number | null; worstTotalPct: number };
   error?: string;
 }
 
