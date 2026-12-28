@@ -1,0 +1,6 @@
+# Python runtime for the local ML path (30m XGBoost, candle-sequence net, 3-bar XGBoost).
+# Pinned to the versions verified on 2026-12-27 (python 3.11 venv, CPU only).
+xgboost==2.1.4
+torch==2.16.0
+numpy==2.4.6
+scikit-learn==1.9.1

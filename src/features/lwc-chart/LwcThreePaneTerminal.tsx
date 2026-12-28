@@ -87,6 +87,7 @@ import { ChevronDown, ChevronUp, Info, Sparkles } from 'lucide-react';
 import { MtfShadowOverlaySvg } from './MtfShadowOverlaySvg';
 import { ClosedLoopMarkerOverlay } from './ClosedLoopMarkerOverlay';
 import { PatternGlowOverlaySvg } from './PatternGlowOverlaySvg';
+import { buildCandleSeqMatrix, closedBarsOnly } from '../../server/predictionFeatureEngine';
 import {
   transformBarsToHeikinAshi,
   type ChartPriceBasis,
@@ -305,6 +306,10 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     return true;
   });
 
+  const [netScorePct, setNetScorePct] = useState<number | null>(null);
+  const [netScoreNote, setNetScoreNote] = useState<string | null>(null);
+  const netScoreRequestRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+
   const handleTogglePatternGlow = useCallback(() => {
     setShowPatternGlow((prev) => {
       const next = !prev;
@@ -350,6 +355,70 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const heatmapZoneRef = useRef<HTMLDivElement | null>(null);
   const chartStyleRef = useRef<PionexChartStyle>(chartStyle);
   chartStyleRef.current = chartStyle;
+
+  // Candle-net score for the glow hover card. Only 5m bars of this chart are
+  // scored; every other timeframe and every failed call stays without a number.
+  useEffect(() => {
+    if (!showPatternGlow || !showPatternHoverCard) {
+      setNetScorePct(null);
+      setNetScoreNote(null);
+      return;
+    }
+    if (timeframe !== '5m') {
+      setNetScorePct(null);
+      setNetScoreNote('Kerzennetz: nur 5m');
+      return;
+    }
+    const currentBars = barsRef.current;
+    const nowMs = Date.now();
+    // Only closed 5m candles are scored, exactly like the training matrix.
+    const closedBars = closedBarsOnly(currentBars, '5m', nowMs);
+    if (closedBars.length < 34) {
+      setNetScorePct(null);
+      setNetScoreNote(null);
+      return;
+    }
+    const lastBarTime = closedBars[closedBars.length - 1]?.time ?? 0;
+    const key = `${symbol}::${lastBarTime}::${closedBars.length}`;
+    const previous = netScoreRequestRef.current;
+    const retryAfterMs = netScorePct === null ? 120_000 : 30_000;
+    if (previous.key === key && nowMs - previous.at < retryAfterMs) return;
+    netScoreRequestRef.current = { key, at: nowMs };
+
+    const seq = buildCandleSeqMatrix(closedBars);
+    if (!seq) {
+      setNetScorePct(null);
+      setNetScoreNote(null);
+      return;
+    }
+
+    let cancelled = false;
+    fetch('/api/ml/score-candle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol, seq }),
+    })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload: { ok?: boolean; pUp?: number | null; reason?: string } | null) => {
+        if (cancelled) return;
+        if (payload?.ok && typeof payload.pUp === 'number' && Number.isFinite(payload.pUp)) {
+          setNetScorePct(payload.pUp * 100);
+          setNetScoreNote(null);
+        } else {
+          setNetScorePct(null);
+          setNetScoreNote(null);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setNetScorePct(null);
+        setNetScoreNote(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showPatternGlow, showPatternHoverCard, timeframe, symbol, bars, netScorePct]);
 
   useEffect(() => {
     const syncOpacity = (e: Event) => {
@@ -2216,6 +2285,8 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                   xForGlobalIdx={xForGlobalIdx}
                   yForPrice={yForPrice}
                   showHoverCard={showPatternHoverCard}
+                  netScorePct={netScorePct}
+                  netScoreNote={netScoreNote}
                 />
               </OverlayErrorBoundary>
             )}

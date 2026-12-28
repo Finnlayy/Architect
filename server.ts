@@ -74,6 +74,15 @@ import {
   updateTensorLoopConfig,
 } from './src/server/tensorClosedLoopEngine.ts';
 import {
+  getMlStatus,
+  scoreCandleSeq,
+} from './src/server/mlInferenceBridge.ts';
+import {
+  CANDLE_SEQ_BAR_FEATURES,
+  CANDLE_SEQ_STEPS,
+  isFiniteMatrix,
+} from './src/shared/mlContracts.ts';
+import {
   PAPER_BOOK_DEFAULT_CAPITAL,
   StrategyPaperBook,
   sanitizeStrategyId,
@@ -1572,35 +1581,35 @@ app.post('/api/tensor-loop/config', (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/tensor-loop/score', (req: Request, res: Response) => {
+app.post('/api/tensor-loop/score', async (req: Request, res: Response) => {
   try {
     if (!req.body || typeof req.body !== 'object' || !Array.isArray(req.body.features)) {
       res.status(400).json({ error: 'Ungültiger 1D-Tensor-Payload.' });
       return;
     }
-    const result = scoreTensorSignal(req.body);
+    const result = await scoreTensorSignal(req.body);
     res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Tensor-Scoring fehlgeschlagen.' });
   }
 });
 
-app.post('/api/tensor-loop/outcome', (req: Request, res: Response) => {
+app.post('/api/tensor-loop/outcome', async (req: Request, res: Response) => {
   try {
     if (!req.body || typeof req.body.sampleId !== 'string') {
       res.status(400).json({ error: 'sampleId fehlt für Outcome-Update.' });
       return;
     }
-    const result = recordTensorOutcome(req.body);
+    const result = await recordTensorOutcome(req.body);
     res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'Outcome-Update fehlgeschlagen.' });
   }
 });
 
-app.post('/api/tensor-loop/retrain', (_req: Request, res: Response) => {
+app.post('/api/tensor-loop/retrain', async (_req: Request, res: Response) => {
   try {
-    const state = retrainTensorLoopModel();
+    const state = await retrainTensorLoopModel();
     res.json(state);
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Retraining fehlgeschlagen.' });
@@ -2595,6 +2604,45 @@ app.delete('/api/agents/dual-loop/lessons/:id', (req: Request, res: Response) =>
     deleted: true,
     state: getMultiAgentDualLoopState(),
   });
+});
+
+// 3e-2. Local ML models: artifact status and candle-sequence scoring
+app.get('/api/ml/status', (_req: Request, res: Response) => {
+  try {
+    res.json({ ok: true, ...getMlStatus() });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: err?.message || 'ML-Status nicht verfügbar.' });
+  }
+});
+
+app.post('/api/ml/score-candle', async (req: Request, res: Response) => {
+  try {
+    const seq = req.body?.seq;
+    if (!isFiniteMatrix(seq, CANDLE_SEQ_STEPS, CANDLE_SEQ_BAR_FEATURES)) {
+      res.status(400).json({
+        ok: false,
+        model: 'candle_seq_net',
+        pUp: null,
+        value: null,
+        accepted: false,
+        modelVersion: null,
+        reason: `Sequenz muss ${CANDLE_SEQ_STEPS}x${CANDLE_SEQ_BAR_FEATURES} endliche Zahlen haben`,
+      });
+      return;
+    }
+    const result = await scoreCandleSeq(seq);
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({
+      ok: false,
+      model: 'candle_seq_net',
+      pUp: null,
+      value: null,
+      accepted: false,
+      modelVersion: null,
+      reason: err?.message || 'Kerzennetz-Scoring fehlgeschlagen.',
+    });
+  }
 });
 
 // 3f. OMEGA-NIO 30m Bar-Prediction & Adaptive Tensor Engine
