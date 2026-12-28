@@ -71,7 +71,7 @@
   - `export function isPropFirmMode(mode: WorkspaceMode): boolean`
   - `export function streamContainsPropFirm(): false`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `scripts/workspace-mode-selftest.ts`:
 
@@ -99,16 +99,16 @@ assert.equal(streamContainsPropFirm(), false);
 console.log('workspace-mode-selftest ok');
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx tsx scripts/workspace-mode-selftest.ts`  
 Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `src/shared/workspaceMode`.
 
-- [ ] **Step 3: Implement `src/shared/workspaceMode.ts`**
+- [x] **Step 3: Implement `src/shared/workspaceMode.ts`**
 
 Export the types and functions from Interfaces. `WORKSPACE_NAV` labels, in order: `TERMINAL`, `BACKTEST-STUDIO`, `OPTIMIZER-LAB`, `PROP-FIRM`, `STREAM`. `streamContainsPropFirm` returns `false`. Helpers use exhaustive switches with a `never` default.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx tsx scripts/workspace-mode-selftest.ts`  
 Expected: `workspace-mode-selftest ok`
@@ -132,20 +132,20 @@ Do not commit unless Finn asks.
   - `export const PropFirmStudioWindow: React.FC<PropFirmStudioWindowProps>`
   - Props: `isOpen: boolean`; `onClose: () => void`; `onOpenBacktest: () => void`; `onOpenOptimizer: () => void`; `onOpenStream: () => void`; plus the existing `PropFirmArenaPage` props
 
-- [ ] **Step 1: Extend the failing test**
+- [x] **Step 1: Extend the failing test**
 
 Add to `scripts/workspace-mode-selftest.ts` a source read of `src/components/PropFirmStudioWindow.tsx` that asserts the file contains `PROP FIRM ARENA`, `PropFirmArenaPage`, and `PROP-FIRM`. If the file does not exist, the test fails.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx tsx scripts/workspace-mode-selftest.ts`  
 Expected: FAIL because `PropFirmStudioWindow.tsx` is missing.
 
-- [ ] **Step 3: Implement `PropFirmStudioWindow`**
+- [x] **Step 3: Implement `PropFirmStudioWindow`**
 
 If `!isOpen`, return `null`. Otherwise render `fixed inset-0 z-40` like Backtest Studio. Header title: `PROP FIRM STUDIO`. Header nav buttons call `onClose`, `onOpenBacktest`, `onOpenOptimizer`, `onOpenStream`, and mark `PROP-FIRM` active. Body mounts `PropFirmArenaPage` with the received props unchanged. Do not add simulation logic.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx tsx scripts/workspace-mode-selftest.ts && npx tsc --noEmit`  
 Expected: self-test ok and typecheck exit 0.
@@ -168,7 +168,7 @@ Do not commit unless Finn asks.
 - Consumes: Task 1 helpers; Task 2 `PropFirmStudioWindow`
 - Produces: `workspaceMode === 'PROP_FIRM'` mount; header buttons that call `setWorkspaceMode('PROP_FIRM')`
 
-- [ ] **Step 1: Extend the failing test**
+- [x] **Step 1: Extend the failing test**
 
 Add source assertions:
 
@@ -177,12 +177,12 @@ Add source assertions:
 - `src/components/BacktestStudioWindow.tsx` contains `onOpenPropFirm`
 - `src/components/OptimizerBenchmarkWindow.tsx` contains `onOpenPropFirm`
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx tsx scripts/workspace-mode-selftest.ts`  
 Expected: FAIL on the new App/Backtest/Optimizer assertions.
 
-- [ ] **Step 3: Wire the workspace**
+- [x] **Step 3: Wire the workspace**
 
 In `App.tsx`:
 
@@ -195,7 +195,7 @@ In `App.tsx`:
 
 In Backtest and Optimizer headers, add a `PROP-FIRM` button that calls `onOpenPropFirm`. Keep existing `STREAM` buttons pointing at Livestream.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx tsx scripts/workspace-mode-selftest.ts && npx tsc --noEmit`  
 Expected: PASS and typecheck exit 0.
@@ -216,7 +216,7 @@ Do not commit unless Finn asks.
 - Consumes: Task 1 `streamContainsPropFirm(): false`
 - Produces: stream UI with studio page only
 
-- [ ] **Step 1: Extend the failing test**
+- [x] **Step 1: Extend the failing test**
 
 Add source assertions on `src/components/BroadcastStreamFullscreen.tsx`:
 
@@ -225,16 +225,16 @@ Add source assertions on `src/components/BroadcastStreamFullscreen.tsx`:
 - does not contain `2. PROP FIRM ARENA`
 - still contains `TV STUDIO STREAM` or `BÖRSENSTUDIO`
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx tsx scripts/workspace-mode-selftest.ts`  
 Expected: FAIL while the stream still mounts Prop Firm.
 
-- [ ] **Step 3: Strip the nested page**
+- [x] **Step 3: Strip the nested page**
 
 Delete the Prop Firm import, `StreamPage`, `streamPage` state, and the two-page switcher. Always render the studio body that today is `streamPage === 'STUDIO'`. Remove `streamPage !== 'STUDIO'` guards; keep the existing `isOpen` guards. Remove unused `Shield` import if nothing else uses it. Do not change studio chat, teleprompter, or chart behavior.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx tsx scripts/workspace-mode-selftest.ts && npx tsc --noEmit`  
 Expected: PASS and typecheck exit 0.
@@ -254,7 +254,7 @@ Do not commit unless Finn asks.
 - Consumes: Tasks 1-4
 - Produces: verified tab split
 
-- [ ] **Step 1: Confirm the server**
+- [x] **Step 1: Confirm the server**
 
 Run: `curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3002/`  
 Expected: `200`. If the process is down, start `PORT=3002 DISABLE_HMR=true npm run dev` in `/home/finn-powers/Projects/omega-nio`. If `DISABLE_HMR=true`, restart after source edits so the UI picks them up.
@@ -271,7 +271,7 @@ Click `PROP-FIRM`. Confirm `PROP FIRM STUDIO` / `PROP FIRM ARENA · QUANT SUITE`
 
 Open `BACKTEST-STUDIO`, click `PROP-FIRM`, confirm the Prop Firm shell. Repeat from `OPTIMIZER-LAB`.
 
-- [ ] **Step 5: Confirm paper lock**
+- [x] **Step 5: Confirm paper lock**
 
 Confirm no live-order control was added. Prop Firm remains the existing simulator page.
 
