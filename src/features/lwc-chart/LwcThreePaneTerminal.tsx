@@ -173,6 +173,8 @@ interface LwcThreePaneTerminalProps {
   oneHourZones: OneHourZoneLevels | null;
   heatmapBands: OrderbookHeatmapBand[];
   broadcastMode: boolean;
+  /** Total height to fill across all panes; without it the fixed pane heights apply. */
+  fillHeightPx?: number;
   compactMode: boolean;
   /** Large symbol and live price at the top center of the chart. */
   showCenterQuote?: boolean;
@@ -281,6 +283,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   oneHourZones,
   heatmapBands,
   broadcastMode,
+  fillHeightPx,
   compactMode,
   showCenterQuote = false,
   resetSignal,
@@ -568,6 +571,18 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
 
   // Derived heights matching terminal viewport proportions cleanly
   const heights = useMemo(() => {
+    if (fillHeightPx) {
+      if (paneLayout === '3_PANES') {
+        const p2 = Math.round(fillHeightPx * 0.22);
+        const p3 = Math.round(fillHeightPx * 0.21);
+        return { p1: fillHeightPx - p2 - p3, p2, p3 };
+      }
+      if (paneLayout === '2_PANES') {
+        const p2 = Math.round(fillHeightPx * 0.27);
+        return { p1: fillHeightPx - p2, p2, p3: 0 };
+      }
+      return { p1: fillHeightPx, p2: 0, p3: 0 };
+    }
     if (broadcastMode) {
       if (paneLayout === '3_PANES') return { p1: 230, p2: 88, p3: 84 };
       if (paneLayout === '2_PANES') return { p1: 255, p2: 96, p3: 0 };
@@ -576,7 +591,10 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     if (paneLayout === '3_PANES') return { p1: 380, p2: 126, p3: 122 };
     if (paneLayout === '2_PANES') return { p1: 420, p2: 138, p3: 0 };
     return { p1: 475, p2: 0, p3: 0 };
-  }, [broadcastMode, paneLayout]);
+  }, [broadcastMode, fillHeightPx, paneLayout]);
+  // Read by the chart effect, so that a new height resizes the charts instead of rebuilding them
+  const heightsRef = useRef(heights);
+  heightsRef.current = heights;
 
   const effectiveBars = useMemo(
     () => (chartStyle === 'heikin_ashi' ? transformBarsToHeikinAshi(bars) : bars),
@@ -829,7 +847,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     const c1 = createChart(el1, {
       ...baseChartOptions(!showPane2 && !showPane3),
       width: el1.clientWidth || 800,
-      height: heights.p1,
+      height: heightsRef.current.p1,
     });
     const isHollow = chartStyleRef.current === 'hollow_candles';
     const candleCols = resolveCandleColors(theme);
@@ -889,7 +907,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       c2 = createChart(pane2Ref.current, {
         ...baseChartOptions(!showPane3),
         width: pane2Ref.current.clientWidth || 800,
-        height: heights.p2,
+        height: heightsRef.current.p2,
         rightPriceScale: {
           borderColor: theme.border,
           minimumWidth: PRICE_AXIS_MIN_WIDTH,
@@ -918,7 +936,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       c3 = createChart(pane3Ref.current, {
         ...baseChartOptions(true),
         width: pane3Ref.current.clientWidth || 800,
-        height: heights.p3,
+        height: heightsRef.current.p3,
         rightPriceScale: {
           borderColor: theme.border,
           minimumWidth: PRICE_AXIS_MIN_WIDTH,
@@ -1056,19 +1074,19 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
         if (pane1Ref.current && chart1Ref.current) {
           chart1Ref.current.applyOptions({
             width: Math.max(320, pane1Ref.current.clientWidth),
-            height: heights.p1,
+            height: heightsRef.current.p1,
           });
         }
         if (pane2Ref.current && chart2Ref.current) {
           chart2Ref.current.applyOptions({
             width: Math.max(320, pane2Ref.current.clientWidth),
-            height: heights.p2,
+            height: heightsRef.current.p2,
           });
         }
         if (pane3Ref.current && chart3Ref.current) {
           chart3Ref.current.applyOptions({
             width: Math.max(320, pane3Ref.current.clientWidth),
-            height: heights.p3,
+            height: heightsRef.current.p3,
           });
         }
         scheduleProjectionSync();
@@ -1126,7 +1144,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       lastOverlaySigRef.current = '';
       lastSymbolTfRef.current = '';
     };
-  }, [showPane2, showPane3, heights.p1, heights.p2, heights.p3, scheduleProjectionSync]);
+  }, [showPane2, showPane3, scheduleProjectionSync]);
 
   // Populate historical data across all 3 panes cleanly
   useEffect(() => {
