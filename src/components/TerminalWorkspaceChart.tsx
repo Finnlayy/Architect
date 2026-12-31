@@ -198,6 +198,8 @@ interface TerminalWorkspaceChartProps {
   openPaperPositions?: ChartOpenPaperPosition[];
   liveOrderbook?: OrderbookData | null;
   broadcastMode?: boolean;
+  /** Fill the height of the parent flex column instead of using the fixed chart height. */
+  fillHeight?: boolean;
   dataSource?: DataSourceQuality;
   isSynthetic?: boolean;
   liveAnkerHostProfile?: LiveAnkerHostProfile;
@@ -255,6 +257,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   openPaperPositions = [],
   liveOrderbook = null,
   broadcastMode = false,
+  fillHeight = false,
   dataSource,
   isSynthetic = false,
   liveAnkerHostProfile,
@@ -776,6 +779,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
     wrapH: number;
   } | null>(null);
 
+  const hasCandles = Boolean(candles && candles.length > 0);
   useEffect(() => {
     const wrapEl = chartWrapRef.current;
     if (!wrapEl) return;
@@ -812,7 +816,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
       if (rafId !== null) cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [broadcastMode]);
+  }, [broadcastMode, fillHeight, hasCandles]);
 
   // Reset Zoom & Pan when switching Symbol or Timeframe
   useEffect(() => {
@@ -1688,7 +1692,11 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
     (showClosedLoopDots ? 1 : 0);
 
   return (
-    <div className="flex flex-col bg-[#07090E] border-b border-[#1B2230] select-none">
+    <div
+      className={`flex flex-col bg-[#07090E] border-b border-[#1B2230] select-none ${
+        fillHeight ? 'flex-1 min-h-0' : ''
+      }`}
+    >
       {/* Compact Single-Row TradingView-Style Chart Toolbar */}
       <div className="h-9 flex items-center justify-between px-2.5 bg-[#0C1017] border-b border-[#1B2230] gap-2 min-w-0">
         {/* Left: View Switch + Live OHLCV Readout */}
@@ -2503,7 +2511,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
         )}
 
       {/* TradingView Lightweight Charts v5 + Left Pionex Drawing Rail + Right Collapsible Object Tree */}
-      <div className="flex w-full bg-[#07090E] min-w-0">
+      <div className={`flex w-full bg-[#07090E] min-w-0 ${fillHeight ? 'flex-1 min-h-0' : ''}`}>
         {!broadcastMode && viewMode === 'PRICE' && (
           <PionexDrawingToolbar
             activeTool={activeDrawingTool}
@@ -2516,7 +2524,10 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
           />
         )}
 
-        <div ref={chartWrapRef} className="relative flex-1 min-w-0 bg-[#07090E]">
+        <div
+          ref={chartWrapRef}
+          className={`relative flex-1 min-w-0 bg-[#07090E] ${fillHeight ? 'overflow-hidden' : ''}`}
+        >
           {viewMode === 'PRICE' ? (
             <LwcThreePaneTerminal
               symbol={symbol}
@@ -2567,6 +2578,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
               oneHourZones={oneHourZones}
               heatmapBands={heatmapBands}
               broadcastMode={broadcastMode}
+              fillHeightPx={fillHeight ? svgViewport.height : undefined}
               compactMode={broadcastMode || effectiveHostProfile === 'LIVESTREAM'}
               showCenterQuote={showCenterQuote}
               resetSignal={lwcResetSignal}
