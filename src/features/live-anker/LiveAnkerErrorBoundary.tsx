@@ -1,5 +1,10 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import {
+  isDynamicImportError,
+  isReactDispatcherMismatchError,
+  tryGuardedReload,
+} from '../../utils/lazyWithRetry';
 
 interface LiveAnkerErrorBoundaryProps {
   children: React.ReactNode;
@@ -41,11 +46,24 @@ export class LiveAnkerErrorBoundary extends TypedComponent {
     };
   }
 
-  componentDidCatch(_error: Error): void {
-    // Isolated inside boundary — main chart, ledger, and execution remain unaffected
+  componentDidCatch(error: Error): void {
+    // Isolated inside boundary — main chart, ledger, and execution remain unaffected.
+    // If a stale module graph after dev-server restart caused a React dispatcher mismatch,
+    // trigger a single guarded reload so the module graph resynchronizes cleanly.
+    if (isDynamicImportError(error) || isReactDispatcherMismatchError(error)) {
+      tryGuardedReload();
+    }
   }
 
   handleRetry = () => {
+    if (
+      (isDynamicImportError(this.state.errorMessage) ||
+        isReactDispatcherMismatchError(this.state.errorMessage)) &&
+      typeof window !== 'undefined'
+    ) {
+      window.location.reload();
+      return;
+    }
     this.setState((prev) => ({
       hasError: false,
       errorMessage: '',

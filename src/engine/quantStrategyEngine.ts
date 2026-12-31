@@ -24,6 +24,13 @@ import {
   computeSignedCosPhi,
   evaluateRsiCosPhiSignal,
 } from './rsiCosPhiStrategy';
+import {
+  computeBarFundingUsd,
+  computeEntryFillPrice,
+  computeExitFillPrice,
+  computeReportedSlippageUsd,
+  computeRoundTripFeeUsd,
+} from './backtest/costLedger';
 
 export const MAX_CONCURRENT_TRADES_HARD_CAP = 20;
 export const OPTIMIZER_SENTINEL = -999.0;
@@ -607,6 +614,17 @@ export function simulateStrategyDeterministic(
     fastMode?: boolean;
     /** Live run on closed candles only: the last bar may open trades, and open ones stay open. */
     liveTrades?: BuiltinTrade[];
+    /** Explicit warm-up boundary: bars before this index feed indicators only and never open trades. */
+    evaluationStartIndex?: number;
+    /** Close any remaining open positions at final bar with costs tagged as FOLD_END. */
+    closeOpenAtEndAsFoldEnd?: boolean;
+    /** Optional unified Cost Ledger override (otherwise falls back to strategy fields). */
+    costOverride?: {
+      feePctPerSide: number;
+      slippageBpsPerSide: number;
+      fundingBpsPer8h: number;
+      instrumentType: 'SPOT' | 'PERP';
+    };
   }
 ): SimulationRunOutput {
   const symbol = symbolOverride || strategy.symbol;
@@ -646,6 +664,7 @@ export function simulateStrategyDeterministic(
     cosPhiAtEntry: number;
     partialTaken: boolean;
     breakevenArmed: boolean;
+    accruedFundingUsd: number;
   }
 
   let equity = strategy.initialCapital;
@@ -679,10 +698,20 @@ export function simulateStrategyDeterministic(
     TRAIL: 0,
     EARLY_OPP: 0,
     END_OF_DATA: 0,
+    FOLD_END: 0,
   };
 
-  const feeRate = Math.max(0, strategy.feePct / 100);
-  const slipRate = Math.max(0, strategy.slippageBps / 10000);
+  const effectiveFeePct = Math.max(0, options?.costOverride?.feePctPerSide ?? strategy.feePct);
+  const effectiveSlipBps = Math.max(0, options?.costOverride?.slippageBpsPerSide ?? strategy.slippageBps);
+  const effectiveFundingBpsPer8h = Math.max(
+    0,
+    options?.costOverride?.fundingBpsPer8h ?? strategy.fundingRateBpsPer8h ?? 0
+  );
+  const effectiveInstrumentType: 'SPOT' | 'PERP' =
+    options?.costOverride?.instrumentType ?? strategy.instrumentType ?? 'SPOT';
+  const evaluationStartIndex = Math.max(2, Math.floor(options?.evaluationStartIndex ?? 2));
+  const feeRate = effectiveFeePct / 100;
+  const slipRate = effectiveSlipBps / 10000;
   const partialTp1R = strategy.advanced.partialTp1R ?? 2.0;
   const trailingAtrMult = strategy.advanced.trailingAtrMult ?? 1.5;
   const atrPctLow = strategy.advanced.atrPercentileLow ?? 30;
@@ -720,9 +749,22 @@ export function simulateStrategyDeterministic(
     const cosPhi = bar.cosPhi ?? 0.65;
     const zScore = bar.zScore ?? 0;
 
-    // 1. Check exits for open positions (Conservative SL-First intrabar priority when enabled)
+    // 1. Accrue period-accurate funding & check exits for open positions
+    const barElapsedMs = Math.max(0, bar.time - prevBar.time);
     for (let pIdx = openPositions.length - 1; pIdx >= 0; pIdx--) {
       const pos = openPositions[pIdx];
+      const openNotional = pos.notionalUsd * pos.remainingFraction;
+      const barFundingUsd = computeBarFundingUsd({
+        openNotionalUsd: openNotional,
+        elapsedMs: barElapsedMs,
+        fundingBpsPer8h: effectiveFundingBpsPer8h,
+        instrumentType: effectiveInstrumentType,
+      });
+      if (barFundingUsd > 0) {
+        pos.accruedFundingUsd += barFundingUsd;
+        equity = Math.max(5, equity - barFundingUsd);
+      }
+
       pos.highestPrice = Math.max(pos.highestPrice, bar.high);
       pos.lowestPrice = Math.min(pos.lowestPrice, bar.low);
 
@@ -905,9 +947,15 @@ export function simulateStrategyDeterministic(
 
       if (!exitTriggered && i === candles.length - 1 && !live) {
         exitTriggered = true;
-        exitPrice = bar.close;
-        exitReason = 'END_OF_DATA';
-        reasonDetail = 'Ende des Backtest-Zeitraums (Mark-to-Market)';
+        if (options?.closeOpenAtEndAsFoldEnd) {
+          exitPrice = computeExitFillPrice(bar.close, pos.side, effectiveSlipBps, 1.0).fillPrice;
+          exitReason = 'FOLD_END';
+          reasonDetail = 'Fensterende (FOLD_END mit Kosten geschlossen)';
+        } else {
+          exitPrice = bar.close;
+          exitReason = 'END_OF_DATA';
+          reasonDetail = 'Ende des Backtest-Zeitraums (Mark-to-Market)';
+        }
       }
 
       if (exitTriggered) {
@@ -918,9 +966,10 @@ export function simulateStrategyDeterministic(
           pos.side === 'LONG' ? exitPrice - pos.entryPrice : pos.entryPrice - exitPrice;
         const remainingQty = pos.quantity * pos.remainingFraction;
         const grossPnlUsd = pos.realizedPartialUsd + priceDelta * remainingQty;
-        const feeUsd = pos.notionalUsd * feeRate * 2;
-        const slippageUsd = pos.notionalUsd * slipRate;
-        const netPnlUsd = grossPnlUsd - feeUsd;
+        const feeUsd = computeRoundTripFeeUsd(pos.notionalUsd, effectiveFeePct);
+        const slippageUsd = computeReportedSlippageUsd(pos.notionalUsd, effectiveSlipBps);
+        const fundingUsd = pos.accruedFundingUsd;
+        const netPnlUsd = grossPnlUsd - feeUsd - fundingUsd;
         const marginAllocated = Math.max(1, pos.notionalUsd / Math.max(1, strategy.leverage));
         const returnPct = (netPnlUsd / marginAllocated) * 100;
         const rMultiple = netPnlUsd / Math.max(0.01, riskDist * pos.quantity);
@@ -946,7 +995,8 @@ export function simulateStrategyDeterministic(
         const maePct = (maePriceDelta / pos.entryPrice) * 100;
         recentMfeRs.push(mfePriceDelta / riskDist);
 
-        equity = Math.max(5, equity + netPnlUsd);
+        // Funding was already deducted period-by-period from equity during holding; do not double-deduct here.
+        equity = Math.max(5, equity + (grossPnlUsd - feeUsd));
 
         const shadowNetPnl = -grossPnlUsd - feeUsd;
         shadowEquity = Math.max(5, shadowEquity + shadowNetPnl);
@@ -954,7 +1004,9 @@ export function simulateStrategyDeterministic(
         if (shadowNetPnl > 0) shadowWins++;
         if (exitReason === 'SL') shadowStopsBroken++;
 
-        exitDistribution[exitReason]++;
+        if (exitReason in exitDistribution) {
+          exitDistribution[exitReason as keyof typeof exitDistribution]++;
+        }
 
         const tradeNum = completedTrades.length + 1;
         const decimals = bar.close < 0.05 ? 6 : bar.close < 2 ? 4 : 2;
@@ -977,6 +1029,7 @@ export function simulateStrategyDeterministic(
           grossPnlUsd: Number(grossPnlUsd.toFixed(2)),
           feeUsd: Number(feeUsd.toFixed(2)),
           slippageUsd: Number(slippageUsd.toFixed(2)),
+          fundingUsd: Number(fundingUsd.toFixed(4)),
           netPnlUsd: Number(netPnlUsd.toFixed(2)),
           returnPct: Number(returnPct.toFixed(2)),
           rMultiple: Number(rMultiple.toFixed(2)),
@@ -1206,7 +1259,7 @@ export function simulateStrategyDeterministic(
     if (rawSignalSide === 'LONG' && strategy.direction === 'SHORT') rawSignalSide = null;
     if (rawSignalSide === 'SHORT' && strategy.direction === 'LONG') rawSignalSide = null;
 
-    if (rawSignalSide && (live || i < candles.length - 1)) {
+    if (i >= evaluationStartIndex && rawSignalSide && (live || i < candles.length - 1)) {
       const decimals = bar.close < 0.05 ? 6 : bar.close < 2 ? 4 : 2;
 
       if (openPositions.length >= maxConcurrentCap) {
@@ -1247,8 +1300,7 @@ export function simulateStrategyDeterministic(
           });
         }
       } else {
-        const entryPrice =
-          rawSignalSide === 'LONG' ? bar.close * (1 + slipRate) : bar.close * (1 - slipRate);
+        const entryPrice = computeEntryFillPrice(bar.close, rawSignalSide, effectiveSlipBps).fillPrice;
         const slDistance = Math.max(entryPrice * 0.0025, atr * strategy.slAtrMult);
 
         let effectiveTpR = strategy.tpRMultiple;
@@ -1314,6 +1366,7 @@ export function simulateStrategyDeterministic(
           cosPhiAtEntry: cosPhi,
           partialTaken: false,
           breakevenArmed: false,
+          accruedFundingUsd: 0,
         });
 
         peakConcurrentTrades = Math.max(peakConcurrentTrades, openPositions.length);

@@ -1,5 +1,6 @@
 import {
   LIVE_ANKER_HORIZONS,
+  LIVE_ANKER_VISIBLE_CANDLES,
   LiveAnkerHorizonMinutes,
   LiveAnkerHostProfile,
   LiveAnkerPreferencesV2,
@@ -17,6 +18,7 @@ const DEFAULT_PREFERENCES: LiveAnkerPreferencesV2 = {
   },
   horizon: 5,
   sizeMode: 'full',
+  visibleCandles: LIVE_ANKER_VISIBLE_CANDLES,
   showFactorDetails: false,
   showHealthInspector: false,
 };
@@ -27,6 +29,12 @@ function isValidHorizon(val: unknown): val is LiveAnkerHorizonMinutes {
 
 function isValidSizeMode(val: unknown): val is LiveAnkerSizeMode {
   return val === 'full' || val === 'mini';
+}
+
+function sanitizeVisibleCandles(val: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return LIVE_ANKER_VISIBLE_CANDLES;
+  return Math.max(5, Math.min(240, Math.round(n)));
 }
 
 export function loadLiveAnkerPreferences(): LiveAnkerPreferencesV2 {
@@ -48,6 +56,7 @@ export function loadLiveAnkerPreferences(): LiveAnkerPreferencesV2 {
       },
       horizon: isValidHorizon(parsed.horizon) ? parsed.horizon : DEFAULT_PREFERENCES.horizon,
       sizeMode: isValidSizeMode(parsed.sizeMode) ? parsed.sizeMode : DEFAULT_PREFERENCES.sizeMode,
+      visibleCandles: sanitizeVisibleCandles(parsed.visibleCandles),
       showFactorDetails: Boolean(parsed.showFactorDetails),
       showHealthInspector: Boolean(parsed.showHealthInspector),
     };

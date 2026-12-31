@@ -178,11 +178,16 @@ export const StrategySetupPanel: React.FC<StrategySetupPanelProps> = ({
           }}
           className="w-full bg-[#0C1017] border border-[#1B2230] text-[#E6EDF3] px-2 py-1.5 text-xs font-semibold focus:outline-none focus:border-[#00E5FF]"
         >
-          {strategies.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} ({s.symbol} · {s.timeframe})
-            </option>
-          ))}
+          {strategies.map((s) => {
+            const displaySymbol = s.id === activeStrategy.id ? activeStrategy.symbol : s.symbol;
+            const displayTimeframe =
+              s.id === activeStrategy.id ? activeStrategy.timeframe : s.timeframe;
+            return (
+              <option key={s.id} value={s.id}>
+                {s.name} ({displaySymbol} · {displayTimeframe})
+              </option>
+            );
+          })}
         </select>
 
         <div className="grid grid-cols-1 gap-1.5">

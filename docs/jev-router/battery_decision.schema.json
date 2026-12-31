@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://omega-nio.internal/schemas/jev-router/battery_decision.schema.json",
+  "title": "OMEGA NIO JEV-Router Statistical Battery Decision",
+  "description": "Strict fail-closed validation contract for the normalized output of the Gemini Decisions API (gemini-decision-2, v1beta, 0 generated output tokens) Statistical Battery (Q1..Q9) used by the OMEGA NIO Bidirectional JEV-Router.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "model",
+    "Q1_REGIME_VALID",
+    "Q2_EXHAUSTION_CONFIRMED",
+    "Q3_DIRECTION",
+    "Q4_ENTRY_MODE",
+    "Q5_LADDER_DENSITY",
+    "Q6_GRID_SPACING_ATR_MULT",
+    "Q7_STOP_SYNC_MODE",
+    "Q8_CONFIDENCE_SCORE",
+    "Q9_KILL_REASON"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0",
+      "description": "Fixed contract version for deterministic parser compatibility."
+    },
+    "model": {
+      "type": "string",
+      "const": "gemini-decision-2",
+      "description": "Mandatory Gemini Decisions API model identifier (v1beta, zero generated output tokens)."
+    },
+    "Q1_REGIME_VALID": {
+      "type": "string",
+      "enum": ["TREND_UP", "TREND_DOWN", "RANGE", "CHAOS"],
+      "description": "Decisions API choice question: measured market regime state. CHAOS mandates Q4_ENTRY_MODE=NO_TRADE."
+    },
+    "Q2_EXHAUSTION_CONFIRMED": {
+      "type": "boolean",
+      "description": "Decisions API noul question mapped to boolean via calibrated threshold (>= 0.55): whether orderflow tensors confirm exhaustion or valid cross trigger."
+    },
+    "Q3_DIRECTION": {
+      "type": "string",
+      "enum": ["LONG", "SHORT", "NEUTRAL"],
+      "description": "Decisions API choice question: measured directional state derived strictly from confirmed tensors. NEUTRAL mandates Q4_ENTRY_MODE=NO_TRADE."
+    },
+    "Q4_ENTRY_MODE": {
+      "type": "string",
+      "enum": ["SINGLE_MARKET", "SCALED_LIMIT_LADDER", "NO_TRADE"],
+      "description": "Decisions API choice question: execution posture after evaluating passive ladder vs. single market cost efficiency."
+    },
+    "Q5_LADDER_DENSITY": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 5,
+      "description": "Decisions API choice question (keys d2..d5 -> integer 2..5): number of price rungs for the scaled entry/exit ladder."
+    },
+    "Q6_GRID_SPACING_ATR_MULT": {
+      "type": "number",
+      "minimum": 0.2,
+      "maximum": 1.5,
+      "description": "Decisions API score rubric (14 linear levels 0.2..1.5, step 0.1): ATR multiplier spacing between adjacent limit rungs."
+    },
+    "Q7_STOP_SYNC_MODE": {
+      "type": "string",
+      "enum": ["FIXED_STRUCTURE", "GROUPED_TRAILING", "NET_BREAKEVEN_LOCK"],
+      "description": "Decisions API choice question: stop-loss group management mode. TP1 fill always synchronizes to NET_BREAKEVEN_LOCK."
+    },
+    "Q8_CONFIDENCE_SCORE": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "description": "Calibrated aggregate tensor-agreement confidence in [0.0, 1.0]. Any value strictly below 0.65 mandates Q4_ENTRY_MODE=NO_TRADE."
+    },
+    "Q9_KILL_REASON": {
+      "type": ["string", "null"],
+      "enum": [
+        null,
+        "DEGRADED_TENSOR_OR_API",
+        "API_TIMEOUT",
+        "API_UNAUTHORIZED_401",
+        "API_RATE_LIMITED_429",
+        "SCHEMA_VALIDATION_FAILED",
+        "UNCONFIRMED_TENSOR_EVENT",
+        "SPREAD_EXCEEDED",
+        "QUARANTINE_ACTIVE",
+        "CONFLICTING_TENSORS",
+        "CONFIDENCE_BELOW_THRESHOLD",
+        "CHAOS_REGIME",
+        "EXHAUSTION_UNCONFIRMED",
+        "NEUTRAL_DIRECTION",
+        "NET_RR_BELOW_THRESHOLD",
+        "SLIPPAGE_GATE_BLOCKED",
+        "EXPOSURE_LIMIT_EXCEEDED",
+        "DRAWDOWN_LIMIT_EXCEEDED",
+        "LIVE_MODE_NOT_AUTHORIZED",
+        "BOOK_DEPTH_INSUFFICIENT",
+        "REGIME_FLIP_AUTO_CANCEL",
+        "STALE_ORDER_TTL_EXPIRED"
+      ],
+      "description": "Exact machine-readable technical gate code when Q4_ENTRY_MODE=NO_TRADE; must be null when an active trade mode is authorized."
+    },
+    "raw_calibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional non-authoritative raw gemini-decision-2 probability diagnostics for immutable audit logging.",
+      "properties": {
+        "q1_confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "q2_noul_probability": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "q3_confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "q4_confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "q5_confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "q6_score_raw": { "type": "number", "minimum": 0.0, "maximum": 13.0 },
+        "q7_confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "q8_rubric_score": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "total_output_tokens": { "type": "integer", "const": 0 }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "Q4_ENTRY_MODE": { "const": "NO_TRADE" } },
+        "required": ["Q4_ENTRY_MODE"]
+      },
+      "then": {
+        "properties": {
+          "Q9_KILL_REASON": { "type": "string", "minLength": 1 }
+        }
+      },
+      "else": {
+        "properties": {
+          "Q1_REGIME_VALID": { "enum": ["TREND_UP", "TREND_DOWN", "RANGE"] },
+          "Q2_EXHAUSTION_CONFIRMED": { "const": true },
+          "Q3_DIRECTION": { "enum": ["LONG", "SHORT"] },
+          "Q8_CONFIDENCE_SCORE": { "minimum": 0.65, "maximum": 1.0 },
+          "Q9_KILL_REASON": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "Q1_REGIME_VALID": { "const": "CHAOS" }
+        },
+        "required": ["Q1_REGIME_VALID"]
+      },
+      "then": {
+        "properties": {
+          "Q4_ENTRY_MODE": { "const": "NO_TRADE" },
+          "Q9_KILL_REASON": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "Q8_CONFIDENCE_SCORE": { "exclusiveMaximum": 0.65 }
+        },
+        "required": ["Q8_CONFIDENCE_SCORE"]
+      },
+      "then": {
+        "properties": {
+          "Q4_ENTRY_MODE": { "const": "NO_TRADE" },
+          "Q9_KILL_REASON": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "Q3_DIRECTION": { "const": "NEUTRAL" }
+        },
+        "required": ["Q3_DIRECTION"]
+      },
+      "then": {
+        "properties": {
+          "Q4_ENTRY_MODE": { "const": "NO_TRADE" },
+          "Q9_KILL_REASON": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "Q1_REGIME_VALID": { "const": "TREND_UP" },
+          "Q3_DIRECTION": { "const": "SHORT" }
+        },
+        "required": ["Q1_REGIME_VALID", "Q3_DIRECTION"]
+      },
+      "then": {
+        "properties": {
+          "Q4_ENTRY_MODE": { "const": "NO_TRADE" },
+          "Q9_KILL_REASON": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "Q1_REGIME_VALID": { "const": "TREND_DOWN" },
+          "Q3_DIRECTION": { "const": "LONG" }
+        },
+        "required": ["Q1_REGIME_VALID", "Q3_DIRECTION"]
+      },
+      "then": {
+        "properties": {
+          "Q4_ENTRY_MODE": { "const": "NO_TRADE" },
+          "Q9_KILL_REASON": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  ]
+}

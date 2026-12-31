@@ -1,10 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BacktestResult,
+  CmcIntelligencePayload,
   DataProviderId,
   DataSourceQuality,
   OHLCVCandle,
+  PineLibraryFile,
+  PionexUniversePayload,
+  ScreenerScheduleStatus,
   StrategyDefinition,
+  TimeframeId,
 } from '../types/terminal';
 import {
   auditPineScriptV6,
@@ -16,9 +21,12 @@ import {
   exportTradesToCsv,
 } from '../services/terminalClient';
 import { StrategySetupPanel } from './StrategySetupPanel';
+import { SymbolQuickSearch } from './SymbolQuickSearch';
 import { TerminalWorkspaceChart, ChartOpenPaperPosition } from './TerminalWorkspaceChart';
 import { EquityDrawdownHeatmap } from './EquityDrawdownHeatmap';
 import { TensorLoopStudioTab } from './TensorLoopStudioTab';
+import { PineLibraryAndBatchTab } from './PineLibraryAndBatchTab';
+import { RadialMenuConfigTab } from './RadialMenuConfigTab';
 import { OrderbookData } from '../types/trading';
 import {
   Activity,
@@ -30,7 +38,9 @@ import {
   Copy,
   Cpu,
   Download,
+  FolderOpen,
   Layers,
+  MousePointerClick,
   Radio,
   RotateCcw,
   Shield,
@@ -106,10 +116,25 @@ interface BacktestStudioWindowProps {
   onResetPaperBook: () => void;
   onSetPaperBreakEvenByPair: (pair: string) => void;
   onSelectSymbol?: (symbol: string) => void;
+  onSelectTimeframe?: (tf: TimeframeId) => void;
+  screenerStatus?: ScreenerScheduleStatus | null;
+  pionexData?: PionexUniversePayload | null;
+  cmcData?: CmcIntelligencePayload | null;
   onEmergencyFlattenAll: () => void;
+  onOpenPineLibraryFile?: (file: PineLibraryFile, source: string) => void;
+  onImportPineLibraryFiles?: (items: Array<{ file: PineLibraryFile; source: string }>) => Promise<void>;
 }
 
-type StudioDockTab = 'TRADES' | 'PAPER' | 'MONTE_CARLO' | 'TENSOR_LOOP' | 'PINE_AUDIT';
+const STUDIO_TIMEFRAMES: readonly TimeframeId[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
+
+type StudioDockTab =
+  | 'TRADES'
+  | 'PAPER'
+  | 'MONTE_CARLO'
+  | 'TENSOR_LOOP'
+  | 'PINE_LIBRARY'
+  | 'PINE_AUDIT'
+  | 'RADIAL_CONFIG';
 
 function formatPrice(val: number): string {
   if (!Number.isFinite(val)) return '0.00';
@@ -169,7 +194,13 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
   onResetPaperBook,
   onSetPaperBreakEvenByPair,
   onSelectSymbol,
+  onSelectTimeframe,
+  screenerStatus = null,
+  pionexData = null,
+  cmcData = null,
   onEmergencyFlattenAll,
+  onOpenPineLibraryFile,
+  onImportPineLibraryFiles,
 }) => {
   const [studioTab, setStudioTab] = useState<StudioDockTab>('TRADES');
   const [tradeFilter, setTradeFilter] = useState<'ALL' | 'LONG' | 'SHORT' | 'WIN' | 'LOSS'>('ALL');
@@ -188,6 +219,18 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
     if (tradeFilter === 'WIN') return list.filter((t) => t.netPnlUsd >= 0);
     return list.filter((t) => t.netPnlUsd < 0);
   }, [backtestResult?.trades, tradeFilter]);
+
+  useEffect(() => {
+    if (!selectedTradeId) return;
+    const allTrades = backtestResult?.trades || [];
+    const targetTrade = allTrades.find((t) => t.id === selectedTradeId);
+    if (!targetTrade) return;
+
+    const isVisibleInFilter = filteredTrades.some((t) => t.id === selectedTradeId);
+    if (!isVisibleInFilter && tradeFilter !== 'ALL') {
+      setTradeFilter('ALL');
+    }
+  }, [selectedTradeId, backtestResult?.trades, filteredTrades, tradeFilter]);
 
   if (!isOpen) return null;
 
@@ -216,21 +259,67 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
   return (
     <div className="fixed inset-0 z-40 bg-[#07090E] text-[#E6EDF3] flex flex-col select-none">
       {/* Top Studio Header Bar (44px) */}
-      <header className="h-11 bg-[#0C1017] border-b border-[#1B2230] px-3 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-2 shrink-0">
+      <header className="h-11 bg-[#0C1017] border-b border-[#1B2230] px-3 flex items-center justify-between gap-2.5 shrink-0 overflow-x-auto">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 pr-2 border-r border-[#1B2230] shrink-0">
             <Activity className="w-4 h-4 text-[#00E5FF]" />
-            <span className="text-xs font-bold tracking-wider uppercase text-[#E6EDF3]">
-              BACKTEST- &amp; STRATEGIE-STUDIO
+            <span className="text-xs font-bold tracking-wider uppercase text-[#E6EDF3] whitespace-nowrap">
+              BACKTEST-STUDIO
             </span>
           </div>
-          <span className="text-[#263042]">|</span>
-          <div className="hidden md:flex items-center gap-1.5 text-[11px] font-mono text-[#8B95A5] truncate">
-            <span className="text-[#00E5FF] font-bold">{activeStrategy.name}</span>
-            <span>·</span>
-            <span>{activeStrategy.symbol}</span>
-            <span>·</span>
-            <span>{activeStrategy.timeframe}</span>
+
+          <SymbolQuickSearch
+            activeSymbol={activeStrategy.symbol}
+            activeProvider={activeProvider}
+            screenerStatus={screenerStatus}
+            pionexData={pionexData}
+            cmcData={cmcData}
+            strategies={strategies}
+            isJobRunning={isJobRunning}
+            onSelectSymbol={(sym) => {
+              if (onSelectSymbol) {
+                onSelectSymbol(sym);
+              } else {
+                onUpdateStrategy({ ...activeStrategy, symbol: sym.toUpperCase().trim(), updatedAt: Date.now() });
+              }
+            }}
+          />
+
+          <div
+            className="flex items-center bg-[#07090E] border border-[#1B2230] p-0.5 shrink-0"
+            role="group"
+            aria-label="Timeframe wählen"
+          >
+            {STUDIO_TIMEFRAMES.map((tf) => {
+              const isActive = activeStrategy.timeframe === tf;
+              return (
+                <button
+                  key={tf}
+                  type="button"
+                  disabled={isJobRunning}
+                  onClick={() => {
+                    if (isActive) return;
+                    if (onSelectTimeframe) {
+                      onSelectTimeframe(tf);
+                    } else {
+                      onUpdateStrategy({ ...activeStrategy, timeframe: tf, updatedAt: Date.now() });
+                    }
+                  }}
+                  title={`Timeframe auf ${tf} wechseln`}
+                  className={`px-1.5 py-0.5 text-[10px] font-mono tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                    isActive
+                      ? 'bg-[#00E5FF]/20 text-[#00E5FF] font-bold'
+                      : 'text-[#8B95A5] hover:text-[#E6EDF3]'
+                  }`}
+                >
+                  {tf}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="hidden xl:flex items-center gap-1.5 text-[11px] font-mono text-[#8B95A5] truncate pl-1">
+            <span className="text-[#00E5FF] font-bold truncate max-w-[180px]">{activeStrategy.name}</span>
             <span>·</span>
             <span>{customCsvCandles ? `CSV (${customCsvCandles.candles.length})` : activeProvider}</span>
             <span
@@ -521,6 +610,18 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setStudioTab('PINE_LIBRARY')}
+                  className={`px-3 py-2 text-[10px] font-bold uppercase tracking-wider border-b-2 flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    studioTab === 'PINE_LIBRARY'
+                      ? 'border-[#00E5FF] text-[#00E5FF] bg-[#0C1017]'
+                      : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
+                  }`}
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>.PINE BIBLIOTHEK &amp; BATCH</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setStudioTab('PINE_AUDIT')}
                   className={`px-3 py-2 text-[10px] font-bold uppercase tracking-wider border-b-2 flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                     studioTab === 'PINE_AUDIT'
@@ -530,6 +631,18 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
                 >
                   <Code2 className="w-3.5 h-3.5" />
                   <span>PINE SCRIPT v6 &amp; AUTO-AUDIT ({pineAudit.scorePct}%)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStudioTab('RADIAL_CONFIG')}
+                  className={`px-3 py-2 text-[10px] font-bold uppercase tracking-wider border-b-2 flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    studioTab === 'RADIAL_CONFIG'
+                      ? 'border-[#00E5FF] text-[#00E5FF] bg-[#0C1017]'
+                      : 'border-transparent text-[#8B95A5] hover:text-[#E6EDF3]'
+                  }`}
+                >
+                  <MousePointerClick className="w-3.5 h-3.5" />
+                  <span>RECHTSKLICK-CONFIG</span>
                 </button>
               </div>
 
@@ -618,6 +731,7 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
                             return (
                               <tr
                                 key={t.id}
+                                data-trade-row-id={t.id}
                                 onClick={() => setSelectedTradeId(isSelected ? null : t.id)}
                                 className={`cursor-pointer transition-colors ${
                                   isSelected ? 'bg-[#00E5FF]/20' : 'hover:bg-[#131924]'
@@ -1230,6 +1344,28 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
             {/* TAB: 2-LAYER CLOSED LOOP (1D TENSOR + XGBOOST) */}
             {studioTab === 'TENSOR_LOOP' && <TensorLoopStudioTab />}
 
+            {/* TAB: .PINE FOLDER LIBRARY, MULTI-UPLOAD & BATCH BACKTEST */}
+            {studioTab === 'PINE_LIBRARY' && (
+              <PineLibraryAndBatchTab
+                activeStrategy={activeStrategy}
+                strategies={strategies}
+                customCsvCandles={customCsvCandles?.candles ?? null}
+                onOpenPineFile={(file, source) => {
+                  if (onOpenPineLibraryFile) {
+                    onOpenPineLibraryFile(file, source);
+                    setStudioTab('TRADES');
+                  } else {
+                    onChangeEditablePineScript(source);
+                  }
+                }}
+                onImportFilesToStrategyList={async (items) => {
+                  if (onImportPineLibraryFiles) {
+                    await onImportPineLibraryFiles(items);
+                  }
+                }}
+              />
+            )}
+
             {/* TAB 3: PINE SCRIPT v6 EDITOR & AUTOMATED STRICT COMPILER AUDIT */}
             {studioTab === 'PINE_AUDIT' && (
               <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 min-h-0">
@@ -1316,6 +1452,16 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* TAB 7: RIGHT-CLICK RADIAL MENU CONFIG (SYNCED WITH TERMINAL) */}
+            {studioTab === 'RADIAL_CONFIG' && (
+              <RadialMenuConfigTab
+                variant="studio"
+                activeSymbol={activeStrategy.symbol}
+                referencePrice={candles[candles.length - 1]?.close ?? null}
+                terminalOrderSizeUsd={orderSizeUsd}
+              />
             )}
           </div>
         </main>

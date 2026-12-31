@@ -1,4 +1,4 @@
-import React, { Suspense, useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
   OHLCVCandle,
   BacktestTrade,
@@ -18,6 +18,7 @@ import {
   formatCompactVolume,
 } from '../engine/chartMicrostructure';
 import { Activity, AlertCircle, ChevronDown, Eye, EyeOff, Layers, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
+import type { DrawnPositionStrategySeed } from '../features/strategy-builder/chartRuleEngine';
 import {
   LIVE_ANKER_FEATURE_FLAGS,
   LiveAnkerHostProfile,
@@ -97,6 +98,17 @@ import {
   voiceCommentatorService,
   type PendingConfirmationItem,
 } from '../services/voiceCommentatorService';
+import LiveAnkerInset, { type LiveAnkerOrderRequest } from '../features/live-anker/LiveAnkerInset';
+import {
+  RADIAL_ACTION_MAP,
+  useRadialMenuConfig,
+  type RadialActionId,
+  type TerminalPendingOrder,
+} from '../features/lwc-chart/radialMenuConfig';
+import {
+  TerminalRadialContextMenu,
+  formatRadialPrice,
+} from '../features/lwc-chart/TerminalRadialContextMenu';
 
 const PREDICTION30M_PREFS_KEY = 'omega_prediction30m_prefs_v1';
 
@@ -141,7 +153,6 @@ function savePrediction30mPrefs(profile: LiveAnkerHostProfile, prefs: Prediction
   }
 }
 
-const LiveAnkerInset = React.lazy(() => import('../features/live-anker/LiveAnkerInset'));
 
 function normalizePairForMatch(raw: string): string {
   return raw.replace(/[/\-_:\s]/g, '').toUpperCase().replace(/^XBT/, 'BTC');
@@ -198,6 +209,17 @@ interface TerminalWorkspaceChartProps {
   onToggleMtfLayerVisible?: (tf: MtfTimeframeId) => void;
   onRemoveMtfLayer?: (tf: MtfTimeframeId) => void;
   onSetMtfLayerCandleStyle?: (tf: MtfTimeframeId, style: PionexChartStyle) => void;
+  defaultOrderSizeUsd?: number;
+  onLiveAnkerOrder?: (req: LiveAnkerOrderRequest) => Promise<void> | void;
+  onOpenStrategyBuilder?: (seed?: DrawnPositionStrategySeed | null) => void;
+  pendingOrders?: readonly TerminalPendingOrder[];
+  onCreatePendingOrder?: (side: 'buy' | 'sell', price: number, sizeUsd: number) => void;
+  onCancelPendingOrder?: (orderId: string) => void;
+  onCancelAllPendingOrders?: () => void;
+  onSetPositionSlTp?: (kind: 'SL' | 'TP', price: number) => void;
+  onSetPositionBreakEven?: () => void;
+  onCloseOpenPosition?: () => void;
+  onOpenRadialConfig?: () => void;
 }
 
 function calcEMA(values: number[], period: number): number[] {
@@ -244,6 +266,17 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   onToggleMtfLayerVisible: externalOnToggleMtfLayerVisible,
   onRemoveMtfLayer: externalOnRemoveMtfLayer,
   onSetMtfLayerCandleStyle: externalOnSetMtfLayerCandleStyle,
+  defaultOrderSizeUsd,
+  onLiveAnkerOrder,
+  onOpenStrategyBuilder,
+  pendingOrders = [],
+  onCreatePendingOrder,
+  onCancelPendingOrder,
+  onCancelAllPendingOrders,
+  onSetPositionSlTp,
+  onSetPositionBreakEven,
+  onCloseOpenPosition,
+  onOpenRadialConfig,
 }) => {
   const effectiveHostProfile: LiveAnkerHostProfile =
     liveAnkerHostProfile ?? (broadcastMode ? 'LIVESTREAM' : 'TERMINAL');
@@ -886,10 +919,22 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
     return maxVol;
   }, [visibleCandles]);
 
-  // Microstructure & SMC Computations (Volume Footprint, POC/LVN, Swings, Active FVG & OB, Orderbook Heatmap)
+  // Microstructure & SMC Computations (Volume Footprint over all loaded candles, Swings, Active FVG & OB, Orderbook Heatmap)
+  const fullCandlePriceBounds = useMemo(() => {
+    if (!candles.length) return priceBounds;
+    let min = Infinity;
+    let max = -Infinity;
+    for (const c of candles) {
+      if (Number.isFinite(c.low) && c.low < min) min = c.low;
+      if (Number.isFinite(c.high) && c.high > max) max = c.high;
+    }
+    if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return priceBounds;
+    return { min, max };
+  }, [candles, priceBounds]);
+
   const footprintData = useMemo(
-    () => computeVolumeFootprint(visibleCandles, priceBounds.min, priceBounds.max, 30),
-    [visibleCandles, priceBounds.min, priceBounds.max]
+    () => computeVolumeFootprint(candles, fullCandlePriceBounds.min, fullCandlePriceBounds.max, 56),
+    [candles, fullCandlePriceBounds.min, fullCandlePriceBounds.max]
   );
 
   const swingPoints = useMemo(
@@ -969,8 +1014,8 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
 
   const heatmapBands = useMemo(() => {
     if (!hasLiveOrderbook) return [];
-    return buildOrderbookHeatmapBands(liveOrderbook, priceBounds.min, priceBounds.max);
-  }, [hasLiveOrderbook, liveOrderbook, priceBounds.min, priceBounds.max]);
+    return buildOrderbookHeatmapBands(liveOrderbook);
+  }, [hasLiveOrderbook, liveOrderbook]);
 
   // Equity Mode Bounds
   const equityBounds = useMemo(() => {
@@ -1278,6 +1323,252 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
     setActiveDrawingTool(tool);
   }, []);
   const handleDrawingToolDone = useCallback(() => setActiveDrawingTool(lastCursorRef.current), []);
+
+  // Terminal-only customizable right-click radial menu
+  const radialConfig = useRadialMenuConfig();
+  const isTerminalRadialEnabled =
+    !broadcastMode && effectiveHostProfile === 'TERMINAL' && radialConfig.enabled;
+  const [radialMenuAnchor, setRadialMenuAnchor] = useState<{
+    x: number;
+    y: number;
+    containerWidth: number;
+    containerHeight: number;
+    price: number | null;
+    timeSec: number | null;
+  } | null>(null);
+  const [radialNotice, setRadialNotice] = useState<string | null>(null);
+
+  const showRadialNotice = useCallback((text: string) => {
+    setRadialNotice(text);
+    window.setTimeout(() => {
+      setRadialNotice((prev) => (prev === text ? null : prev));
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    setRadialMenuAnchor(null);
+  }, [symbol, timeframe, effectiveHostProfile, radialConfig.enabled]);
+
+  const effectiveRadialOrderSizeUsd = radialConfig.useCustomOrderSize
+    ? radialConfig.customOrderSizeUsd
+    : defaultOrderSizeUsd ?? 50;
+
+  const currentLivePrice = useMemo<number | null>(() => {
+    if (liveOrderbook?.lastPrice && liveOrderbook.lastPrice > 0) return liveOrderbook.lastPrice;
+    const lastClose = candles[candles.length - 1]?.close;
+    return typeof lastClose === 'number' && Number.isFinite(lastClose) && lastClose > 0
+      ? lastClose
+      : null;
+  }, [liveOrderbook, candles]);
+
+  const handlePane1ContextMenu = useCallback(
+    (evt: {
+      x: number;
+      y: number;
+      containerWidth: number;
+      containerHeight: number;
+      price: number | null;
+      timeSec: number | null;
+    }) => {
+      if (!isTerminalRadialEnabled) return;
+      setRadialMenuAnchor(evt);
+    },
+    [isTerminalRadialEnabled]
+  );
+
+  const handleExecuteRadialAction = useCallback(
+    (actionId: RadialActionId, clickedPrice: number | null) => {
+      const def = RADIAL_ACTION_MAP[actionId];
+      if (!def) return;
+
+      const resolvedPrice =
+        clickedPrice !== null && Number.isFinite(clickedPrice) && clickedPrice > 0
+          ? clickedPrice
+          : currentLivePrice;
+
+      // 1. Direct drawing tool activation
+      if (def.drawingToolId) {
+        handleSelectDrawingTool(def.drawingToolId);
+        showRadialNotice(`Werkzeug aktiv: ${def.label}`);
+        return;
+      }
+
+      switch (actionId) {
+        case 'draw_drop_hline': {
+          if (resolvedPrice === null) {
+            showRadialNotice('Kein gültiger Kurs am Klickpunkt');
+            return;
+          }
+          const lastBarTime =
+            radialMenuAnchor?.timeSec ??
+            (candles.length > 0 ? Math.floor(candles[candles.length - 1].time / 1000) : Math.floor(Date.now() / 1000));
+          setDrawings(symbol, (prev) => [
+            ...prev,
+            {
+              id: `hline-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+              toolId: 'trend_horizontal',
+              label: `H-Linie $${formatRadialPrice(resolvedPrice)}`,
+              symbol,
+              timeframe,
+              anchors: [{ timeSec: lastBarTime, price: resolvedPrice }],
+              color: '#00E5FF',
+              visible: true,
+              locked: false,
+              createdAtMs: Date.now(),
+            },
+          ]);
+          showRadialNotice(`Horizontale Linie @ $${formatRadialPrice(resolvedPrice)}`);
+          return;
+        }
+
+        case 'flag_magnet':
+          handleToggleDrawingFlag('magnetEnabled');
+          showRadialNotice(
+            `Magnet ${drawingFlags.magnetEnabled ? 'ausgeschaltet' : 'aktiviert'}`
+          );
+          return;
+
+        case 'flag_stay_in_mode':
+          handleToggleDrawingFlag('stayInDrawingMode');
+          showRadialNotice(
+            `Zeichen-Dauermodus ${drawingFlags.stayInDrawingMode ? 'aus' : 'an'}`
+          );
+          return;
+
+        case 'flag_lock_drawings':
+          handleToggleDrawingFlag('drawingsLocked');
+          showRadialNotice(
+            `Zeichnungen ${drawingFlags.drawingsLocked ? 'entsperrt' : 'gesperrt'}`
+          );
+          return;
+
+        case 'flag_toggle_visibility':
+          handleToggleDrawingFlag('drawingsVisible');
+          showRadialNotice(
+            `Zeichnungen ${drawingFlags.drawingsVisible ? 'ausgeblendet' : 'eingeblendet'}`
+          );
+          return;
+
+        case 'draw_clear_all':
+          setDrawings(symbol, () => []);
+          showRadialNotice(`Alle Zeichnungen für ${symbol} gelöscht`);
+          return;
+
+        case 'chart_reset_zoom':
+          handleResetChartZoom();
+          showRadialNotice('Chart-Zoom zurückgesetzt');
+          return;
+
+        case 'chart_copy_price':
+          if (resolvedPrice !== null) {
+            const text = formatRadialPrice(resolvedPrice).replace(/,/g, '');
+            if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+              void navigator.clipboard.writeText(text).catch(() => {});
+            }
+            showRadialNotice(`Kurs $${formatRadialPrice(resolvedPrice)} kopiert`);
+          }
+          return;
+
+        case 'chart_toggle_object_tree':
+          setObjectTreeOpen((v) => !v);
+          return;
+
+        case 'chart_open_strategy_builder':
+          onOpenStrategyBuilder?.(null);
+          return;
+
+        case 'chart_open_radial_config':
+          onOpenRadialConfig?.();
+          return;
+
+        case 'order_limit_long':
+          if (resolvedPrice === null) {
+            showRadialNotice('Kein gültiger Kurs für Limit Long');
+            return;
+          }
+          onCreatePendingOrder?.('buy', resolvedPrice, effectiveRadialOrderSizeUsd);
+          return;
+
+        case 'order_limit_short':
+          if (resolvedPrice === null) {
+            showRadialNotice('Kein gültiger Kurs für Limit Short');
+            return;
+          }
+          onCreatePendingOrder?.('sell', resolvedPrice, effectiveRadialOrderSizeUsd);
+          return;
+
+        case 'order_set_sl':
+          if (resolvedPrice === null) {
+            showRadialNotice('Kein gültiger Kurs für Stop-Loss');
+            return;
+          }
+          onSetPositionSlTp?.('SL', resolvedPrice);
+          return;
+
+        case 'order_set_tp':
+          if (resolvedPrice === null) {
+            showRadialNotice('Kein gültiger Kurs für Take-Profit');
+            return;
+          }
+          onSetPositionSlTp?.('TP', resolvedPrice);
+          return;
+
+        case 'order_market_long':
+          void onLiveAnkerOrder?.({
+            action: 'buy',
+            symbol,
+            sizeUsd: effectiveRadialOrderSizeUsd,
+            orderKind: 'MARKET',
+          });
+          return;
+
+        case 'order_market_short':
+          void onLiveAnkerOrder?.({
+            action: 'sell',
+            symbol,
+            sizeUsd: effectiveRadialOrderSizeUsd,
+            orderKind: 'MARKET',
+          });
+          return;
+
+        case 'order_break_even':
+          onSetPositionBreakEven?.();
+          return;
+
+        case 'order_close_position':
+          onCloseOpenPosition?.();
+          return;
+
+        case 'order_cancel_pending':
+          onCancelAllPendingOrders?.();
+          return;
+      }
+    },
+    [
+      candles,
+      currentLivePrice,
+      drawingFlags.drawingsLocked,
+      drawingFlags.drawingsVisible,
+      drawingFlags.magnetEnabled,
+      drawingFlags.stayInDrawingMode,
+      effectiveRadialOrderSizeUsd,
+      handleResetChartZoom,
+      handleSelectDrawingTool,
+      handleToggleDrawingFlag,
+      onCancelAllPendingOrders,
+      onCloseOpenPosition,
+      onCreatePendingOrder,
+      onLiveAnkerOrder,
+      onOpenRadialConfig,
+      onOpenStrategyBuilder,
+      onSetPositionBreakEven,
+      onSetPositionSlTp,
+      radialMenuAnchor?.timeSec,
+      showRadialNotice,
+      symbol,
+      timeframe,
+    ]
+  );
 
   const indicatorActiveMap = useMemo<Record<string, boolean>>(
     () => ({
@@ -1969,6 +2260,18 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
                 )}
               </div>
 
+              {!broadcastMode && onOpenStrategyBuilder && (
+                <button
+                  type="button"
+                  onClick={() => onOpenStrategyBuilder(null)}
+                  title="Visueller Futures Strategie-Builder (Drag & Drop · Pine v6 · Backtest)"
+                  className="px-1.5 py-0.5 text-[9px] font-mono font-semibold border border-[#00E5FF]/55 bg-[#00E5FF]/12 hover:bg-[#00E5FF]/22 text-[#00E5FF] flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3 h-3" />
+                  <span>Strategie-Builder</span>
+                </button>
+              )}
+
               {!broadcastMode && (
                 <button
                   type="button"
@@ -2224,6 +2527,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
               equityCurve={equityCurve}
               initialCapital={initialCapital}
               selectedTradeId={selectedTradeId}
+              onSelectTrade={onSelectTrade}
               fastEmaPeriod={fastEmaPeriod}
               slowEmaPeriod={slowEmaPeriod}
               openPaperPositions={openPaperPositions}
@@ -2274,6 +2578,9 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
                       flags: drawingFlags,
                       stamp: stampKind,
                       onToolDone: handleDrawingToolDone,
+                      onSavePositionAsStrategy: onOpenStrategyBuilder
+                        ? (seed) => onOpenStrategyBuilder(seed)
+                        : undefined,
                     }
               }
               onRangeChange={handleLwcRangeChange}
@@ -2286,33 +2593,98 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
               showClosedLoopDots={showClosedLoopDots}
               selectedClosedLoopMarkerId={selectedClosedLoopMarkerId}
               onSelectClosedLoopMarker={setSelectedClosedLoopMarkerId}
+              pendingOrders={effectiveHostProfile === 'TERMINAL' ? pendingOrders : []}
+              onPane1ContextMenu={isTerminalRadialEnabled ? handlePane1ContextMenu : undefined}
               floatingChildren={
                 <>
-                  {/* Lazy-loaded Live Anker v2 floating 1m inset */}
+                  {/* Terminal Right-Click Compact Radial Menu */}
+                  {isTerminalRadialEnabled && radialMenuAnchor && (
+                    <TerminalRadialContextMenu
+                      x={radialMenuAnchor.x}
+                      y={radialMenuAnchor.y}
+                      containerWidth={radialMenuAnchor.containerWidth}
+                      containerHeight={radialMenuAnchor.containerHeight}
+                      config={radialConfig}
+                      context={{
+                        symbol,
+                        clickedPrice: radialMenuAnchor.price,
+                        livePrice: currentLivePrice,
+                        effectiveOrderSizeUsd: effectiveRadialOrderSizeUsd,
+                        hasOpenPosition: openPaperPositions.length > 0,
+                        openPositionSide: openPaperPositions[0]?.side ?? null,
+                        pendingOrdersCount: pendingOrders.length,
+                        activeDrawingTool,
+                        drawingFlags,
+                      }}
+                      onExecuteAction={handleExecuteRadialAction}
+                      onClose={() => setRadialMenuAnchor(null)}
+                    />
+                  )}
+
+                  {/* Active Terminal Pending Limit/Stop Orders Strip (1-Click Cancel) */}
+                  {!broadcastMode &&
+                    effectiveHostProfile === 'TERMINAL' &&
+                    pendingOrders.length > 0 && (
+                      <div
+                        data-chart-floating="true"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onWheel={(e) => e.stopPropagation()}
+                        className="absolute top-2 right-20 z-30 flex flex-wrap items-center justify-end gap-1.5 max-w-[60%]"
+                      >
+                        {pendingOrders.map((ord) => (
+                          <div
+                            key={ord.id}
+                            className={`flex items-center gap-1.5 px-2 py-1 bg-[#07090E]/92 border text-[10px] font-mono tabular-nums ${
+                              ord.side === 'buy'
+                                ? 'border-[#089981]/60 text-[#34D399]'
+                                : 'border-[#F23645]/60 text-[#FB7185]'
+                            }`}
+                          >
+                            <span>
+                              {ord.kind} {ord.side === 'buy' ? 'LONG' : 'SHORT'} @ $
+                              {formatRadialPrice(ord.price)} · ${Math.round(ord.sizeUsd)}
+                            </span>
+                            {onCancelPendingOrder && (
+                              <button
+                                type="button"
+                                onClick={() => onCancelPendingOrder(ord.id)}
+                                title="Pending-Order stornieren"
+                                className="text-[#94A3B8] hover:text-[#E6EDF3] cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                  {/* Brief Radial Action Feedback Toast */}
+                  {radialNotice && (
+                    <div
+                      data-chart-floating="true"
+                      className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-40 px-3 py-1 bg-[#0C1017]/95 border border-[#00E5FF]/50 text-[11px] font-mono text-[#E6EDF3] shadow-lg whitespace-nowrap"
+                    >
+                      {radialNotice}
+                    </div>
+                  )}
+
+                  {/* Live Anker v2 floating 1m inset (statically bound to root React instance) */}
                   {showLiveAnker && LIVE_ANKER_FEATURE_FLAGS.liveAnkerEnabled && (
                     <LiveAnkerErrorBoundary onClose={handleCloseLiveAnker}>
-                      <Suspense
-                        fallback={
-                          <div
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onWheel={(e) => e.stopPropagation()}
-                            className="absolute top-2.5 right-[104px] z-30 w-[300px] h-[140px] rounded-[4px] border border-[#1B2230] bg-[#0B1018]/92 flex items-center justify-center font-mono text-[10px] text-[#00E5FF]"
-                          >
-                            LIVE ANKER · LÄDT 1M-MODUL…
-                          </div>
-                        }
-                      >
-                        <LiveAnkerInset
-                          symbol={symbol}
-                          timeframe={timeframe}
-                          provider={provider}
-                          hostProfile={effectiveHostProfile}
-                          parentCandles1m={timeframe === '1m' ? candles : undefined}
-                          parentIsSynthetic={effectiveDataSource === 'SYNTHETIC'}
-                          onClose={handleCloseLiveAnker}
-                          chartHeightPx={svgViewport.height}
-                        />
-                      </Suspense>
+                      <LiveAnkerInset
+                        symbol={symbol}
+                        timeframe={timeframe}
+                        provider={provider}
+                        hostProfile={effectiveHostProfile}
+                        parentCandles1m={timeframe === '1m' ? candles : undefined}
+                        parentIsSynthetic={effectiveDataSource === 'SYNTHETIC'}
+                        onClose={handleCloseLiveAnker}
+                        chartHeightPx={svgViewport.height}
+                        openPositions={openPaperPositions}
+                        defaultOrderSizeUsd={defaultOrderSizeUsd}
+                        onExecuteOrder={onLiveAnkerOrder}
+                      />
                     </LiveAnkerErrorBoundary>
                   )}
 

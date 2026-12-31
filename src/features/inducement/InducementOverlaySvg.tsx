@@ -38,7 +38,6 @@ export const InducementBackgroundSvg: React.FC<CommonOverlayProps> = ({
   plotRightX,
   plotTopY,
   plotBottomY,
-  onHoverInfo,
 }) => {
   if (!analysis.hasEnoughData || visibleCount <= 0) return null;
 
@@ -46,7 +45,7 @@ export const InducementBackgroundSvg: React.FC<CommonOverlayProps> = ({
   const activePattern = layers.patterns ? analysis.patterns[0] ?? null : null;
 
   return (
-    <g>
+    <g className="pointer-events-none">
       {/* Fibonacci Retracement & Extension Levels + OTE Zone */}
       {fib && (() => {
         const xAnchor = xForIdx(fib.anchorStartIndex, visibleCount);
@@ -81,19 +80,6 @@ export const InducementBackgroundSvg: React.FC<CommonOverlayProps> = ({
                 height={oteH}
                 fill="#38BDF8"
                 fillOpacity={0.075}
-                className="cursor-pointer"
-                onMouseEnter={() =>
-                  onHoverInfo?.({
-                    id: `${fib.id}-ote`,
-                    category: 'FIB',
-                    title: 'Fib OTE (0.618–0.786)',
-                    price: (fib.oteLow + fib.oteHigh) / 2,
-                    status: fib.direction === 'BULLISH' ? 'DISCOUNT' : 'PREMIUM',
-                    direction: fib.direction,
-                    detail: fib.detail,
-                  })
-                }
-                onMouseLeave={() => onHoverInfo?.(null)}
               />
             )}
 
@@ -107,22 +93,7 @@ export const InducementBackgroundSvg: React.FC<CommonOverlayProps> = ({
               const labelX = Math.max(xLineStart + 4, plotRightX - 92);
 
               return (
-                <g
-                  key={`${fib.id}-${lvl.ratio}`}
-                  onMouseEnter={() =>
-                    onHoverInfo?.({
-                      id: `${fib.id}-${lvl.ratio}`,
-                      category: 'FIB',
-                      title: `Fib ${lvl.label}`,
-                      price: lvl.price,
-                      status: isExt ? 'ZIEL' : 'RETRACE',
-                      direction: fib.direction,
-                      detail: `Fibonacci ${lvl.label} bei ${formatCompactPrice(lvl.price)} (${fib.direction === 'BULLISH' ? 'Aufwärtsimpuls' : 'Abwärtsimpuls'}).`,
-                    })
-                  }
-                  onMouseLeave={() => onHoverInfo?.(null)}
-                  className="cursor-pointer"
-                >
+                <g key={`${fib.id}-${lvl.ratio}`}>
                   <line
                     x1={xLineStart}
                     y1={y}
@@ -185,14 +156,13 @@ export const InducementForegroundSvg: React.FC<CommonOverlayProps> = ({
   plotTopY,
   plotBottomY,
   compactMode = false,
-  onHoverInfo,
 }) => {
   if (!analysis.hasEnoughData || visibleCount <= 0) return null;
 
   const fontSize = compactMode ? '7.5' : '8';
 
   return (
-    <g>
+    <g className="pointer-events-none">
       {/* 1. Chart Pattern Neckline, Vertices & Target Marker */}
       {layers.patterns &&
         analysis.patterns.map((pat) => {
@@ -208,22 +178,7 @@ export const InducementForegroundSvg: React.FC<CommonOverlayProps> = ({
             : Math.max(plotTopY + 11, yForPrice(anchorPt.price) - 8);
 
           return (
-            <g
-              key={pat.id}
-              onMouseEnter={() =>
-                onHoverInfo?.({
-                  id: pat.id,
-                  category: 'MUSTER',
-                  title: pat.label,
-                  price: pat.necklinePrice,
-                  status: pat.confirmed ? 'BESTÄTIGT' : 'IN BILDUNG',
-                  direction: pat.direction,
-                  detail: pat.detail,
-                })
-              }
-              onMouseLeave={() => onHoverInfo?.(null)}
-              className="cursor-pointer"
-            >
+            <g key={pat.id}>
               {isYVisible(yNeck, plotTopY, plotBottomY, 2) && (
                 <>
                   <line
@@ -306,22 +261,7 @@ export const InducementForegroundSvg: React.FC<CommonOverlayProps> = ({
           const labelY = Math.max(plotTopY + 10, Math.min(plotBottomY - 4, y + yOffset + stagger));
 
           return (
-            <g
-              key={ev.id}
-              onMouseEnter={() =>
-                onHoverInfo?.({
-                  id: ev.id,
-                  category: 'SMC',
-                  title: ev.label,
-                  price: ev.price,
-                  status: ev.status,
-                  direction: ev.direction,
-                  detail: ev.detail,
-                })
-              }
-              onMouseLeave={() => onHoverInfo?.(null)}
-              className="cursor-pointer"
-            >
+            <g key={ev.id}>
               <line
                 x1={x1}
                 y1={y}
@@ -380,22 +320,7 @@ export const InducementForegroundSvg: React.FC<CommonOverlayProps> = ({
           );
 
           return (
-            <g
-              key={div.id}
-              onMouseEnter={() =>
-                onHoverInfo?.({
-                  id: div.id,
-                  category: 'RSI',
-                  title: div.label,
-                  price: div.pivotBPrice,
-                  status: div.divergenceType === 'REGULAR' ? 'REGULÄR' : 'VERSTECKT',
-                  direction: div.direction,
-                  detail: div.detail,
-                })
-              }
-              onMouseLeave={() => onHoverInfo?.(null)}
-              className="cursor-pointer"
-            >
+            <g key={div.id}>
               <line
                 x1={x1}
                 y1={y1}
@@ -433,22 +358,7 @@ export const InducementForegroundSvg: React.FC<CommonOverlayProps> = ({
           const cy = isBull ? Math.min(plotBottomY - 8, y + 6) : Math.max(plotTopY + 8, y - 6);
 
           return (
-            <g
-              key={bounce.id}
-              onMouseEnter={() =>
-                onHoverInfo?.({
-                  id: bounce.id,
-                  category: 'EMA',
-                  title: bounce.label,
-                  price: bounce.bouncePrice,
-                  status: 'BOUNCE',
-                  direction: bounce.direction,
-                  detail: bounce.detail,
-                })
-              }
-              onMouseLeave={() => onHoverInfo?.(null)}
-              className="cursor-pointer"
-            >
+            <g key={bounce.id}>
               <circle cx={x} cy={cy} r={3.2} fill="#090D14" stroke={color} strokeWidth="1.3" />
               <text
                 x={Math.min(plotRightX - 42, Math.max(plotLeftX + 4, x - 14))}
@@ -477,22 +387,7 @@ export const InducementForegroundSvg: React.FC<CommonOverlayProps> = ({
           const isBelow = yEnd >= yStart;
 
           return (
-            <g
-              key={wick.id}
-              onMouseEnter={() =>
-                onHoverInfo?.({
-                  id: wick.id,
-                  category: 'WICK',
-                  title: wick.label,
-                  price: wick.wickEnd,
-                  status: isRetrace ? 'RETRACING' : 'ADVANCING',
-                  direction: wick.direction,
-                  detail: wick.detail,
-                })
-              }
-              onMouseLeave={() => onHoverInfo?.(null)}
-              className="cursor-pointer"
-            >
+            <g key={wick.id}>
               <line
                 x1={x}
                 y1={yStart}

@@ -422,7 +422,7 @@ export const EquityDrawdownHeatmap: React.FC<EquityDrawdownHeatmapProps> = React
             );
           })}
 
-          {/* Initial Capital Reference Line ($1,000) */}
+          {/* Initial Capital Reference Line */}
           <line
             x1={PAD_L}
             y1={yForEquity(initialCapital)}
@@ -439,7 +439,13 @@ export const EquityDrawdownHeatmap: React.FC<EquityDrawdownHeatmapProps> = React
             fontSize="8"
             fontFamily="JetBrains Mono, monospace"
           >
-            BASE $1K
+            {`BASE $${
+              initialCapital >= 10_000
+                ? `${(initialCapital / 1000).toFixed(initialCapital % 1000 === 0 ? 0 : 1)}K`
+                : Number.isInteger(initialCapital)
+                  ? initialCapital.toLocaleString('en-US')
+                  : initialCapital.toFixed(2)
+            }`}
           </text>
 
           {/* 1. VERTICAL HEATMAP BANDS (Colored columns based on drawdown severity) */}

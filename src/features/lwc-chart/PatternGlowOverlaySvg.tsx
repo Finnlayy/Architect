@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildBuiltinCandlePatterns,
   buildCandleTensor21At,
@@ -9,6 +9,7 @@ import {
 } from '../../shared/candlePatternTensorContracts';
 import type { InducementAnalysisResult } from '../../engine/inducementAnalysis';
 import type { SanitizedBar } from './lwcDataSanitizer';
+import { hitTestPatternTargets, type PatternHitTarget } from './chartOverlayHitTest';
 
 export interface PatternGlowHit {
   id: string;
@@ -41,6 +42,8 @@ interface PatternGlowOverlaySvgProps {
   netScorePct?: number | null;
   /** Reason shown in the hover card when the net cannot score this timeframe. */
   netScoreNote?: string | null;
+  /** Host container for passive hover hit-testing while keeping SVG 100% pointer-events-none. */
+  containerRef?: React.RefObject<HTMLDivElement | null>;
 }
 
 function formatCompactPatternLabel(hit: PatternGlowHit): string {
@@ -402,14 +405,17 @@ export const PatternGlowOverlaySvg: React.FC<PatternGlowOverlaySvgProps> = React
   showHoverCard = true,
   netScorePct = null,
   netScoreNote = null,
+  containerRef,
 }) => {
   const [hoveredHit, setHoveredHit] = useState<{ hit: PatternGlowHit; x: number; y: number } | null>(null);
+  const hoveredIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!showHoverCard && hoveredHit) {
+    if (!showHoverCard && hoveredIdRef.current !== null) {
+      hoveredIdRef.current = null;
       setHoveredHit(null);
     }
-  }, [showHoverCard, hoveredHit]);
+  }, [showHoverCard]);
 
   const hits = useMemo(() => {
     const detected = detectVisiblePatternGlowHits(sourceBars, inducementAnalysis, inducementStartIndex);
@@ -419,12 +425,228 @@ export const PatternGlowOverlaySvg: React.FC<PatternGlowOverlaySvgProps> = React
     );
   }, [sourceBars, inducementAnalysis, inducementStartIndex, netScorePct]);
 
-  if (!hits.length || !displayBars.length || plotW <= 0 || plotH <= 0) {
-    return null;
-  }
-
   const bodyW = Math.max(3, Math.min(24, barSpacing * 0.68));
   const halfBody = bodyW / 2;
+
+  const placedPatterns = useMemo(() => {
+    if (!hits.length || !displayBars.length || plotW <= 0 || plotH <= 0) {
+      return [];
+    }
+
+    const placedBoxes: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+    const badgeH = 12;
+    const entries: Array<{
+      hit: PatternGlowHit;
+      pal: ReturnType<typeof getDirectionPalette>;
+      candles: Array<{
+        g: number;
+        cx: number;
+        topWick: number;
+        botWick: number;
+        topBody: number;
+        botBody: number;
+        bHeight: number;
+      }>;
+      midX: number;
+      dotY: number;
+      labelText: string;
+      badgeLeft: number;
+      badgeTop: number;
+      badgeW: number;
+      badgeH: number;
+      target: PatternHitTarget<PatternGlowHit>;
+    }> = [];
+
+    for (const hit of hits) {
+      const xFirst = xForGlobalIdx(hit.startGlobalIdx);
+      const xLast = xForGlobalIdx(hit.endGlobalIdx);
+      if (xLast < -30 || xFirst > plotW + 30) continue;
+
+      const pal = getDirectionPalette(hit.direction);
+      let groupTop = Infinity;
+      let groupBot = -Infinity;
+      let minCx = Infinity;
+      let maxCx = -Infinity;
+
+      const candles: Array<{
+        g: number;
+        cx: number;
+        topWick: number;
+        botWick: number;
+        topBody: number;
+        botBody: number;
+        bHeight: number;
+      }> = [];
+
+      for (let g = hit.startGlobalIdx; g <= hit.endGlobalIdx; g++) {
+        const bar = displayBars[g];
+        if (!bar) continue;
+        const cx = xForGlobalIdx(g);
+        if (cx < -20 || cx > plotW + 20) continue;
+
+        const yHigh = yForPrice(bar.high);
+        const yLow = yForPrice(bar.low);
+        const yOpen = yForPrice(bar.open);
+        const yClose = yForPrice(bar.close);
+        if (yHigh < -500 || yLow < -500) continue;
+
+        const topWick = Math.min(yHigh, yLow);
+        const botWick = Math.max(yHigh, yLow);
+        const topBody = Math.min(yOpen, yClose);
+        const botBody = Math.max(yOpen, yClose);
+        const bHeight = Math.max(1.5, botBody - topBody);
+
+        if (topWick < groupTop) groupTop = topWick;
+        if (botWick > groupBot) groupBot = botWick;
+        if (cx < minCx) minCx = cx;
+        if (cx > maxCx) maxCx = cx;
+
+        candles.push({ g, cx, topWick, botWick, topBody, botBody, bHeight });
+      }
+
+      if (
+        !candles.length ||
+        !Number.isFinite(groupTop) ||
+        !Number.isFinite(groupBot) ||
+        !Number.isFinite(xFirst) ||
+        !Number.isFinite(xLast)
+      ) {
+        continue;
+      }
+
+      const midX = (xFirst + xLast) / 2;
+      const dotY =
+        hit.direction === 'BEARISH'
+          ? Math.max(8, groupTop - 6)
+          : Math.min(plotH - 8, groupBot + 6);
+      if (!Number.isFinite(midX) || !Number.isFinite(dotY)) continue;
+
+      const labelText = formatCompactPatternLabel(hit);
+      const badgeW = Math.max(36, Math.round(labelText.length * 4.5 + 10));
+      const badgeLeft = Math.max(4, Math.min(plotW - badgeW - 4, Math.round(midX - badgeW / 2)));
+      const prefersAbove = hit.direction === 'BEARISH';
+      let badgeTop = prefersAbove
+        ? Math.max(4, Math.round(dotY - badgeH - 5))
+        : Math.min(plotH - badgeH - 4, Math.round(dotY + 5));
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const overlaps = placedBoxes.some(
+          (b) =>
+            badgeLeft < b.right + 2 &&
+            badgeLeft + badgeW > b.left - 2 &&
+            badgeTop < b.bottom + 2 &&
+            badgeTop + badgeH > b.top - 2
+        );
+        if (!overlaps) break;
+        badgeTop = prefersAbove
+          ? Math.max(4, badgeTop - (badgeH + 2))
+          : Math.min(plotH - badgeH - 4, badgeTop + (badgeH + 2));
+      }
+      const badgeBox = {
+        left: badgeLeft,
+        right: badgeLeft + badgeW,
+        top: badgeTop,
+        bottom: badgeTop + badgeH,
+      };
+      placedBoxes.push(badgeBox);
+
+      const target: PatternHitTarget<PatternGlowHit> = {
+        item: hit,
+        anchorX: midX,
+        anchorY: Math.max(24, groupTop),
+        badgeBox,
+        candleBox: {
+          left: minCx - halfBody,
+          right: maxCx + halfBody,
+          top: groupTop,
+          bottom: groupBot,
+        },
+      };
+
+      entries.push({
+        hit,
+        pal,
+        candles,
+        midX,
+        dotY,
+        labelText,
+        badgeLeft,
+        badgeTop,
+        badgeW,
+        badgeH,
+        target,
+      });
+    }
+
+    return entries;
+  }, [hits, displayBars, plotW, plotH, xForGlobalIdx, yForPrice, halfBody]);
+
+  const targetsRef = useRef<PatternHitTarget<PatternGlowHit>[]>([]);
+  targetsRef.current = placedPatterns.map((p) => p.target);
+  const showHoverCardRef = useRef(showHoverCard);
+  showHoverCardRef.current = showHoverCard;
+  const plotBoundsRef = useRef({ plotW, plotH });
+  plotBoundsRef.current = { plotW, plotH };
+
+  useEffect(() => {
+    const el = containerRef?.current;
+    if (!el) return;
+
+    const clearHover = () => {
+      if (hoveredIdRef.current !== null) {
+        hoveredIdRef.current = null;
+        setHoveredHit(null);
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!showHoverCardRef.current || targetsRef.current.length === 0) {
+        clearHover();
+        return;
+      }
+      if (e.buttons !== 0) {
+        clearHover();
+        return;
+      }
+      if (e.target instanceof Element && e.target.closest('[data-chart-floating]')) {
+        clearHover();
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const { plotW: w, plotH: h } = plotBoundsRef.current;
+      if (x < 0 || y < 0 || x > w || y > h) {
+        clearHover();
+        return;
+      }
+      const matched = hitTestPatternTargets<PatternGlowHit>({ x, y }, targetsRef.current);
+      const nextId = matched?.item.id ?? null;
+      if (nextId !== hoveredIdRef.current) {
+        hoveredIdRef.current = nextId;
+        setHoveredHit(
+          matched ? { hit: matched.item, x: matched.anchorX, y: matched.anchorY } : null
+        );
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button === 0) clearHover();
+    };
+
+    el.addEventListener('pointermove', onPointerMove, { passive: true });
+    el.addEventListener('pointerdown', onPointerDown, { passive: true });
+    el.addEventListener('pointerleave', clearHover, { passive: true });
+    return () => {
+      el.removeEventListener('pointermove', onPointerMove);
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('pointerleave', clearHover);
+    };
+  }, [containerRef]);
+
+  if (!placedPatterns.length || plotW <= 0 || plotH <= 0) {
+    return null;
+  }
 
   return (
     <>
@@ -447,64 +669,33 @@ export const PatternGlowOverlaySvg: React.FC<PatternGlowOverlaySvgProps> = React
           </filter>
         </defs>
 
-        {(() => {
-          const placedBoxes: Array<{ left: number; right: number; top: number; bottom: number }> = [];
-          const badgeH = 12;
+        {placedPatterns.map((entry) => {
+          const { hit, pal, candles, midX, dotY, labelText, badgeLeft, badgeTop, badgeW, badgeH } = entry;
+          const isHovered = hoveredHit?.hit.id === hit.id;
 
-          return hits.map((hit) => {
-            const xFirst = xForGlobalIdx(hit.startGlobalIdx);
-            const xLast = xForGlobalIdx(hit.endGlobalIdx);
-            if (xLast < -30 || xFirst > plotW + 30) return null;
-
-            const pal = getDirectionPalette(hit.direction);
-            const isHovered = hoveredHit?.hit.id === hit.id;
-
-            let groupTop = Infinity;
-            let groupBot = -Infinity;
-
-            const candleEls: React.ReactNode[] = [];
-            for (let g = hit.startGlobalIdx; g <= hit.endGlobalIdx; g++) {
-              const bar = displayBars[g];
-              if (!bar) continue;
-              const cx = xForGlobalIdx(g);
-              if (cx < -20 || cx > plotW + 20) continue;
-
-              const yHigh = yForPrice(bar.high);
-              const yLow = yForPrice(bar.low);
-              const yOpen = yForPrice(bar.open);
-              const yClose = yForPrice(bar.close);
-              if (yHigh < -500 || yLow < -500) continue;
-
-              const topWick = Math.min(yHigh, yLow);
-              const botWick = Math.max(yHigh, yLow);
-              const topBody = Math.min(yOpen, yClose);
-              const botBody = Math.max(yOpen, yClose);
-              const bHeight = Math.max(1.5, botBody - topBody);
-
-              if (topWick < groupTop) groupTop = topWick;
-              if (botWick > groupBot) groupBot = botWick;
-
-              candleEls.push(
-                <g key={`${hit.id}-${g}`}>
+          return (
+            <g key={hit.id} className="pointer-events-none">
+              {candles.map((c) => (
+                <g key={`${hit.id}-${c.g}`}>
                   {/* Upper & lower glowing wicks ONLY (skips candle body fill) */}
-                  {topBody - topWick > 0.5 && (
+                  {c.topBody - c.topWick > 0.5 && (
                     <line
-                      x1={cx}
-                      y1={topWick}
-                      x2={cx}
-                      y2={topBody}
+                      x1={c.cx}
+                      y1={c.topWick}
+                      x2={c.cx}
+                      y2={c.topBody}
                       stroke={pal.wick}
                       strokeWidth={isHovered ? 2.1 : 1.5}
                       strokeLinecap="round"
                       filter="url(#omega-wick-glow)"
                     />
                   )}
-                  {botWick - botBody > 0.5 && (
+                  {c.botWick - c.botBody > 0.5 && (
                     <line
-                      x1={cx}
-                      y1={botBody}
-                      x2={cx}
-                      y2={botWick}
+                      x1={c.cx}
+                      y1={c.botBody}
+                      x2={c.cx}
+                      y2={c.botWick}
                       stroke={pal.wick}
                       strokeWidth={isHovered ? 2.1 : 1.5}
                       strokeLinecap="round"
@@ -513,117 +704,56 @@ export const PatternGlowOverlaySvg: React.FC<PatternGlowOverlaySvgProps> = React
                   )}
                   {/* Razor-thin unfilled body outline (no heavy fill or wash) */}
                   <rect
-                    x={cx - halfBody}
-                    y={topBody}
+                    x={c.cx - halfBody}
+                    y={c.topBody}
                     width={bodyW}
-                    height={bHeight}
+                    height={c.bHeight}
                     fill="transparent"
                     stroke={pal.outline}
                     strokeWidth={isHovered ? 1.35 : 0.9}
                   />
                 </g>
-              );
-            }
+              ))}
 
-            if (
-              !candleEls.length ||
-              !Number.isFinite(groupTop) ||
-              !Number.isFinite(groupBot) ||
-              !Number.isFinite(xFirst) ||
-              !Number.isFinite(xLast)
-            ) {
-              return null;
-            }
+              {/* Single tiny anchor dot indicating the pattern */}
+              <circle
+                cx={midX}
+                cy={dotY}
+                r={isHovered ? 2.8 : 1.9}
+                fill={pal.wick}
+                fillOpacity={isHovered ? 1 : 0.85}
+              />
 
-            const midX = (xFirst + xLast) / 2;
-            const dotY =
-              hit.direction === 'BEARISH'
-                ? Math.max(8, groupTop - 6)
-                : Math.min(plotH - 8, groupBot + 6);
-            if (!Number.isFinite(midX) || !Number.isFinite(dotY)) return null;
-
-            // Compact Name + % mini badge with simple vertical anti-overlap shifting
-            const labelText = formatCompactPatternLabel(hit);
-            const badgeW = Math.max(36, Math.round(labelText.length * 4.5 + 10));
-            const badgeLeft = Math.max(4, Math.min(plotW - badgeW - 4, Math.round(midX - badgeW / 2)));
-            const prefersAbove = hit.direction === 'BEARISH';
-            let badgeTop = prefersAbove
-              ? Math.max(4, Math.round(dotY - badgeH - 5))
-              : Math.min(plotH - badgeH - 4, Math.round(dotY + 5));
-
-            for (let attempt = 0; attempt < 3; attempt++) {
-              const overlaps = placedBoxes.some(
-                (b) =>
-                  badgeLeft < b.right + 2 &&
-                  badgeLeft + badgeW > b.left - 2 &&
-                  badgeTop < b.bottom + 2 &&
-                  badgeTop + badgeH > b.top - 2
-              );
-              if (!overlaps) break;
-              badgeTop = prefersAbove
-                ? Math.max(4, badgeTop - (badgeH + 2))
-                : Math.min(plotH - badgeH - 4, badgeTop + (badgeH + 2));
-            }
-            placedBoxes.push({
-              left: badgeLeft,
-              right: badgeLeft + badgeW,
-              top: badgeTop,
-              bottom: badgeTop + badgeH,
-            });
-
-            return (
-              <g
-                key={hit.id}
-                className="pointer-events-auto cursor-pointer"
-                onMouseEnter={() => {
-                  if (showHoverCard) {
-                    setHoveredHit({ hit, x: midX, y: Math.max(24, groupTop) });
-                  }
-                }}
-                onMouseLeave={() => setHoveredHit((prev) => (prev?.hit.id === hit.id ? null : prev))}
-              >
-                {candleEls}
-
-                {/* Single tiny anchor dot indicating the pattern */}
-                <circle
-                  cx={midX}
-                  cy={dotY}
-                  r={isHovered ? 2.8 : 1.9}
-                  fill={pal.wick}
-                  fillOpacity={isHovered ? 1 : 0.85}
+              {/* Compact Name + % Pattern Snippet (coupled to Patterns toggle) */}
+              <g>
+                <rect
+                  x={badgeLeft}
+                  y={badgeTop}
+                  width={badgeW}
+                  height={badgeH}
+                  rx={1.5}
+                  fill="#07090E"
+                  fillOpacity={isHovered ? 0.96 : 0.84}
+                  stroke={pal.wick}
+                  strokeOpacity={isHovered ? 0.95 : 0.5}
+                  strokeWidth={isHovered ? 0.95 : 0.65}
                 />
-
-                {/* Compact Name + % Pattern Snippet (coupled to Patterns toggle) */}
-                <g pointerEvents="auto">
-                  <rect
-                    x={badgeLeft}
-                    y={badgeTop}
-                    width={badgeW}
-                    height={badgeH}
-                    rx={1.5}
-                    fill="#07090E"
-                    fillOpacity={isHovered ? 0.96 : 0.84}
-                    stroke={pal.wick}
-                    strokeOpacity={isHovered ? 0.95 : 0.5}
-                    strokeWidth={isHovered ? 0.95 : 0.65}
-                  />
-                  <text
-                    x={badgeLeft + badgeW / 2}
-                    y={badgeTop + 8.5}
-                    textAnchor="middle"
-                    fill={pal.wick}
-                    fontSize="7.2"
-                    fontWeight="600"
-                    fontFamily="JetBrains Mono, monospace"
-                    style={{ fontVariantNumeric: 'tabular-nums' }}
-                  >
-                    {labelText}
-                  </text>
-                </g>
+                <text
+                  x={badgeLeft + badgeW / 2}
+                  y={badgeTop + 8.5}
+                  textAnchor="middle"
+                  fill={pal.wick}
+                  fontSize="7.2"
+                  fontWeight="600"
+                  fontFamily="JetBrains Mono, monospace"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                >
+                  {labelText}
+                </text>
               </g>
-            );
-          });
-        })()}
+            </g>
+          );
+        })}
       </svg>
 
       {/* Instant hover detail card for glowing pattern candle (independently toggleable) */}

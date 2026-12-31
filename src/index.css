@@ -351,6 +351,201 @@
   --om-scrollbar-hover: #4F4134;
 }
 
+/* Tidal Grid — deep petrol and crisp mint data grid */
+[data-omega-theme="tidal-grid"] {
+  --om-bg-canvas: #050C0F;
+  --om-bg-deep: #03080A;
+  --om-bg-panel: #09151A;
+  --om-bg-panel-alt: #081217;
+  --om-bg-panel-soft: #0C1B21;
+  --om-bg-surface: #071115;
+  --om-bg-elevated: #102229;
+  --om-bg-hover: #142A33;
+  --om-bg-chip: #18323D;
+  --om-bg-slate: #1E3E4B;
+  --om-border: #18313A;
+  --om-border-mid: #1E3C47;
+  --om-border-subtle: #11242B;
+  --om-border-strong: #234552;
+  --om-text-primary: #E6F5F1;
+  --om-text-secondary: #CFEAE3;
+  --om-text-muted: #88ADA8;
+  --om-text-dim: #658A85;
+  --om-text-faint: #4E706C;
+  --om-accent-primary: #2EE6B8;
+  --om-accent-bull: #2EE6B8;
+  --om-accent-bull-bright: #52F0C8;
+  --om-accent-bull-mint: #89F7DA;
+  --om-accent-bull-tint: #092622;
+  --om-accent-bear: #F06470;
+  --om-accent-bear-alt: #E5525F;
+  --om-accent-bear-soft: #F9A4AC;
+  --om-accent-gold: #F5B942;
+  --om-accent-gold-bright: #FACC6B;
+  --om-accent-orange: #F28B50;
+  --om-accent-info: #38D4E6;
+  --om-accent-violet: #7C8CFF;
+  --om-accent-violet-bright: #A5B0FF;
+  --om-scrollbar-thumb: #1B3944;
+  --om-scrollbar-hover: #2A5463;
+}
+
+/* Ion Pulse — deep night-blue with electric cyan & magenta pulse */
+[data-omega-theme="ion-pulse"] {
+  --om-bg-canvas: #050712;
+  --om-bg-deep: #03050C;
+  --om-bg-panel: #0A1022;
+  --om-bg-panel-alt: #080D1C;
+  --om-bg-panel-soft: #0D142B;
+  --om-bg-surface: #070B18;
+  --om-bg-elevated: #121B36;
+  --om-bg-hover: #162142;
+  --om-bg-chip: #1B284F;
+  --om-bg-slate: #223261;
+  --om-border: #1B294D;
+  --om-border-mid: #233461;
+  --om-border-subtle: #131E3A;
+  --om-border-strong: #293C6E;
+  --om-text-primary: #ECF2FF;
+  --om-text-secondary: #D8E4FF;
+  --om-text-muted: #8FA4CF;
+  --om-text-dim: #6A7FA9;
+  --om-text-faint: #52648A;
+  --om-accent-primary: #00E5FF;
+  --om-accent-bull: #00E5FF;
+  --om-accent-bull-bright: #3CEEFF;
+  --om-accent-bull-mint: #8AF6FF;
+  --om-accent-bull-tint: #082336;
+  --om-accent-bear: #FF3B9A;
+  --om-accent-bear-alt: #F0288A;
+  --om-accent-bear-soft: #FF8AC2;
+  --om-accent-gold: #FBBF24;
+  --om-accent-gold-bright: #FDE047;
+  --om-accent-orange: #FB7185;
+  --om-accent-info: #38BDF8;
+  --om-accent-violet: #C084FC;
+  --om-accent-violet-bright: #D8B4FE;
+  --om-scrollbar-thumb: #1E2E57;
+  --om-scrollbar-hover: #304782;
+}
+
+/* Prism Stack — deep indigo layered panels with violet & amber accents */
+[data-omega-theme="prism-stack"] {
+  --om-bg-canvas: #080612;
+  --om-bg-deep: #05040B;
+  --om-bg-panel: #110D22;
+  --om-bg-panel-alt: #0E0A1D;
+  --om-bg-panel-soft: #15102A;
+  --om-bg-surface: #0C0919;
+  --om-bg-elevated: #1A1434;
+  --om-bg-hover: #211940;
+  --om-bg-chip: #271E4B;
+  --om-bg-slate: #30255C;
+  --om-border: #2A2050;
+  --om-border-mid: #332761;
+  --om-border-subtle: #1D163A;
+  --om-border-strong: #3E3072;
+  --om-text-primary: #F3EEFF;
+  --om-text-secondary: #E4DAFC;
+  --om-text-muted: #A296C6;
+  --om-text-dim: #7D71A1;
+  --om-text-faint: #645985;
+  --om-accent-primary: #A855F7;
+  --om-accent-bull: #34D399;
+  --om-accent-bull-bright: #52E0AE;
+  --om-accent-bull-mint: #86EFC9;
+  --om-accent-bull-tint: #102824;
+  --om-accent-bear: #F472B6;
+  --om-accent-bear-alt: #EC4899;
+  --om-accent-bear-soft: #F9A8D4;
+  --om-accent-gold: #F59E0B;
+  --om-accent-gold-bright: #FBBF24;
+  --om-accent-orange: #FB923C;
+  --om-accent-info: #818CF8;
+  --om-accent-violet: #C084FC;
+  --om-accent-violet-bright: #DDD6FE;
+  --om-scrollbar-thumb: #31255E;
+  --om-scrollbar-hover: #493888;
+}
+
+/* Arbor — neutral graphite & silver with botanical emerald/crimson states */
+[data-omega-theme="arbor"] {
+  --om-bg-canvas: #090A0C;
+  --om-bg-deep: #060708;
+  --om-bg-panel: #111316;
+  --om-bg-panel-alt: #0E1013;
+  --om-bg-panel-soft: #14171B;
+  --om-bg-surface: #0D0F12;
+  --om-bg-elevated: #191C21;
+  --om-bg-hover: #1E2228;
+  --om-bg-chip: #242931;
+  --om-bg-slate: #2C323B;
+  --om-border: #262A32;
+  --om-border-mid: #303540;
+  --om-border-subtle: #1B1E24;
+  --om-border-strong: #393F4B;
+  --om-text-primary: #EEF1F5;
+  --om-text-secondary: #DCE2EA;
+  --om-text-muted: #98A2B0;
+  --om-text-dim: #737D8B;
+  --om-text-faint: #5C6470;
+  --om-accent-primary: #D5DDE6;
+  --om-accent-bull: #22C55E;
+  --om-accent-bull-bright: #4ADE80;
+  --om-accent-bull-mint: #86EFAC;
+  --om-accent-bull-tint: #0E2318;
+  --om-accent-bear: #EF4444;
+  --om-accent-bear-alt: #DC2626;
+  --om-accent-bear-soft: #FCA5A5;
+  --om-accent-gold: #D8A852;
+  --om-accent-gold-bright: #E8C073;
+  --om-accent-orange: #EA580C;
+  --om-accent-info: #94A3B8;
+  --om-accent-violet: #A78BFA;
+  --om-accent-violet-bright: #C4B5FD;
+  --om-scrollbar-thumb: #2C313A;
+  --om-scrollbar-hover: #424956;
+}
+
+/* Lime Flux — deep black-green canvas with electric lime momentum accent */
+[data-omega-theme="lime-flux"] {
+  --om-bg-canvas: #040905;
+  --om-bg-deep: #020603;
+  --om-bg-panel: #0A130B;
+  --om-bg-panel-alt: #081009;
+  --om-bg-panel-soft: #0D180F;
+  --om-bg-surface: #070E08;
+  --om-bg-elevated: #112013;
+  --om-bg-hover: #162918;
+  --om-bg-chip: #1B331E;
+  --om-bg-slate: #224025;
+  --om-border: #1B321D;
+  --om-border-mid: #223E24;
+  --om-border-subtle: #122314;
+  --om-border-strong: #2A4B2C;
+  --om-text-primary: #EDFCE9;
+  --om-text-secondary: #D8F5D2;
+  --om-text-muted: #8CAA8F;
+  --om-text-dim: #68856B;
+  --om-text-faint: #526B54;
+  --om-accent-primary: #A3E635;
+  --om-accent-bull: #A3E635;
+  --om-accent-bull-bright: #BEF264;
+  --om-accent-bull-mint: #D9F99D;
+  --om-accent-bull-tint: #13280E;
+  --om-accent-bear: #F43F5E;
+  --om-accent-bear-alt: #E11D48;
+  --om-accent-bear-soft: #FDA4AF;
+  --om-accent-gold: #FACC15;
+  --om-accent-gold-bright: #FDE047;
+  --om-accent-orange: #FB923C;
+  --om-accent-info: #34D399;
+  --om-accent-violet: #C084FC;
+  --om-accent-violet-bright: #D8B4FE;
+  --om-scrollbar-thumb: #1F3821;
+  --om-scrollbar-hover: #305733;
+}
+
 @layer base {
   body {
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -652,10 +847,11 @@ html[data-omega-theme]:not([data-omega-theme="quant"]) .divide-\[\#141A24\] > :n
 .animate-studio-ticker {
   display: flex;
   width: max-content;
-  animation: studioTickerScroll 42s linear infinite;
+  animation: studioTickerScroll 140s linear infinite;
   will-change: transform;
 }
 
+.animate-studio-ticker:hover,
 .animate-studio-ticker-paused {
   animation-play-state: paused;
 }
@@ -706,6 +902,20 @@ html[data-omega-theme]:not([data-omega-theme="quant"]) .divide-\[\#141A24\] > :n
   will-change: opacity;
 }
 
+@keyframes lwcPredFlow {
+  0% {
+    stroke-dashoffset: 24;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.lwc-pred-flow {
+  animation: lwcPredFlow 1.6s linear infinite;
+  will-change: stroke-dashoffset;
+}
+
 .lwc-fade-enter {
   animation: lwcFadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
   will-change: transform, opacity;
@@ -734,6 +944,7 @@ html[data-omega-theme]:not([data-omega-theme="quant"]) .divide-\[\#141A24\] > :n
 @media (prefers-reduced-motion: reduce) {
   .lwc-live-pulse,
   .lwc-cone-breathe,
+  .lwc-pred-flow,
   .lwc-fade-enter,
   .ob-wall-flash {
     animation: none !important;

@@ -16,6 +16,11 @@ import {
   TimeframeId,
 } from '../types/terminal';
 import { runMonteCarloDrawdown } from '../engine/quantStrategyEngine';
+import {
+  extractAvailablePlotNames,
+  resolveIndicatorSignalMapping,
+  simulateIndicatorSignalBacktest,
+} from './features/backtest-pine/pineIndicatorEngine';
 
 const PINE_TIMEOUT_MS = 60_000;
 
@@ -430,6 +435,38 @@ export async function runPineBacktest(
     loadSymbol,
     now,
   });
+
+  const availablePlots = extractAvailablePlotNames(raw.plots);
+  if (raw.kind === 'indicator' && strategy.pineExecutionMode !== 'PINETS_BROKER') {
+    const resolvedMapping = resolveIndicatorSignalMapping(availablePlots, strategy.pineSignalMapping);
+    if (resolvedMapping) {
+      const sim = simulateIndicatorSignalBacktest(
+        strategy,
+        candles,
+        raw.plots,
+        resolvedMapping,
+        provider,
+        symbol
+      );
+      return {
+        ...sim,
+        pine: {
+          title: raw.title || strategy.name,
+          kind: raw.kind,
+          overlay: raw.overlay,
+          ...buildPlots(raw),
+          inputs: raw.inputs,
+          warnings: raw.warnings,
+          tables: buildTables(raw),
+          openTrades: 0,
+          executionMode: 'INDICATOR_SIGNAL_ENGINE',
+          availablePlots,
+          resolvedSignalMapping: resolvedMapping,
+        },
+      };
+    }
+  }
+
   const initialCapital = raw.strategy?.initialCapital ?? strategy.initialCapital;
   const lastBar = candles[candles.length - 1];
   const rows = [
@@ -595,6 +632,14 @@ export async function runPineBacktest(
     .sort((a, b) => b.timestamp - a.timestamp)
     .slice(0, 120);
 
+  const warnings =
+    raw.kind === 'indicator' && availablePlots.length > 0 && strategy.pineExecutionMode !== 'PINETS_BROKER'
+      ? [
+          ...raw.warnings,
+          'Indikator ohne erkannte Signal-Plots (0 Trades). Wähle im Signal-Mapping Long-/Short-Plots aus.',
+        ]
+      : raw.warnings;
+
   return {
     trades: trades.reverse(),
     pipelineEvents,
@@ -606,9 +651,11 @@ export async function runPineBacktest(
       overlay: raw.overlay,
       ...buildPlots(raw),
       inputs: raw.inputs,
-      warnings: raw.warnings,
+      warnings,
       tables: buildTables(raw),
       openTrades: raw.strategy?.open.length ?? 0,
+      executionMode: 'PINETS_BROKER',
+      availablePlots,
     },
   };
 }

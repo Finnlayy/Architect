@@ -462,23 +462,33 @@ export function detectActiveOrderBlocks(
  */
 export function buildOrderbookHeatmapBands(
   liveOrderbook: OrderbookData | null | undefined,
-  priceMin: number,
-  priceMax: number
+  priceMin?: number,
+  priceMax?: number
 ): OrderbookHeatmapBand[] {
   if (!liveOrderbook || !liveOrderbook.bids?.length || !liveOrderbook.asks?.length) {
     return [];
   }
 
-  const MAX_PER_SIDE = 48;
+  const MAX_PER_SIDE = 100;
+  const hasRangeFilter =
+    typeof priceMin === 'number' &&
+    typeof priceMax === 'number' &&
+    Number.isFinite(priceMin) &&
+    Number.isFinite(priceMax) &&
+    priceMax > priceMin;
+
+  const inRange = (price: number) =>
+    Number.isFinite(price) && price > 0 && (!hasRangeFilter || (price >= priceMin && price <= priceMax));
+
   const bids: Array<{ entry: OrderbookEntry; side: 'BID' }> = [];
   for (const b of liveOrderbook.bids) {
-    if (b.price >= priceMin && b.price <= priceMax && b.size > 0) {
+    if (inRange(b.price) && b.size > 0) {
       bids.push({ entry: b, side: 'BID' });
     }
   }
   const asks: Array<{ entry: OrderbookEntry; side: 'ASK' }> = [];
   for (const a of liveOrderbook.asks) {
-    if (a.price >= priceMin && a.price <= priceMax && a.size > 0) {
+    if (inRange(a.price) && a.size > 0) {
       asks.push({ entry: a, side: 'ASK' });
     }
   }

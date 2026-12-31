@@ -4,6 +4,9 @@ export type LiveAnkerSizeMode = 'full' | 'mini';
 
 export const LIVE_ANKER_HORIZONS: readonly LiveAnkerHorizonMinutes[] = [1, 3, 5, 10, 15];
 export const LIVE_ANKER_VISIBLE_CANDLES = 20;
+export const LIVE_ANKER_ZOOM_STEPS: readonly number[] = [
+  5, 7, 10, 13, 16, 20, 25, 30, 40, 50, 65, 80, 100, 130, 165, 200, 240,
+];
 export const LIVE_ANKER_WARMUP_TARGET = 250;
 export const LIVE_ANKER_MIN_WARMUP_BARS = 35;
 export const LIVE_ANKER_ALGORITHM_VERSION = 'la-quant-v2.0.0';
@@ -184,6 +187,7 @@ export interface LiveAnkerPreferencesV2 {
   enabledByProfile: Record<LiveAnkerHostProfile, boolean>;
   horizon: LiveAnkerHorizonMinutes;
   sizeMode: LiveAnkerSizeMode;
+  visibleCandles: number;
   showFactorDetails: boolean;
   showHealthInspector: boolean;
 }

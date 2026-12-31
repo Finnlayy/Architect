@@ -36,6 +36,7 @@ import {
   toSpokenAssetName,
   toSpokenVenuePhrase,
 } from '../utils/spokenMarketNames.ts';
+import { getActiveProviderOAuthToken } from './features/oauth/oauthProviderRegistry.ts';
 
 const GEMINI_MODEL = 'gemini-4-hydrogen';
 export const KEY_TAKEAWAY_INTERVAL_MS = 30 * 60 * 1000;
@@ -697,7 +698,10 @@ export function disconnectYoutubeLiveChat(): StudioLiveChatState {
   return getStudioChatState();
 }
 
-export async function connectYoutubeLiveChat(rawUrlOrId: unknown): Promise<StudioLiveChatState> {
+export async function connectYoutubeLiveChat(
+  rawUrlOrId: unknown,
+  oauthAccessToken?: string | null
+): Promise<StudioLiveChatState> {
   const videoId = extractYoutubeVideoId(String(rawUrlOrId || ''));
   if (!videoId) {
     throw new Error('Ungültige YouTube Live URL oder Video-ID (erwartet 11-stellige ID oder Watch/Live-Link).');
@@ -711,13 +715,23 @@ export async function connectYoutubeLiveChat(rawUrlOrId: unknown): Promise<Studi
   youtubeContinuation = null;
   pollError = null;
 
+  const ytOAuthToken = (oauthAccessToken || getActiveProviderOAuthToken('youtube') || '').trim();
   const ytApiKey = (process.env.YOUTUBE_API_KEY || '').trim();
-  if (ytApiKey) {
+  if (ytOAuthToken || ytApiKey) {
     try {
-      const apiUrl = `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(
-        videoId
-      )}&key=${encodeURIComponent(ytApiKey)}`;
-      const res = await fetch(apiUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      const apiUrl = ytOAuthToken
+        ? `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(
+            videoId
+          )}`
+        : `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails,snippet&id=${encodeURIComponent(
+            videoId
+          )}&key=${encodeURIComponent(ytApiKey)}`;
+      const res = await fetch(apiUrl, {
+        headers: ytOAuthToken
+          ? { Authorization: `Bearer ${ytOAuthToken}`, Accept: 'application/json' }
+          : { Accept: 'application/json' },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
       if (res.ok) {
         const data: any = await res.json();
         const item = data?.items?.[0];
@@ -729,7 +743,7 @@ export async function connectYoutubeLiveChat(rawUrlOrId: unknown): Promise<Studi
           youtubeConnected = true;
           youtubeMode = 'DATA_API';
           youtubeActiveLiveChatId = liveChatId;
-          await pollYoutubeLiveChat();
+          await pollYoutubeLiveChat(ytOAuthToken || undefined);
           return getStudioChatState();
         }
       }
@@ -802,20 +816,29 @@ function ingestYoutubeMessage(id: string, author: string, text: string, ts?: num
   });
 }
 
-export async function pollYoutubeLiveChat(): Promise<void> {
+export async function pollYoutubeLiveChat(oauthAccessToken?: string | null): Promise<void> {
   if (!youtubeConnected || !youtubeVideoId) return;
   lastPollAt = Date.now();
 
+  const ytOAuthToken = (oauthAccessToken || getActiveProviderOAuthToken('youtube') || '').trim();
   const ytApiKey = (process.env.YOUTUBE_API_KEY || '').trim();
-  if (youtubeMode === 'DATA_API' && youtubeActiveLiveChatId && ytApiKey) {
+  if (youtubeMode === 'DATA_API' && youtubeActiveLiveChatId && (ytOAuthToken || ytApiKey)) {
     try {
       let url = `https://www.googleapis.com/youtube/v3/liveChat/messages?liveChatId=${encodeURIComponent(
         youtubeActiveLiveChatId
-      )}&part=snippet,authorDetails&maxResults=40&key=${encodeURIComponent(ytApiKey)}`;
+      )}&part=snippet,authorDetails&maxResults=40`;
+      if (!ytOAuthToken && ytApiKey) {
+        url += `&key=${encodeURIComponent(ytApiKey)}`;
+      }
       if (youtubeNextPageToken) {
         url += `&pageToken=${encodeURIComponent(youtubeNextPageToken)}`;
       }
-      const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      const res = await fetch(url, {
+        headers: ytOAuthToken
+          ? { Authorization: `Bearer ${ytOAuthToken}`, Accept: 'application/json' }
+          : { Accept: 'application/json' },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
       if (!res.ok) {
         pollError = `YouTube Data API HTTP ${res.status}`;
         return;

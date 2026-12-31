@@ -94,6 +94,8 @@ export interface StrategyDefinition {
   leverage: number; // e.g., 5x
   feePct: number; // e.g., 0.05%
   slippageBps: number; // e.g., 2.0 bps
+  fundingRateBpsPer8h?: number; // Optional perpetual funding stress rate (bps per 8h on notional, default 0)
+  instrumentType?: 'SPOT' | 'PERP';
   slAtrMult: number; // e.g., 1.8x ATR
   tpRMultiple: number; // e.g., 2.5R
   exitMode: ExitModeId;
@@ -102,7 +104,70 @@ export interface StrategyDefinition {
   pineSource?: string;
   /** Overrides for the script's input.*() values, keyed by input id. */
   pineInputs?: Record<string, PineInputValue>;
+  /** Relative path inside the managed .pine strategies folder when imported from disk. */
+  pineFilePath?: string;
+  /** SHA-256 content hash of the imported .pine file for manual sync detection. */
+  pineFileHash?: string;
+  /** Controls whether indicator() plots are simulated via the OMEGA fill engine. */
+  pineExecutionMode?: PineExecutionMode;
+  /** Optional explicit plot-title mapping for indicator() signal simulation. */
+  pineSignalMapping?: PineIndicatorSignalMapping;
   updatedAt: number;
+}
+
+export type PineExecutionMode = 'AUTO' | 'PINETS_BROKER' | 'INDICATOR_SIGNAL_ENGINE';
+
+export interface PineIndicatorSignalMapping {
+  longPlot?: string;
+  shortPlot?: string;
+  exitLongPlot?: string;
+  exitShortPlot?: string;
+}
+
+export interface PineLibraryFile {
+  fileName: string;
+  relativePath: string;
+  title: string;
+  kind: 'strategy' | 'indicator' | 'unknown';
+  pineVersion: number | null;
+  sizeBytes: number;
+  updatedAt: number;
+  hash: string;
+  inputCount: number;
+}
+
+export interface PineLibraryScanResponse {
+  directory: string;
+  scannedAt: number;
+  files: PineLibraryFile[];
+}
+
+export interface PineBatchRow {
+  relativePath: string;
+  fileName: string;
+  title: string;
+  kind: 'strategy' | 'indicator' | 'unknown';
+  executionMode?: 'PINETS_BROKER' | 'INDICATOR_SIGNAL_ENGINE';
+  status: 'OK' | 'ERROR';
+  error?: string;
+  durationMs: number;
+  tradesCount: number;
+  metrics?: BacktestPerformanceMetrics;
+}
+
+export interface PineBatchJob {
+  id: string;
+  status: 'RUNNING' | 'DONE' | 'CANCELLED' | 'FAILED';
+  symbol: string;
+  timeframe: TimeframeId;
+  startedAt: number;
+  finishedAt?: number;
+  done: number;
+  total: number;
+  currentFile?: string;
+  candles: { from: number; to: number; count: number };
+  rows: PineBatchRow[];
+  error?: string;
 }
 
 export type PineInputValue = string | number | boolean;
@@ -172,6 +237,9 @@ export interface PineRunInfo {
   warnings: string[];
   tables?: PineTable[];
   openTrades: number;
+  executionMode?: 'PINETS_BROKER' | 'INDICATOR_SIGNAL_ENGINE';
+  availablePlots?: string[];
+  resolvedSignalMapping?: PineIndicatorSignalMapping;
 }
 
 export interface PineLiveTrade {
@@ -217,12 +285,13 @@ export interface BacktestTrade {
   grossPnlUsd: number;
   feeUsd: number;
   slippageUsd: number;
+  fundingUsd?: number;
   netPnlUsd: number;
   returnPct: number;
   rMultiple: number;
   mfePct: number;
   maePct: number;
-  exitReason: 'TP' | 'SL' | 'TRAIL' | 'EARLY_OPP' | 'END_OF_DATA' | 'SIGNAL';
+  exitReason: 'TP' | 'SL' | 'TRAIL' | 'EARLY_OPP' | 'END_OF_DATA' | 'FOLD_END' | 'SIGNAL';
   reasonDetail: string;
   cosPhiAtEntry: number;
   concurrentSlot: number; // 1..20
@@ -381,6 +450,8 @@ export interface OptimizerParamSpaceBound {
   max: number;
   step: number;
   defaultValue: number;
+  locked?: boolean;
+  fixedValue?: number;
 }
 
 export interface OptimizerAlgoResult {

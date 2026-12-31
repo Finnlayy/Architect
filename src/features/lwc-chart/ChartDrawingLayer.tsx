@@ -18,6 +18,9 @@ import {
 } from './drawingGeometry';
 import { setDrawings, useDrawings } from './drawingStore';
 import { hitShape, labelBox, shapeOf, type DrawingShape, type ShapeContext } from './drawingShapes';
+import { isShortClick, resolveDrawingPointerDown } from './chartOverlayHitTest';
+import type { DrawnPositionStrategySeed } from '../strategy-builder/chartRuleEngine';
+import type { TimeframeId as Timeframe } from '../../types/terminal';
 
 const HANDLE_REACH = 8;
 const FREEHAND_STEP = 4;
@@ -34,6 +37,8 @@ export interface ChartDrawingControls {
   stamp: DrawingStampKind;
   /** Called after a finished drawing, unless the tool stays active. */
   onToolDone: () => void;
+  /** Optional Draw-to-Strategy callback when user converts a drawn Long/Short position into a strategy. */
+  onSavePositionAsStrategy?: (seed: DrawnPositionStrategySeed) => void;
 }
 
 interface ChartDrawingLayerProps extends ChartDrawingControls {
@@ -256,10 +261,12 @@ export const ChartDrawingLayer: React.FC<ChartDrawingLayerProps> = (props) => {
   const isCanvas = (t: EventTarget | null) => t instanceof Element && Boolean(t.closest('[data-lwc-pane]'));
   const armed = !tool.startsWith('cursor_');
   const blocked = useRef(false);
+  const pendingSelectRef = useRef<{ start: Pt; targetId: string | null } | null>(null);
 
   const on = {
     down: (e: PointerEvent) => {
       blocked.current = false;
+      pendingSelectRef.current = null;
       if (e.button !== 0 || isUi(e.target)) return;
       const q = local(e);
       if (!inPlot(q)) return;
@@ -284,24 +291,42 @@ export const ChartDrawingLayer: React.FC<ChartDrawingLayerProps> = (props) => {
         return setDraft({ tool, anchors, start: q, last: q, freehand });
       }
       const hit = pick(q, isCanvas(e.target));
-      setSelectedId(hit?.d.id ?? null);
-      if (!hit || flags.drawingsLocked || hit.d.locked) return;
-      const from = anchorAt(q, false);
-      if (!from) return;
-      stop();
-      setDrag({
-        id: hit.d.id,
-        start: q,
-        moved: false,
-        handle: hit.handle,
-        from,
-        fromLogical: timeToLogical(times, stepSec, from.timeSec),
-        original: hit.d.anchors,
-        anchors: hit.d.anchors,
+      const action = resolveDrawingPointerDown({
+        armed: false,
+        hit: hit ? { id: hit.d.id, locked: Boolean(hit.d.locked), handle: hit.handle } : null,
+        selectedId,
+        drawingsLocked: flags.drawingsLocked,
       });
+
+      if (action === 'DRAG_SELECTED' && hit) {
+        const from = anchorAt(q, false);
+        if (!from) return;
+        stop();
+        setDrag({
+          id: hit.d.id,
+          start: q,
+          moved: false,
+          handle: hit.handle,
+          from,
+          fromLogical: timeToLogical(times, stepSec, from.timeSec),
+          original: hit.d.anchors,
+          anchors: hit.d.anchors,
+        });
+        return;
+      }
+
+      // Pass straight through to Layer 1 (chart panning): select/deselect only on short click (<5px)
+      if (action === 'PASS_THROUGH_SELECT_ON_CLICK' && hit) {
+        pendingSelectRef.current = { start: q, targetId: hit.d.id };
+      } else if (action === 'PASS_THROUGH_DESELECT') {
+        pendingSelectRef.current = { start: q, targetId: null };
+      }
     },
     move: (e: PointerEvent) => {
       const q = local(e);
+      if (pendingSelectRef.current && !isShortClick(pendingSelectRef.current.start, q)) {
+        pendingSelectRef.current = null;
+      }
       if (drag) {
         const d = drawings.find((x) => x.id === drag.id);
         const moved = drag.moved || Math.hypot(q.x - drag.start.x, q.y - drag.start.y) >= 3;
@@ -321,8 +346,16 @@ export const ChartDrawingLayer: React.FC<ChartDrawingLayerProps> = (props) => {
       }
       const el = containerRef.current;
       if (!el || armed) return;
-      const over = !isUi(e.target) && el.contains(e.target as Node) && inPlot(q) && pick(q, isCanvas(e.target));
-      el.toggleAttribute('data-over-drawing', Boolean(over));
+      const hit = !isUi(e.target) && el.contains(e.target as Node) && inPlot(q) ? pick(q, isCanvas(e.target)) : null;
+      const canDragHere =
+        Boolean(hit) &&
+        resolveDrawingPointerDown({
+          armed: false,
+          hit: hit ? { id: hit.d.id, locked: Boolean(hit.d.locked), handle: hit.handle } : null,
+          selectedId,
+          drawingsLocked: flags.drawingsLocked,
+        }) === 'DRAG_SELECTED';
+      el.toggleAttribute('data-over-drawing', canDragHere);
     },
     up: (e: PointerEvent) => {
       if (drag) {
@@ -332,6 +365,13 @@ export const ChartDrawingLayer: React.FC<ChartDrawingLayerProps> = (props) => {
           setDrawings(symbol, (old) => old.map((x) => (x.id === d.id ? { ...x, anchors } : x)));
         }
         return setDrag(null);
+      }
+      if (pendingSelectRef.current) {
+        const pending = pendingSelectRef.current;
+        pendingSelectRef.current = null;
+        if (isShortClick(pending.start, local(e))) {
+          setSelectedId(pending.targetId);
+        }
       }
       if (!draft) return;
       if (draft.freehand) {
@@ -412,6 +452,7 @@ export const ChartDrawingLayer: React.FC<ChartDrawingLayerProps> = (props) => {
 
   // Another tool or symbol: drop what was started
   useEffect(() => {
+    pendingSelectRef.current = null;
     setDraft(null);
     setDrag(null);
     setEditing(null);
@@ -433,6 +474,25 @@ export const ChartDrawingLayer: React.FC<ChartDrawingLayerProps> = (props) => {
   const preview =
     draft && shapeOf({ toolId: draft.tool, anchors: draft.hover ? [...draft.anchors, draft.hover] : draft.anchors }, ctx);
   const editAt = editing && ctx.toPt(editing.anchors[editing.anchors.length - 1]);
+
+  // Draw-to-Strategy floating CTA when a Long/Short position drawing is selected
+  const selectedPosition = useMemo(() => {
+    if (!selectedId || !props.onSavePositionAsStrategy || editing) return null;
+    const found = shown.find(({ d }) => d.id === selectedId && isPosition(d.toolId));
+    if (!found) return null;
+    const anchors = anchorsOf(found.d);
+    if (anchors.length < 3) return null;
+    const [entry, target, stop] = anchors;
+    const pt = ctx.toPt(entry);
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return null;
+    return {
+      drawing: found.d,
+      entry,
+      target,
+      stop,
+      pt,
+    };
+  }, [selectedId, props.onSavePositionAsStrategy, editing, shown, drag]);
 
   return (
     <>
@@ -459,6 +519,33 @@ export const ChartDrawingLayer: React.FC<ChartDrawingLayerProps> = (props) => {
           </g>
         )}
       </svg>
+      {selectedPosition && props.onSavePositionAsStrategy && (
+        <button
+          type="button"
+          data-chart-floating
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onSavePositionAsStrategy?.({
+              drawingId: selectedPosition.drawing.id,
+              direction: selectedPosition.drawing.toolId === 'position_long' ? 'Long' : 'Short',
+              entryPrice: selectedPosition.entry.price,
+              targetPrice: selectedPosition.target.price,
+              stopPrice: selectedPosition.stop.price,
+              anchorTimeSec: selectedPosition.entry.timeSec,
+              symbol,
+              timeframe: props.timeframe as Timeframe,
+            });
+          }}
+          className="absolute z-40 px-2 py-1 bg-[#0C1017] hover:bg-[#00E5FF] text-[#00E5FF] hover:text-[#07090E] border border-[#00E5FF]/80 text-[10px] font-mono font-semibold whitespace-nowrap shadow-lg cursor-pointer transition-colors"
+          style={{
+            left: Math.max(8, Math.min(plotW - 168, selectedPosition.pt.x + 12)),
+            top: Math.max(8, Math.min(plotH - 30, selectedPosition.pt.y - 30)),
+          }}
+        >
+          Als Strategie speichern
+        </button>
+      )}
       {editing && editAt && (
         <input
           data-chart-floating

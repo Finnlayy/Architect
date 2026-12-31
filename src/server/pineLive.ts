@@ -21,8 +21,12 @@ import {
   type StrategyPaperBook,
 } from './redisPaperLake';
 
+import type { PionexStrategySignalPayload } from '../types/pionexExecution';
+
 /**
- * Paper-only execution of Pine strategies and of the built-in logic with the settings from the form. There is no path from here to a real order.
+ * Closed-candle execution of Pine strategies and of the built-in logic with the settings from the form.
+ * Paper bookkeeping stays authoritative; optional signal listeners (e.g. explicitly armed Pionex strategy execution)
+ * receive deterministic OPEN/CLOSE events on newly closed candles only.
  *
  * A session keeps its own closed candles, so every run starts at the same bar and past signals cannot
  * change. Its trades and the paper book are both derived from that run. Repeating a run, or restarting
@@ -32,6 +36,67 @@ import {
 const STORE_PATH = path.resolve(process.cwd(), '.omega_pine_live.json');
 const MAX_CANDLES = 10_000;
 const LIVE_TIMEOUT_MS = 120_000;
+
+export type PineLiveSignalListener = (signal: PionexStrategySignalPayload) => void | Promise<unknown>;
+const signalListeners = new Set<PineLiveSignalListener>();
+
+export function registerPineLiveSignalListener(listener: PineLiveSignalListener): () => void {
+  signalListeners.add(listener);
+  return () => {
+    signalListeners.delete(listener);
+  };
+}
+
+function emitTradeTransitions(
+  s: StoredSession,
+  prevTrades: PineLiveTrade[],
+  nextTrades: PineLiveTrade[],
+  fallbackPrice: number
+): void {
+  if (!signalListeners.size) return;
+  const prevByKey = new Map(prevTrades.map((t) => [t.key, t]));
+  const events: PionexStrategySignalPayload[] = [];
+
+  for (const t of nextTrades) {
+    const prev = prevByKey.get(t.key);
+    if (!prev) {
+      events.push({
+        signalId: `pine_${s.strategyId}_${t.key}_OPEN`,
+        strategyId: s.strategyId,
+        symbol: s.symbol,
+        kind: 'OPEN',
+        side: t.side === 'LONG' ? 'BUY' : 'SELL',
+        referencePrice: t.entryPrice || fallbackPrice,
+        reduceOnly: false,
+        barTimeMs: t.entryTime,
+      });
+    }
+    if (t.exitTime !== undefined && (!prev || prev.exitTime === undefined)) {
+      events.push({
+        signalId: `pine_${s.strategyId}_${t.key}_CLOSE`,
+        strategyId: s.strategyId,
+        symbol: s.symbol,
+        kind: 'CLOSE',
+        side: t.side === 'LONG' ? 'SELL' : 'BUY',
+        referencePrice: t.exitPrice || fallbackPrice,
+        reduceOnly: true,
+        barTimeMs: t.exitTime,
+      });
+    }
+  }
+
+  for (const evt of events) {
+    for (const listener of signalListeners) {
+      try {
+        Promise.resolve(listener(evt)).catch((err) => {
+          console.error('[PineLive Signal Listener] Error:', err?.message || err);
+        });
+      } catch (err: any) {
+        console.error('[PineLive Signal Listener] Sync error:', err?.message || err);
+      }
+    }
+  }
+}
 
 export interface StoredSession extends PineLiveSession {
   /** Empty for the built-in logic, which runs with the settings saved in `builtin`. */
@@ -358,8 +423,10 @@ export async function tickSession(s: StoredSession, fetchCandles: FetchCandles, 
     loadSymbol: symbolLoader(s.timeframe, fetchCandles, s.symbolBars, symbolBars),
   });
   if (!s.running) return false; // stopped while the script was running
+  const prevTrades = s.trades.map((t) => ({ ...t }));
   s.lastPrice = forming.close; // also the closing price if applyRun stops the session
   applyRun(s, raw);
+  emitTradeTransitions(s, prevTrades, s.trades, forming.close);
   s.equity = raw.strategy?.equity;
   s.candles = candles;
   s.symbolBars = symbolBars;

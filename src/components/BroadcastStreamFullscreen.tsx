@@ -2044,6 +2044,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
               </div>
               <div className="flex-1 overflow-hidden relative h-full flex items-center">
                 <div
+                  style={{ animationDuration: `${Math.max(115, tickerEntries.length * 12)}s` }}
                   className={`animate-studio-ticker font-mono tabular-nums text-[11px] ${
                     tickerPaused ? 'animate-studio-ticker-paused' : ''
                   }`}

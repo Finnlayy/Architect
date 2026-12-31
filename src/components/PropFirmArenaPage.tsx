@@ -925,20 +925,9 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
   // SPOTWARE cTRADER OPEN API v2.0 HANDLERS (ISOLATED & PRIORITY OVER PAPER)
   // ============================================================================
 
-  const isTrustedOAuthOrigin = useCallback(
-    (origin: string): boolean => {
-      if (typeof window === 'undefined' || !origin) return false;
-      if (origin === window.location.origin) return true;
-      try {
-        const activeUrl = ctraderStatus?.callbackUrls?.active;
-        if (activeUrl && origin === new URL(activeUrl).origin) return true;
-      } catch {
-        // ignore invalid URL
-      }
-      return false;
-    },
-    [ctraderStatus?.callbackUrls?.active]
-  );
+  const isTrustedOAuthOrigin = useCallback((origin: string): boolean => {
+    return typeof window !== 'undefined' && origin === window.location.origin;
+  }, []);
 
   const handleConnectCtraderOAuth = async () => {
     setCtraderBusy(true);
@@ -960,6 +949,7 @@ export const PropFirmArenaPage: React.FC<PropFirmArenaPageProps> = ({
 
       const onMsg = (event: MessageEvent) => {
         if (!isTrustedOAuthOrigin(event.origin)) return;
+        if (event.source !== popup) return;
         if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
           cleanup();
           setCtraderBusy(false);
