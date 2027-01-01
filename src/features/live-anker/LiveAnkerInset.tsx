@@ -98,7 +98,8 @@ export interface LiveAnkerInsetProps {
   chartHeightPx: number;
   openPositions?: readonly LiveAnkerOpenPosition[];
   defaultOrderSizeUsd?: number;
-  onExecuteOrder?: (req: LiveAnkerOrderRequest) => Promise<void> | void;
+  /** Answers false when the order was refused. */
+  onExecuteOrder?: (req: LiveAnkerOrderRequest) => Promise<boolean | void> | void;
 }
 
 const ORDER_SIZE_PRESETS = [1, 2, 3.5, 10, 25, 50, 100] as const;
@@ -449,8 +450,8 @@ export const LiveAnkerInset: React.FC<LiveAnkerInsetProps> = ({
       if (!onExecuteOrder || orderBusy) return;
       setOrderBusy(true);
       try {
-        await onExecuteOrder(req);
-        showFeedback(successLabel, tone);
+        if ((await onExecuteOrder(req)) === false) showFeedback('Order abgelehnt', 'bear');
+        else showFeedback(successLabel, tone);
       } catch {
         showFeedback('Order fehlgeschlagen', 'bear');
       } finally {

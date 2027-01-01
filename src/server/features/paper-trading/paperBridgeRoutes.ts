@@ -5,7 +5,9 @@ import {
   getOrCreateStrategyPaperBook,
   getRedisLakeMeta,
   listAllStrategyPaperBooks,
+  listClosedPaperTrades,
   PAPER_BOOK_DEFAULT_CAPITAL,
+  paperStoreProblem,
   resetStrategyPaperBook,
   sanitizeStrategyId,
   setStrategyPaperBracket,
@@ -21,6 +23,7 @@ import {
   resolveStrategyIdInput,
 } from '../kraken-cli/cliState.ts';
 import {
+  markPositionToMarket,
   paperExecutionBridge,
   stopPineLiveAtMarket,
   syncStrategyBookWithMarket,
@@ -172,6 +175,40 @@ export function registerPaperBridgeRoutes(app: Express): void {
       res.status(500).json({
         error: err?.message || 'Separate Paper Ledgers konnten nicht geladen werden.',
       });
+    }
+  });
+
+  // Open positions and closed trades of every book, for the position bar and the trade history
+  app.get('/api/kraken/cli/paper-bridge/trades', async (_req: Request, res: Response) => {
+    try {
+      const names = new Map(
+        loadPersistentStrategyStore().strategies.map((s) => [sanitizeStrategyId(s.id), s.name])
+      );
+      const nameOf = (sid: string) => names.get(sid) || sid;
+      const openPositions = listAllStrategyPaperBooks()
+        .flatMap((book) =>
+          book.positions
+            .filter((p) => p.vol > 0)
+            .map((p) => {
+              const pos = { ...p };
+              markPositionToMarket(pos);
+              return {
+                ...pos,
+                side: pos.side || (pos.type === 'sell' ? 'SHORT' : 'LONG'),
+                strategyId: book.strategyId,
+                strategyName: nameOf(book.strategyId),
+                bracket: book.brackets?.[pos.pair] || null,
+              };
+            })
+        )
+        .sort((a, b) => (b.opened_at || 0) - (a.opened_at || 0));
+      const closedTrades = (await listClosedPaperTrades()).map((t) => ({
+        ...t,
+        strategyName: nameOf(t.strategyId),
+      }));
+      res.json({ openPositions, closedTrades, storeProblem: paperStoreProblem() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Trades konnten nicht geladen werden.' });
     }
   });
 

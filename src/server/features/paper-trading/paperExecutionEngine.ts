@@ -176,7 +176,8 @@ export function closePaperPosition(
   pos: StrategyPaperBook['positions'][number],
   vol: number,
   price: number,
-  txid: string
+  txid: string,
+  reason = 'MANUELL'
 ): { vol: number; cost: number; fee: number } {
   const isShort = pos.type === 'sell' || pos.side === 'SHORT';
   const isLeveraged = (pos.leverage ?? 1) > 1;
@@ -189,6 +190,8 @@ export function closePaperPosition(
   book.cash = Number((book.cash + credit - fee).toFixed(2));
   book.realized_pnl = Number((book.realized_pnl + gross - fee).toFixed(2));
 
+  const entryValue = pos.cost * share;
+  const realized = Number((gross - fee).toFixed(2));
   const remaining = Number((pos.vol - vol).toPrecision(12));
   if (remaining <= pos.vol * 1e-6) {
     book.positions = book.positions.filter((p) => p !== pos);
@@ -211,10 +214,28 @@ export function closePaperPosition(
     vol,
     cost: proceeds,
     fee,
+    leverage: pos.leverage,
     status: 'filled',
+    closed: {
+      side: isShort ? 'SHORT' : 'LONG',
+      entry_price: pos.entry_price,
+      opened_at: pos.opened_at,
+      realized_pnl: realized,
+      realized_pnl_pct: entryValue > 0 ? Number(((realized / entryValue) * 100).toFixed(2)) : 0,
+      reason,
+    },
   });
   if (book.history.length > 100) book.history.length = 100;
   return { vol, cost: proceeds, fee };
+}
+
+/** Brings price and open result of one position up to date. */
+export function markPositionToMarket(pos: StrategyPaperBook['positions'][number]): void {
+  pos.current_price = markPriceOf(pos);
+  const diff = pos.current_price - pos.entry_price;
+  pos.unrealized_pnl = Number((diff * pos.vol * (pos.type === 'buy' ? 1 : -1)).toFixed(2));
+  pos.unrealized_pnl_pct =
+    pos.cost > 0 ? Number(((pos.unrealized_pnl / pos.cost) * 100).toFixed(2)) : 0;
 }
 
 export function syncStrategyBookWithMarket(book: StrategyPaperBook): StrategyPaperBook {
@@ -237,17 +258,12 @@ export function syncStrategyBookWithMarket(book: StrategyPaperBook): StrategyPap
       });
     }
 
-    const livePrice = markPriceOf(pos);
-    pos.current_price = livePrice;
-    const diff = livePrice - pos.entry_price;
-    pos.unrealized_pnl = Number((diff * validVol * (pos.type === 'buy' ? 1 : -1)).toFixed(2));
-    pos.unrealized_pnl_pct =
-      pos.cost > 0 ? Number(((pos.unrealized_pnl / pos.cost) * 100).toFixed(2)) : 0;
+    markPositionToMarket(pos);
     const isLeveraged = (pos.leverage ?? 1) > 1;
     totalPositionCurrentValue +=
       pos.type === 'sell' || isLeveraged
         ? Math.max(0, pos.cost + pos.unrealized_pnl)
-        : validVol * livePrice;
+        : validVol * pos.current_price;
   }
 
   const totalUnrealized = book.positions.reduce((acc, p) => acc + p.unrealized_pnl, 0);
@@ -286,7 +302,7 @@ export function guardPaperBrackets(): void {
 
       const reason = price >= pos.entry_price === isLong ? 'TP' : 'SL';
       const txid = `PAPER-${reason}-${Date.now()}-${pos.pair.replace(/[^A-Z0-9]/g, '')}`;
-      const fill = closePaperPosition(book, pos, pos.vol, price, txid);
+      const fill = closePaperPosition(book, pos, pos.vol, price, txid, reason);
       changed = true;
       paperExecutionBridge.totalOrdersBridged++;
       paperExecutionBridge.totalVolumeBridgedUsd += fill.cost;

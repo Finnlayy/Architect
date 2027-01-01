@@ -212,7 +212,7 @@ interface TerminalWorkspaceChartProps {
   onRemoveMtfLayer?: (tf: MtfTimeframeId) => void;
   onSetMtfLayerCandleStyle?: (tf: MtfTimeframeId, style: PionexChartStyle) => void;
   defaultOrderSizeUsd?: number;
-  onLiveAnkerOrder?: (req: LiveAnkerOrderRequest) => Promise<void> | void;
+  onLiveAnkerOrder?: (req: LiveAnkerOrderRequest) => Promise<boolean | void> | void;
   onOpenStrategyBuilder?: (seed?: DrawnPositionStrategySeed | null) => void;
   pendingOrders?: readonly TerminalPendingOrder[];
   onCreatePendingOrder?: (side: 'buy' | 'sell', price: number, sizeUsd: number) => void;

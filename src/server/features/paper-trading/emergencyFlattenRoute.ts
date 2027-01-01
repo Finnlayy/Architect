@@ -42,7 +42,8 @@ export function registerEmergencyFlattenRoute(app: Express): void {
           pos,
           pos.vol,
           markPriceOf(pos),
-          `PAPER-FLAT-${Date.now()}-${pos.pair.replace(/[^A-Z0-9]/g, '')}`
+          `PAPER-FLAT-${Date.now()}-${pos.pair.replace(/[^A-Z0-9]/g, '')}`,
+          'NOT-AUS'
         );
       }
       book.openOrders = [];

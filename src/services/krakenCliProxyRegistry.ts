@@ -75,6 +75,35 @@ export interface PaperBookHistoryFillDto {
   status: 'filled';
 }
 
+export interface OpenPaperPositionDto extends KrakenPaperPosition {
+  side: 'LONG' | 'SHORT';
+  leverage?: number;
+  strategyId: string;
+  strategyName: string;
+  bracket: PaperBookBracketDto | null;
+}
+
+export interface ClosedPaperTradeDto extends PaperBookHistoryFillDto {
+  strategyId: string;
+  strategyName: string;
+  leverage?: number;
+  closed: {
+    side: 'LONG' | 'SHORT';
+    entry_price: number;
+    opened_at?: number;
+    realized_pnl: number;
+    realized_pnl_pct: number;
+    reason: string;
+  };
+}
+
+export interface PaperTradesResponse {
+  openPositions: OpenPaperPositionDto[];
+  closedTrades: ClosedPaperTradeDto[];
+  /** Empty when orders can be booked, otherwise the reason. */
+  storeProblem: string;
+}
+
 export interface IsolatedStrategyPaperBookDto {
   strategyId: string;
   strategyName: string;
@@ -306,6 +335,13 @@ export async function fetchAllStrategyPaperBooks(): Promise<AllPaperBooksRespons
   return res.json();
 }
 
+/** Open positions and closed trades of every paper book */
+export async function fetchPaperTrades(): Promise<PaperTradesResponse> {
+  const res = await fetch('/api/kraken/cli/paper-bridge/trades');
+  if (!res.ok) throw new Error(`Failed to fetch paper trades: ${res.statusText}`);
+  return res.json();
+}
+
 /**
  * Task 1: Toggle Paper Execution Bridge enabled/disabled
  */
@@ -334,6 +370,10 @@ export async function executePaperBridgeOrder(params: {
   strategyId?: string;
   strategyName?: string;
   initialCapital?: number;
+  /** 'close' never opens a position, 'reverse' closes it and opens the other direction. */
+  positionEffect?: 'auto' | 'close' | 'reverse';
+  /** Only with 'close': share of the position, 0 to 1. Default is all of it. */
+  closeFraction?: number;
 }): Promise<{
   success: boolean;
   strategyId?: string;

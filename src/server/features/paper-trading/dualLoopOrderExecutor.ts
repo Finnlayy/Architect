@@ -154,6 +154,15 @@ export function executeDualLoopPaperOrder(params: {
       cost: proceeds,
       fee: totalFriction,
       status: 'filled',
+      closed: {
+        side: 'LONG',
+        entry_price: existingPos.entry_price,
+        opened_at: existingPos.opened_at,
+        realized_pnl: realized,
+        realized_pnl_pct:
+          existingPos.cost > 0 ? Number(((realized / existingPos.cost) * 100).toFixed(2)) : 0,
+        reason: 'JUDGE',
+      },
     });
     if (book.history.length > 100) book.history.length = 100;
 
