@@ -196,6 +196,8 @@ interface TerminalWorkspaceChartProps {
   fastEmaPeriod: number;
   slowEmaPeriod: number;
   openPaperPositions?: ChartOpenPaperPosition[];
+  /** Positions of other strategies on this symbol: drawn, but not touched by the chart's order tools */
+  otherPaperPositions?: ChartOpenPaperPosition[];
   liveOrderbook?: OrderbookData | null;
   broadcastMode?: boolean;
   /** Fill the height of the parent flex column instead of using the fixed chart height. */
@@ -255,6 +257,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   fastEmaPeriod,
   slowEmaPeriod,
   openPaperPositions = [],
+  otherPaperPositions,
   liveOrderbook = null,
   broadcastMode = false,
   fillHeight = false,
@@ -285,6 +288,10 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
     liveAnkerHostProfile ?? (broadcastMode ? 'LIVESTREAM' : 'TERMINAL');
   const effectiveDataSource: DataSourceQuality =
     isSynthetic || dataSource === 'SYNTHETIC' ? 'SYNTHETIC' : dataSource || 'LIVE';
+  const drawnPaperPositions = useMemo(
+    () => (otherPaperPositions?.length ? [...openPaperPositions, ...otherPaperPositions] : openPaperPositions),
+    [openPaperPositions, otherPaperPositions]
+  );
   const [viewModeState, setViewMode] = useState<ChartViewMode>('PRICE');
   const viewMode: ChartViewMode = broadcastMode ? 'PRICE' : viewModeState;
   const [overlaysOpen, setOverlaysOpen] = useState<boolean>(false);
@@ -2541,7 +2548,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
               onSelectTrade={onSelectTrade}
               fastEmaPeriod={fastEmaPeriod}
               slowEmaPeriod={slowEmaPeriod}
-              openPaperPositions={openPaperPositions}
+              openPaperPositions={drawnPaperPositions}
               liveOrderbook={liveOrderbook}
               effectiveDataSource={effectiveDataSource}
               paneLayout={lwcPrefs.paneLayout}

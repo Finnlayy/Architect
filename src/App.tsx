@@ -3062,6 +3062,23 @@ export function App() {
       });
   }, [paperOpenPositions, activeStrategy.symbol, resolvePaperBracket]);
 
+  const otherChartPaperPositions = useMemo<ChartOpenPaperPosition[]>(
+    () =>
+      allOpenPaperPositions
+        .filter((p) => p.strategyId !== activeStrategy.id && p.pair === activeStrategy.symbol.toUpperCase())
+        .map((p) => ({
+          pair: p.pair,
+          side: p.side,
+          entryPrice: p.entry_price,
+          stopLossPrice: p.bracket?.stopLossPrice || 0,
+          takeProfitPrice: p.bracket?.takeProfitPrice || 0,
+          unrealizedPnl: p.unrealized_pnl,
+          qty: p.vol,
+          isBreakEven: Boolean(p.bracket?.isBreakEven),
+        })),
+    [allOpenPaperPositions, activeStrategy.id, activeStrategy.symbol]
+  );
+
   // All open Paper Positions mapped cleanly for the centralized Backtest-Studio Paper & Account tab
   const studioPaperPositions = useMemo<StudioPaperPositionItem[]>(() => {
     return paperOpenPositions.map((pos) => {
@@ -3854,6 +3871,7 @@ export function App() {
               fastEmaPeriod={activeStrategy.advanced.fastPeriod}
               slowEmaPeriod={activeStrategy.advanced.slowPeriod}
               openPaperPositions={chartOpenPaperPositions}
+              otherPaperPositions={otherChartPaperPositions}
               liveOrderbook={chartLiveOrderbook}
               liveAnkerHostProfile="TERMINAL"
               showCenterQuote

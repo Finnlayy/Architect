@@ -57,7 +57,7 @@ const PriceField: React.FC<{
   );
 };
 
-/** All open paper positions, always visible right below the chart. */
+/** All open paper positions, right below the chart. Sticks to the bottom edge when the window is too low for the chart. */
 export const PaperPositionBar: React.FC<PaperPositionBarProps> = ({
   positions,
   busy,
@@ -76,7 +76,7 @@ export const PaperPositionBar: React.FC<PaperPositionBarProps> = ({
   return (
     <div
       data-testid="paper-position-bar"
-      className="shrink-0 border-t border-[#1B2230] bg-[#07090E] font-mono tabular-nums"
+      className="sticky bottom-0 z-40 shrink-0 border-t border-[#1B2230] bg-[#07090E] font-mono tabular-nums"
     >
       <div className="flex items-center justify-between px-2.5 py-1 text-[10px] font-bold border-b border-[#1B2230]">
         <span className="text-[#E6EDF3] uppercase">Offene Positionen ({positions.length})</span>
