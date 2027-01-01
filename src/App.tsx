@@ -3047,6 +3047,8 @@ export function App() {
     return paperOpenPositions
       .filter((pos) => (pos.pair || '').toUpperCase() === activeSym)
       .map((pos) => {
+        // The position bar polls more often: chart and bar show the same result
+        const fresh = allOpenPaperPositions.find((p) => p.txid === pos.txid);
         const bracket = resolvePaperBracket(pos);
         const qty = Number(pos.vol ?? pos.volume ?? 0);
         return {
@@ -3055,12 +3057,12 @@ export function App() {
           entryPrice: Number(pos.entry_price || bracket.entryPrice),
           stopLossPrice: bracket.stopLossPrice,
           takeProfitPrice: bracket.takeProfitPrice,
-          unrealizedPnl: Number(pos.unrealized_pnl || 0),
+          unrealizedPnl: Number(fresh?.unrealized_pnl ?? pos.unrealized_pnl ?? 0),
           qty,
           isBreakEven: bracket.isBreakEven,
         };
       });
-  }, [paperOpenPositions, activeStrategy.symbol, resolvePaperBracket]);
+  }, [paperOpenPositions, activeStrategy.symbol, resolvePaperBracket, allOpenPaperPositions]);
 
   const otherChartPaperPositions = useMemo<ChartOpenPaperPosition[]>(
     () =>

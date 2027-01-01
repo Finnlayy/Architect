@@ -107,6 +107,7 @@ import {
   type MtfShadowLayerConfig,
   type PionexChartStyle,
 } from './proChartContracts';
+import { PaperPositionTagsSvg } from './PaperPositionTagsSvg';
 import type { TerminalPendingOrder } from './radialMenuConfig';
 
 export interface ChartOpenPaperPositionLike {
@@ -2729,6 +2730,22 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                 </g>
               )}
             </svg>
+            {/* Own layer above the pattern labels, so an open trade always stays readable */}
+            {!broadcastMode && overlayConfig.showPaperPositionLines && openPaperPositions.length > 0 && (
+              <svg
+                width={projection.plotW}
+                height={projection.plotH}
+                className="absolute top-0 left-0 z-20 pointer-events-none"
+              >
+                <PaperPositionTagsSvg
+                  positions={openPaperPositions}
+                  plotW={projection.plotW}
+                  plotH={projection.plotH}
+                  formatPrice={(price) => formatLwcPrice(price, priceFormatSpec.precision)}
+                  yForPrice={yForPrice}
+                />
+              </svg>
+            )}
 
           </OverlayErrorBoundary>
 
