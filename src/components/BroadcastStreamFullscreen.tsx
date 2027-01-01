@@ -1982,34 +1982,28 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
                   openPaperPositions={[]}
                   liveOrderbook={liveOrderbook}
                   broadcastMode={true}
+                  fillHeight={studioLayout === 'FOCUS'}
                   liveAnkerHostProfile="LIVESTREAM"
                 />
 
                 {studioLayout === 'FULL' ? (
                   renderRadarDeck()
                 ) : (
-                  /* FOCUS MODE: Enlarged Studio Teleprompter + 30m Key Takeaway Strip */
-                  <div className="flex-1 flex flex-col min-h-0 bg-[#0B0F15] p-4 justify-center gap-3">
-                    <div className="max-w-4xl space-y-2">
-                      <div className="text-[10px] font-mono uppercase tracking-wider text-[#F59E0B]">
-                        FOKUS LIVE-TRANSKRIPT · {activeOrLast?.symbol || symbol}
-                        {activeCoveredSources.length > 0
-                          ? ` · QUELLEN: ${activeCoveredSources.join(' · ')}`
-                          : ''}
-                      </div>
-                      <p className="text-xl leading-relaxed font-semibold text-[#E6EDF3]">
-                        {activeOrLast?.spokenText ||
-                          'Der Live-Kommentator wartet auf das nächste Marktsignal oder News-Update.'}
-                      </p>
-                      {activeOrLast?.metaFactSummary && (
-                        <div className="text-xs font-mono text-[#8B95A5]">
-                          {activeOrLast.metaFactSummary}
-                        </div>
-                      )}
-                    </div>
+                  /* FOCUS MODE: the chart fills the view, transcript and 30m takeaway share one line */
+                  <div className="h-7 px-3 bg-[#0B0F15] flex items-center gap-4 shrink-0 min-w-0 text-[11px] font-mono">
+                    <span className="text-[#F59E0B] whitespace-nowrap shrink-0">
+                      LIVE-TRANSKRIPT · {activeOrLast?.symbol || symbol}
+                    </span>
+                    <span
+                      className="flex-1 min-w-0 truncate text-[#E6EDF3]"
+                      title={activeOrLast?.spokenText}
+                    >
+                      {activeOrLast?.spokenText ||
+                        'Der Live-Kommentator wartet auf das nächste Marktsignal oder News-Update.'}
+                    </span>
                     {keyTakeawayReport && (
-                      <div className="max-w-4xl pt-2 border-t border-[#1E2634] flex items-center justify-between gap-3 text-[11px] font-mono">
-                        <span className="text-[#00E5FF] truncate">
+                      <>
+                        <span className="min-w-0 truncate text-[#00E5FF]">
                           30M KEY TAKEAWAY ({keyTakeawayReport.forecastBias}):{' '}
                           {keyTakeawayReport.recommendations
                             .slice(0, 3)
@@ -2023,16 +2017,18 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
                         >
                           Alle 5 Setups öffnen
                         </button>
-                      </div>
+                      </>
                     )}
                   </div>
                 )}
               </div>
 
-              {/* Right Broadcast Column: Analog VU Rack + Teleprompter + Chronicle */}
-              <aside className="w-[380px] xl:w-[430px] flex flex-col min-h-0 shrink-0">
-                {renderAudioDeskAndChronicle(studioLayout === 'FOCUS')}
-              </aside>
+              {/* Right Broadcast Column: Analog VU Rack + Teleprompter + Chronicle (hidden in FOCUS) */}
+              {studioLayout === 'FULL' && (
+                <aside className="w-[380px] xl:w-[430px] flex flex-col min-h-0 shrink-0">
+                  {renderAudioDeskAndChronicle(false)}
+                </aside>
+              )}
             </div>
           )}
 
@@ -2044,6 +2040,7 @@ export const BroadcastStreamFullscreen: React.FC<BroadcastStreamFullscreenProps>
               </div>
               <div className="flex-1 overflow-hidden relative h-full flex items-center">
                 <div
+                  style={{ animationDuration: `${Math.max(115, tickerEntries.length * 12)}s` }}
                   className={`animate-studio-ticker font-mono tabular-nums text-[11px] ${
                     tickerPaused ? 'animate-studio-ticker-paused' : ''
                   }`}

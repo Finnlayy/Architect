@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --loader:.pine=text --sourcemap --outfile=dist/server.cjs",
     "start": "node dist/server.cjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
@@ -14,13 +14,17 @@
     "ml:collect": "tsx scripts/ml/collect_ohlc.ts",
     "ml:dataset": "tsx scripts/ml/build_dataset.ts",
     "ml:train": ".venv-ml/bin/python scripts/ml/train_xgb_30m.py && .venv-ml/bin/python scripts/ml/train_candle_seq.py && .venv-ml/bin/python scripts/ml/train_xgb_bar3.py",
-    "ml:selftest": "tsx scripts/ml/selftest_features.ts && tsx scripts/ml/selftest_bridge.ts && tsx scripts/ml/selftest_prediction_factors.ts"
+    "ml:selftest": "tsx scripts/ml/selftest_features.ts && tsx scripts/ml/selftest_bridge.ts && tsx scripts/ml/selftest_prediction_factors.ts",
+    "test:optimizer": "tsx scripts/deep-history-selftest.ts && tsx scripts/optimizer-costs-selftest.ts && tsx scripts/optimizer-validity-selftest.ts && tsx scripts/optimizer-walk-forward-selftest.ts && tsx scripts/parameter-golf-selftest.ts",
+    "test:pionex-wallet": "tsx scripts/pionex-wallet-import-selftest.ts",
+    "test:hardening": "npm run test:optimizer && npm run test:pionex-wallet"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
     "@pionex/pionex-ai-kit": "^0.2.55",
     "@tailwindcss/vite": "^4.1.14",
     "@types/cookie-parser": "^1.4.10",
+    "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-react": "^5.0.4",
     "ccxt": "^4.5.95",
     "cookie-parser": "^1.4.7",
@@ -32,6 +36,7 @@
     "motion": "^12.23.24",
     "pinets": "0.13.2",
     "protobufjs": "^8.8.1",
+    "qrcode": "^1.5.4",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "recharts": "^3.10.1",

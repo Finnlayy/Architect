@@ -48,6 +48,11 @@ import {
 } from 'lucide-react';
 
 import { PineOptimizerPanel } from './PineOptimizerPanel';
+import { applyCostConfigToStrategy } from '../engine/backtest/costLedger';
+import { OptimizerHardeningControls } from '../features/optimizer-lab/OptimizerHardeningControls';
+import { ParameterGolfPanel } from '../features/optimizer-lab/ParameterGolfPanel';
+import { HoldoutApplyGateModal } from '../features/optimizer-lab/HoldoutApplyGateModal';
+import { useHardenedOptimizerLab } from '../features/optimizer-lab/useHardenedOptimizerLab';
 
 interface OptimizerBenchmarkWindowProps {
   isOpen: boolean;
@@ -146,6 +151,16 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
   );
   const [runIsSynthetic, setRunIsSynthetic] = useState<boolean>(Boolean(isSynthetic));
 
+  const lab = useHardenedOptimizerLab({
+    activeStrategy,
+    fallbackCandles: customCsvCandles?.candles?.length ? customCsvCandles.candles : candles,
+    activeProvider,
+    fitnessMetric,
+    nWfWindows,
+    onApplyOptimizedStrategy,
+    onAppliedNotice: setAppliedNotice,
+  });
+
   useEffect(() => {
     setRunDataSource(isSynthetic ? 'SYNTHETIC' : propDataSource);
     setRunIsSynthetic(Boolean(isSynthetic));
@@ -231,7 +246,11 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
       let targetDataSource: DataSourceQuality = isSynthetic ? 'SYNTHETIC' : propDataSource;
       let targetIsSynthetic = Boolean(isSynthetic || targetDataSource === 'SYNTHETIC');
 
-      if (customCsvCandles && customCsvCandles.candles.length >= 80) {
+      if (lab.deepCandles && lab.deepCandles.length >= 80) {
+        targetCandles = lab.deepCandles;
+        targetDataSource = 'LIVE';
+        targetIsSynthetic = false;
+      } else if (customCsvCandles && customCsvCandles.candles.length >= 80) {
         targetCandles = customCsvCandles.candles;
         targetDataSource = 'LIVE';
         targetIsSynthetic = false;
@@ -270,11 +289,21 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
       const jobId = `opt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       activeJobIdRef.current = jobId;
 
+      const effectiveBounds: OptimizerParamSpaceBound[] = lab.boundsV2.map((b) => ({
+        key: b.key,
+        label: b.label,
+        min: b.locked ? b.fixedValue : b.min,
+        max: b.locked ? b.fixedValue : b.max,
+        step: b.step,
+        locked: b.locked,
+        defaultValue: b.defaultValue,
+        fixedValue: b.fixedValue,
+      }));
       const config: OptimizerBenchmarkConfig = {
         nEvals,
         nWfWindows,
         fitnessMetric,
-        bounds,
+        bounds: effectiveBounds,
       };
 
       worker.onmessage = (ev: MessageEvent<OptimizerWorkerOutgoing>) => {
@@ -318,7 +347,7 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
         type: 'START',
         jobId,
         candles: targetCandles,
-        strategy: activeStrategy,
+        strategy: applyCostConfigToStrategy(activeStrategy, lab.costConfig),
         provider: targetProvider,
         dataSource: targetDataSource,
         isSynthetic: targetIsSynthetic,
@@ -339,13 +368,10 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
 
   const handleApplyParams = (
     params: Record<OptimizerParamKey, number>,
-    sourceLabel: string
+    sourceLabel: string,
+    sourcePath: 'WINNER' | 'ALGO_ROW' | 'HEATMAP_CELL' = 'WINNER'
   ) => {
-    const updated = applyOptimizerParamsToStrategy(activeStrategy, params);
-    const pine = generatePineScriptV6Strict(updated);
-    const notice = `Optimierte Parameter (${sourceLabel}) übernommen: SL ${updated.slAtrMult}x · TP ${updated.tpRMultiple}R · Conf ${updated.advanced.minConfidenceScore} · Vol ${updated.advanced.volumeMultiplier}x`;
-    setAppliedNotice(notice);
-    onApplyOptimizedStrategy(updated, pine, notice);
+    lab.openApplyGateForParams(params, sourcePath, sourceLabel);
   };
 
   const handleApplyHeatmapCell = (cell: SlTpHeatmapCell) => {
@@ -364,7 +390,8 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
         slAtrMult: cell.slAtrMult,
         tpRMultiple: cell.tpRMultiple,
       },
-      `Heatmap SL ${cell.slAtrMult}x / TP ${cell.tpRMultiple}R`
+      `Heatmap SL ${cell.slAtrMult}x / TP ${cell.tpRMultiple}R`,
+      'HEATMAP_CELL'
     );
   };
 
@@ -578,6 +605,32 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
       <div className="bg-[#0C1017] border-b border-[#1B2230] px-3 py-2 space-y-2 shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
           <div className="flex flex-wrap items-center gap-2">
+            {/* Lab Mode Switcher: Parameter-Golf vs 5-Algo Benchmark */}
+            <div className="flex items-center bg-[#07090E] border border-[#1B2230] p-0.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => lab.setLabViewMode('PARAMETER_GOLF')}
+                className={`px-2 py-0.5 font-bold whitespace-nowrap ${
+                  lab.labViewMode === 'PARAMETER_GOLF'
+                    ? 'bg-[#00E5FF]/20 text-[#00E5FF]'
+                    : 'text-[#8B95A5] hover:text-[#E6EDF3]'
+                }`}
+              >
+                PARAMETER-GOLF-LAB
+              </button>
+              <button
+                type="button"
+                onClick={() => lab.setLabViewMode('BENCHMARK')}
+                className={`px-2 py-0.5 font-bold whitespace-nowrap ${
+                  lab.labViewMode === 'BENCHMARK'
+                    ? 'bg-[#00E5FF]/20 text-[#00E5FF]'
+                    : 'text-[#8B95A5] hover:text-[#E6EDF3]'
+                }`}
+              >
+                5-ALGO BENCHMARK
+              </button>
+            </div>
+
             {/* Eval Budget */}
             <div className="flex items-center gap-1 bg-[#07090E] border border-[#1B2230] px-2 py-1">
               <span className="text-[10px] text-[#8B95A5]">EVALS / ALGO:</span>
@@ -793,9 +846,56 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
         )}
       </div>
 
-      {/* Main Scrollable 6-Panel Benchmark Workspace */}
+      {/* Main Scrollable Hardened Optimizer Workspace */}
       <main className="flex-1 overflow-y-auto p-3 space-y-3 bg-[#07090E]">
-        {!customCsvCandles &&
+        <OptimizerHardeningControls
+          deepLimit={lab.deepLimit}
+          onChangeDeepLimit={lab.setDeepLimit}
+          instrumentType={lab.instrumentType}
+          onChangeInstrumentType={lab.handleChangeInstrumentType}
+          allowProxy={lab.allowProxy}
+          onChangeAllowProxy={lab.setAllowProxy}
+          loadingDeepHistory={lab.loadingDeepHistory}
+          deepHistoryError={lab.deepHistoryError}
+          datasetManifest={lab.datasetManifest}
+          onFetchDeepHistory={lab.handleFetchDeepHistory}
+          costConfig={lab.costConfig}
+          onChangeCostPreset={lab.handleChangeCostPreset}
+          onChangeManualCost={lab.handleChangeManualCost}
+          wfMode={lab.wfMode}
+          onChangeWfMode={lab.setWfMode}
+          minTotalTrades={lab.minTotalTrades}
+          minOosTrades={lab.minOosTrades}
+          autoMinTrades={lab.autoMinTrades}
+          onChangeMinTotalTrades={lab.setMinTotalTradesManual}
+          onChangeMinOosTrades={lab.setMinOosTradesManual}
+          onResetAutoMinTrades={lab.resetAutoMinTrades}
+          bounds={lab.boundsV2}
+          onChangeBound={lab.handleChangeBound}
+          onApplyCompact3DPreset={lab.handleApplyCompact3DPreset}
+        />
+
+        {lab.labViewMode === 'PARAMETER_GOLF' && (
+          <ParameterGolfPanel
+            track={lab.golfTrack}
+            onChangeTrack={lab.setGolfTrack}
+            budget={lab.golfBudget}
+            onChangeBudget={lab.setGolfBudget}
+            running={lab.golfRunning}
+            progressText={lab.golfProgressText}
+            progressPct={lab.golfProgressPct}
+            liveRealEvals={lab.golfLiveEvals}
+            liveCacheHits={lab.golfLiveCacheHits}
+            activeManifest={lab.activeManifest}
+            importedManifests={lab.importedManifests}
+            onStartGolf={lab.handleStartGolf}
+            onStopGolf={lab.stopGolfWorker}
+            onFreezeAndValidateEntry={lab.handleFreezeAndValidateEntry}
+            onImportManifest={lab.addImportedManifest}
+          />
+        )}
+
+        {lab.labViewMode === 'BENCHMARK' && !customCsvCandles &&
           Boolean(report?.isSynthetic || report?.dataSource === 'SYNTHETIC' || runIsSynthetic) && (
             <div className="px-3 py-2 bg-[#F23645]/15 border border-[#F23645] text-[#FCA5A5] font-mono text-[11px] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1387,7 +1487,7 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
                         <td className="py-1.5 text-right">
                           <button
                             type="button"
-                            onClick={() => handleApplyParams(algo.bestParams, algo.name)}
+                            onClick={() => handleApplyParams(algo.bestParams, algo.name, 'ALGO_ROW')}
                             className="px-1.5 py-0.5 bg-[#07090E] border border-[#1B2230] hover:border-[#00E5FF] text-[9px] text-[#00E5FF]"
                           >
                             LADEN
@@ -1419,6 +1519,24 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
         )}
       </main>
       </>)}
+
+      <HoldoutApplyGateModal
+        isOpen={lab.gateModalOpen}
+        onClose={() => lab.setGateModalOpen(false)}
+        sourcePath={lab.gateSourcePath}
+        sourceLabel={lab.gateSourceLabel}
+        candidate={lab.gateCandidate}
+        evidence={lab.gateEvidence}
+        gateDecision={lab.gateDecision}
+        datasetManifest={lab.datasetManifest}
+        splitId={lab.splitId}
+        holdoutState={lab.holdoutState}
+        openingHoldout={lab.openingHoldout}
+        holdoutError={lab.holdoutError}
+        onOpenHoldoutOnce={lab.handleOpenHoldoutOnce}
+        onConfirmNormalApply={() => lab.executeApply('APPROVED')}
+        onConfirmResearchOverride={(note) => lab.executeApply('RESEARCH_OVERRIDE', note)}
+      />
     </div>
   );
 };

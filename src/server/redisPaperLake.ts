@@ -22,6 +22,7 @@ export interface PaperBookPosition {
   opened_at?: number;
   opened_at_formatted?: string;
   txid?: string;
+  leverage?: number;
 }
 
 export interface PaperBookHistoryEntry {
@@ -33,6 +34,7 @@ export interface PaperBookHistoryEntry {
   vol: number;
   cost: number;
   fee: number;
+  leverage?: number;
   status: 'filled';
 }
 

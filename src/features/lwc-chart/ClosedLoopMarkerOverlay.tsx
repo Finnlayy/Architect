@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, ArrowUpRight, ArrowDownRight, CheckCircle2, XCircle, ShieldAlert, Clock } from 'lucide-react';
 import type { SanitizedBar } from './lwcDataSanitizer';
 import { formatLwcPrice } from './lwcDataSanitizer';
@@ -7,6 +7,7 @@ import {
   shouldRenderClosedLoopMarker,
   type ClosedLoopChartMarker,
 } from './proChartContracts';
+import { hitTestNearestMarker, isShortClick, type Point2D } from './chartOverlayHitTest';
 
 interface ClosedLoopMarkerOverlayProps {
   markers: ClosedLoopChartMarker[];
@@ -17,6 +18,8 @@ interface ClosedLoopMarkerOverlayProps {
   yForPrice: (price: number) => number;
   selectedMarkerId: string | null;
   onSelectMarker: (markerId: string | null) => void;
+  /** Host container for passive click-vs-drag hit-testing while keeping markers 100% pan-through. */
+  containerRef?: React.RefObject<HTMLDivElement | null>;
 }
 
 interface PositionedMarker {
@@ -34,29 +37,42 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
   yForPrice,
   selectedMarkerId,
   onSelectMarker,
+  containerRef,
 }) => {
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [hoveredMarkerId, setHoveredMarkerId] = useState<string | null>(null);
+  const hoveredMarkerIdRef = useRef<string | null>(null);
+  const pendingClickRef = useRef<{ start: Point2D; markerId: string } | null>(null);
+  const positionedRef = useRef<PositionedMarker[]>([]);
+  const selectedMarkerIdRef = useRef<string | null>(selectedMarkerId);
+  selectedMarkerIdRef.current = selectedMarkerId;
+  const onSelectMarkerRef = useRef(onSelectMarker);
+  onSelectMarkerRef.current = onSelectMarker;
 
-  // Close popover on Escape or outside click
+  // Close popover on Escape or outside click (without blocking chart pan)
   useEffect(() => {
     if (!selectedMarkerId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onSelectMarker(null);
     };
-    const onMouseDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest('[data-cl-dot="true"]')) return;
-      if (popoverRef.current && !popoverRef.current.contains(target)) {
-        onSelectMarker(null);
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (popoverRef.current && target && popoverRef.current.contains(target)) return;
+      const host = containerRef?.current;
+      if (host && e.button === 0) {
+        const rect = host.getBoundingClientRect();
+        const pt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        if (hitTestNearestMarker(pt, positionedRef.current, 14)) return;
       }
+      onSelectMarker(null);
     };
     document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('pointerdown', onPointerDown, { passive: true });
     return () => {
       document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [selectedMarkerId, onSelectMarker]);
+  }, [selectedMarkerId, onSelectMarker, containerRef]);
 
   const barIndexBySec = useMemo(() => {
     const map = new Map<number, number>();
@@ -114,6 +130,75 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
     return out;
   }, [markers, bars, barIndexBySec, xForGlobalIdx, yForPrice, plotW, plotH]);
 
+  positionedRef.current = positioned;
+
+  // Passive short-click (<5px) selection & hover highlighting: dragging over markers always pans Layer 1
+  useEffect(() => {
+    const el = containerRef?.current;
+    if (!el) return;
+
+    const toLocal = (e: PointerEvent): Point2D => {
+      const rect = el.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+
+    const setHoverId = (id: string | null) => {
+      if (hoveredMarkerIdRef.current !== id) {
+        hoveredMarkerIdRef.current = id;
+        setHoveredMarkerId(id);
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      if (e.target instanceof Element && e.target.closest('[data-chart-floating]')) {
+        pendingClickRef.current = null;
+        return;
+      }
+      const pt = toLocal(e);
+      const hit = hitTestNearestMarker<PositionedMarker>(pt, positionedRef.current, 14);
+      pendingClickRef.current = hit ? { start: pt, markerId: hit.marker.id } : null;
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const pt = toLocal(e);
+      if (pendingClickRef.current && !isShortClick(pendingClickRef.current.start, pt)) {
+        pendingClickRef.current = null;
+      }
+      if (e.buttons !== 0 || (e.target instanceof Element && e.target.closest('[data-chart-floating]'))) {
+        setHoverId(null);
+        return;
+      }
+      const hit = hitTestNearestMarker<PositionedMarker>(pt, positionedRef.current, 14);
+      setHoverId(hit ? hit.marker.id : null);
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const pending = pendingClickRef.current;
+      pendingClickRef.current = null;
+      if (!pending) return;
+      if (isShortClick(pending.start, toLocal(e))) {
+        onSelectMarkerRef.current(
+          selectedMarkerIdRef.current === pending.markerId ? null : pending.markerId
+        );
+      }
+    };
+
+    const onPointerLeave = () => setHoverId(null);
+
+    el.addEventListener('pointerdown', onPointerDown, { passive: true });
+    el.addEventListener('pointermove', onPointerMove, { passive: true });
+    el.addEventListener('pointerleave', onPointerLeave, { passive: true });
+    window.addEventListener('pointerup', onPointerUp, { passive: true });
+    return () => {
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('pointermove', onPointerMove);
+      el.removeEventListener('pointerleave', onPointerLeave);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [containerRef]);
+
   const selectedEntry = useMemo(
     () => positioned.find((p) => p.marker.id === selectedMarkerId) || null,
     [positioned, selectedMarkerId]
@@ -126,27 +211,21 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
       className="absolute top-0 left-0 z-20 pointer-events-none"
       style={{ width: plotW, height: plotH }}
     >
-      {/* Clickable Closed-Loop Directional Breakout Arrows */}
+      {/* Pan-through Closed-Loop Directional Breakout Arrows (short-click opens details, drag pans chart) */}
       {positioned.map(({ marker, x, y }) => {
         const spec = getClosedLoopDotSpec(marker.outcome);
         const isSelected = marker.id === selectedMarkerId;
+        const isHovered = marker.id === hoveredMarkerId;
         const isGreen = marker.outcome === 'passed_green';
         const isStep2 = marker.outcome === 'step2_pending';
         const isUp = marker.direction === 'UP';
         const size = isSelected ? 18 : 15;
 
         return (
-          <button
+          <div
             key={marker.id}
-            type="button"
             data-cl-dot="true"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onSelectMarker(isSelected ? null : marker.id);
-            }}
-            title={`${spec.label} · Ausbruch ${isUp ? 'HOCH ↑' : 'RUNTER ↓'}${isStep2 ? '' : ` · p(Valid) ${(marker.probability * 100).toFixed(0)}%`} (Klick für Details)`}
-            className="absolute pointer-events-auto group flex items-center justify-center w-6 h-6 -ml-3 -mt-3 focus:outline-none cursor-pointer"
+            className="absolute pointer-events-none flex items-center justify-center w-6 h-6 -ml-3 -mt-3"
             style={{
               transform: `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`,
             }}
@@ -163,7 +242,7 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
               height={size}
               viewBox="0 0 16 16"
               className={`relative transition-transform duration-150 ${
-                isSelected ? 'scale-115' : 'group-hover:scale-120'
+                isSelected ? 'scale-115' : isHovered ? 'scale-120' : ''
               }`}
               style={isStep2 ? { opacity: 0.5 } : { filter: `drop-shadow(0 0 4px ${spec.fill})` }}
               aria-hidden="true"
@@ -191,7 +270,7 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
                 2/3
               </span>
             )}
-          </button>
+          </div>
         );
       })}
 
@@ -209,6 +288,7 @@ export const ClosedLoopMarkerOverlay: React.FC<ClosedLoopMarkerOverlayProps> = R
         return (
           <div
             ref={popoverRef}
+            data-chart-floating="true"
             onMouseDown={(e) => e.stopPropagation()}
             onWheel={(e) => e.stopPropagation()}
             className="absolute z-40 pointer-events-auto bg-[#0C1017]/96 border border-[#263042] shadow-2xl p-2.5 font-mono text-[10px] text-[#E6EDF3]"

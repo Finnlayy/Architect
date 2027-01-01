@@ -34,6 +34,10 @@ import {
   triggerAsyncExternalFeedWarmup,
 } from './pionexAndNewsEngine.ts';
 import {
+  getActiveProviderOAuthToken,
+  isProviderConfigured as isOAuthProviderConfigured,
+} from './features/oauth/oauthProviderRegistry.ts';
+import {
   enrichCandlesQuant,
   generatePineScriptV6Strict,
   simulateStrategyDeterministic,
@@ -794,9 +798,10 @@ export async function fetchCascadedMarketData(
   rawSymbol: string,
   timeframe: TimeframeId,
   limit: number = 300,
-  livePriceGetter?: (sym: string) => number | undefined
+  livePriceGetter?: (sym: string) => number | undefined,
+  options?: { alpacaOAuthToken?: string | null }
 ): ReturnType<typeof runMarketDataCascade> {
-  const res = await runMarketDataCascade(rawSymbol, timeframe, limit, livePriceGetter);
+  const res = await runMarketDataCascade(rawSymbol, timeframe, limit, livePriceGetter, options);
   // PEPEUSDT.P is quoted per 1000 PEPE; only the 1000PEPE contract already uses that unit.
   const usedEndpoint = res.cascadeTrace[res.cascadeTrace.length - 1]?.endpoint || '';
   if (res.symbol === 'PEPEUSDT.P' && !usedEndpoint.includes('1000PEPE')) {
@@ -824,7 +829,8 @@ async function runMarketDataCascade(
   rawSymbol: string,
   timeframe: TimeframeId,
   limit: number = 300,
-  livePriceGetter?: (sym: string) => number | undefined
+  livePriceGetter?: (sym: string) => number | undefined,
+  options?: { alpacaOAuthToken?: string | null }
 ): Promise<{
   symbol: string;
   activeProvider: DataProviderId;
@@ -1654,8 +1660,10 @@ async function runMarketDataCascade(
     message: pionexNote,
   });
 
-  // Step 8: ALPACA Markets Data v2 (Real Equity Bars)
+  // Step 8: ALPACA Markets Data v2 (Prefer OAuth 2.0 Bearer token, fallback to server API key)
   const tAlpaca = Date.now();
+  const alpacaOAuthToken =
+    (options?.alpacaOAuthToken || getActiveProviderOAuthToken('alpaca') || '').trim();
   const alpacaKey = (process.env.ALPACA_API_KEY || process.env.APCA_API_KEY_ID || '').trim();
   const alpacaSecret = (process.env.ALPACA_API_SECRET || process.env.APCA_API_SECRET_KEY || '').trim();
   const alpacaBaseUrl = (process.env.ALPACA_DATA_BASE_URL || 'https://data.alpaca.markets').replace(/\/$/, '');
@@ -1664,16 +1672,22 @@ async function runMarketDataCascade(
   let alpacaNote = `Weiterschaltung von Alpaca auf Alpha Vantage.`;
 
   if (meta.category === 'EQUITY' || meta.primaryProvider === 'ALPACA') {
-    if (!alpacaKey || !alpacaSecret) {
-      alpacaNote = `ALPACA_API_KEY / ALPACA_API_SECRET nicht konfiguriert – schalte weiter auf Alpha Vantage.`;
+    if (!alpacaOAuthToken && (!alpacaKey || !alpacaSecret)) {
+      alpacaNote = `Alpaca OAuth 2.0 nicht verbunden (und kein API-Key-Fallback gesetzt) – schalte weiter auf Alpha Vantage.`;
     } else {
       try {
+        const headers: Record<string, string> = alpacaOAuthToken
+          ? {
+              Authorization: `Bearer ${alpacaOAuthToken}`,
+              Accept: 'application/json',
+            }
+          : {
+              'APCA-API-KEY-ID': alpacaKey,
+              'APCA-API-SECRET-KEY': alpacaSecret,
+              Accept: 'application/json',
+            };
         const res = await fetch(alpacaEndpoint, {
-          headers: {
-            'APCA-API-KEY-ID': alpacaKey,
-            'APCA-API-SECRET-KEY': alpacaSecret,
-            Accept: 'application/json',
-          },
+          headers,
           signal: AbortSignal.timeout(4000),
         });
         if (res.ok) {
@@ -2297,13 +2311,20 @@ export function getScreenerScheduleStatus(): ScreenerScheduleStatus {
         note: 'Binance Vision Global Klines & Ticker Stream',
       },
       ALPACA: {
-        status: process.env.ALPACA_API_KEY ? 'ONLINE' : 'READY_PUBLIC',
+        status:
+          getActiveProviderOAuthToken('alpaca') || process.env.ALPACA_API_KEY
+            ? 'ONLINE'
+            : 'READY_PUBLIC',
         symbolsCount: 2,
         avgLatencyMs: 25,
         lastCheckedAt: now,
-        note: process.env.ALPACA_API_KEY
-          ? 'Alpaca Markets v2 Equities & Crypto Live'
-          : 'Alpaca Market Feed aktiv (Optional: ALPACA_API_KEY in .env)',
+        note: getActiveProviderOAuthToken('alpaca')
+          ? 'Alpaca Markets v2 Equities & Crypto Live (OAuth 2.0 Bearer aktiv)'
+          : process.env.ALPACA_API_KEY
+            ? 'Alpaca Markets v2 Equities & Crypto Live (API-Key-Fallback)'
+            : isOAuthProviderConfigured('alpaca')
+              ? 'Alpaca OAuth 2.0 bereit – im OAuth-Hub verbinden'
+              : 'Alpaca Market Feed (ALPACA_CLIENT_ID / ALPACA_CLIENT_SECRET für OAuth 2.0)',
       },
       ALPHAVANTAGE: {
         status: process.env.ALPHAVANTAGE_API_KEY ? 'ONLINE' : 'READY_PUBLIC',

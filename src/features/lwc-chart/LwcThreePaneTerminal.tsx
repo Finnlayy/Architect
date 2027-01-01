@@ -18,6 +18,7 @@ import {
   type LogicalRange,
   type MouseEventParams,
   type Time,
+  type UTCTimestamp,
 } from 'lightweight-charts';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -74,24 +75,30 @@ import {
   buildEquityBundle,
   buildFutureWhitespaceBars,
   buildOscillatorBundle,
+  buildTradeMarkerHitTargets,
   buildTradeSeriesMarkers,
   buildVolumeSeries,
   computeEmaSeries,
   computeVwapSeries,
   formatLwcPrice,
   inferPricePrecision,
+  parseTradeMarkerId,
   type LwcOscillatorMode,
   type LwcPaneLayout,
+  type ParsedTradeMarkerId,
   type SanitizedBar,
+  type TradeMarkerHitTarget,
 } from './lwcDataSanitizer';
 import { ChevronDown, ChevronUp, Info, Sparkles } from 'lucide-react';
 import { MtfShadowOverlaySvg } from './MtfShadowOverlaySvg';
 import { ClosedLoopMarkerOverlay } from './ClosedLoopMarkerOverlay';
+import { FloatingTradeDetailWindow } from './FloatingTradeDetailWindow';
 import { detectVisiblePatternGlowHits, PatternGlowOverlaySvg } from './PatternGlowOverlaySvg';
 import {
   buildPatternCandleColorByIndex,
   toPatternAwareCandlePoint,
 } from './patternCandleColors';
+import { hitTestInducementOverlay } from './chartOverlayHitTest';
 import { buildCandleSeqMatrix, closedBarsOnly } from '../../server/predictionFeatureEngine';
 import {
   transformBarsToHeikinAshi,
@@ -100,6 +107,7 @@ import {
   type MtfShadowLayerConfig,
   type PionexChartStyle,
 } from './proChartContracts';
+import type { TerminalPendingOrder } from './radialMenuConfig';
 
 export interface ChartOpenPaperPositionLike {
   pair: string;
@@ -152,6 +160,7 @@ interface LwcThreePaneTerminalProps {
   equityCurve: EquityCurvePoint[];
   initialCapital: number;
   selectedTradeId: string | null;
+  onSelectTrade?: (tradeId: string | null) => void;
   fastEmaPeriod: number;
   slowEmaPeriod: number;
   openPaperPositions: ChartOpenPaperPositionLike[];
@@ -173,6 +182,8 @@ interface LwcThreePaneTerminalProps {
   oneHourZones: OneHourZoneLevels | null;
   heatmapBands: OrderbookHeatmapBand[];
   broadcastMode: boolean;
+  /** Total height to fill across all panes; without it the fixed pane heights apply. */
+  fillHeightPx?: number;
   compactMode: boolean;
   /** Large symbol and live price at the top center of the chart. */
   showCenterQuote?: boolean;
@@ -191,6 +202,15 @@ interface LwcThreePaneTerminalProps {
   showClosedLoopDots?: boolean;
   selectedClosedLoopMarkerId?: string | null;
   onSelectClosedLoopMarker?: (id: string | null) => void;
+  pendingOrders?: readonly TerminalPendingOrder[];
+  onPane1ContextMenu?: (evt: {
+    x: number;
+    y: number;
+    containerWidth: number;
+    containerHeight: number;
+    price: number | null;
+    timeSec: number | null;
+  }) => void;
 }
 
 interface ProjectionState {
@@ -260,6 +280,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   equityCurve,
   initialCapital,
   selectedTradeId,
+  onSelectTrade,
   fastEmaPeriod,
   slowEmaPeriod,
   openPaperPositions,
@@ -281,6 +302,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   oneHourZones,
   heatmapBands,
   broadcastMode,
+  fillHeightPx,
   compactMode,
   showCenterQuote = false,
   resetSignal,
@@ -296,6 +318,8 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   showClosedLoopDots = true,
   selectedClosedLoopMarkerId = null,
   onSelectClosedLoopMarker,
+  pendingOrders = [],
+  onPane1ContextMenu,
 }) => {
   const showPane2 = paneLayout === '3_PANES' || paneLayout === '2_PANES';
   const showPane3 = paneLayout === '3_PANES';
@@ -351,7 +375,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const [heatmapZoom, setHeatmapZoom] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('terminal.heatmapZoom.v1'));
-      if (Number.isFinite(saved) && saved >= 0.5 && saved <= 3.6) return saved;
+      if (Number.isFinite(saved) && saved >= 0.5 && saved <= 6.0) return saved;
     } catch {
       // ignore storage errors
     }
@@ -488,7 +512,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
 
   const updateHeatmapZoom = useCallback((updater: (prev: number) => number) => {
     setHeatmapZoom((prev) => {
-      const next = Math.round(Math.max(0.5, Math.min(3.6, updater(prev))) * 100) / 100;
+      const next = Math.round(Math.max(0.5, Math.min(6.0, updater(prev))) * 100) / 100;
       try {
         window.localStorage.setItem('terminal.heatmapZoom.v1', String(next));
       } catch {
@@ -508,6 +532,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const chart3Ref = useRef<IChartApi | null>(null);
 
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const futureWhitespaceSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const emaFastSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const emaSlowSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
@@ -531,6 +556,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const crosshairRafRef = useRef<number | null>(null);
   const pendingLivePriceRef = useRef<number | null>(null);
   const liveBarRef = useRef<SanitizedBar | null>(null);
+  const minMoveRef = useRef<number>(0.01);
   const lastSymbolTfRef = useRef<string>('');
   const lastReportedRangeRef = useRef<string>('');
   const lastTickPriceRef = useRef<number | null>(null);
@@ -541,6 +567,16 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   onRangeChangeRef.current = onRangeChange;
   const onCrosshairReadoutRef = useRef(onCrosshairReadout);
   onCrosshairReadoutRef.current = onCrosshairReadout;
+  const onSelectTradeRef = useRef(onSelectTrade);
+  onSelectTradeRef.current = onSelectTrade;
+  const selectedTradeIdRef = useRef<string | null>(selectedTradeId);
+  selectedTradeIdRef.current = selectedTradeId;
+  const showTradeMarkersRef = useRef<boolean>(overlayConfig.showTradeMarkers);
+  showTradeMarkersRef.current = overlayConfig.showTradeMarkers;
+  const drawingToolRef = useRef<string>(drawing?.tool ?? 'cursor_crosshair');
+  drawingToolRef.current = drawing?.tool ?? 'cursor_crosshair';
+  const lastClickedTradeMarkerKeyRef = useRef<string | null>(null);
+  const tradeHitTargetsRef = useRef<TradeMarkerHitTarget[]>([]);
 
   const barBySecMapRef = useRef<Map<number, SanitizedBar>>(new Map());
   const oscBySecMapRef = useRef<Map<number, number>>(new Map());
@@ -568,6 +604,18 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
 
   // Derived heights matching terminal viewport proportions cleanly
   const heights = useMemo(() => {
+    if (fillHeightPx) {
+      if (paneLayout === '3_PANES') {
+        const p2 = Math.round(fillHeightPx * 0.22);
+        const p3 = Math.round(fillHeightPx * 0.21);
+        return { p1: fillHeightPx - p2 - p3, p2, p3 };
+      }
+      if (paneLayout === '2_PANES') {
+        const p2 = Math.round(fillHeightPx * 0.27);
+        return { p1: fillHeightPx - p2, p2, p3: 0 };
+      }
+      return { p1: fillHeightPx, p2: 0, p3: 0 };
+    }
     if (broadcastMode) {
       if (paneLayout === '3_PANES') return { p1: 230, p2: 88, p3: 84 };
       if (paneLayout === '2_PANES') return { p1: 255, p2: 96, p3: 0 };
@@ -576,7 +624,10 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     if (paneLayout === '3_PANES') return { p1: 380, p2: 126, p3: 122 };
     if (paneLayout === '2_PANES') return { p1: 420, p2: 138, p3: 0 };
     return { p1: 475, p2: 0, p3: 0 };
-  }, [broadcastMode, paneLayout]);
+  }, [broadcastMode, fillHeightPx, paneLayout]);
+  // Read by the chart effect, so that a new height resizes the charts instead of rebuilding them
+  const heightsRef = useRef(heights);
+  heightsRef.current = heights;
 
   const effectiveBars = useMemo(
     () => (chartStyle === 'heikin_ashi' ? transformBarsToHeikinAshi(bars) : bars),
@@ -653,6 +704,18 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     () => trades.find((t) => t.id === selectedTradeId) || null,
     [trades, selectedTradeId]
   );
+
+  const tradeHitTargets = useMemo(
+    () => buildTradeMarkerHitTargets(bars, trades),
+    [bars, trades]
+  );
+  tradeHitTargetsRef.current = tradeHitTargets;
+
+  useEffect(() => {
+    if (!selectedTradeId) {
+      lastClickedTradeMarkerKeyRef.current = null;
+    }
+  }, [selectedTradeId]);
 
   const futureBarsCountRef = useRef<number>(futureSpace.futureBarsCount);
   futureBarsCountRef.current = futureSpace.futureBarsCount;
@@ -829,7 +892,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     const c1 = createChart(el1, {
       ...baseChartOptions(!showPane2 && !showPane3),
       width: el1.clientWidth || 800,
-      height: heights.p1,
+      height: heightsRef.current.p1,
     });
     const isHollow = chartStyleRef.current === 'hollow_candles';
     const candleCols = resolveCandleColors(theme);
@@ -873,10 +936,17 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       lastValueVisible: false,
       priceLineVisible: false,
     });
+    const futureWhitespaceSeries = c1.addSeries(LineSeries, {
+      visible: false,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    });
     const markerPlugin = createSeriesMarkers(candleSeries, []);
 
     chart1Ref.current = c1;
     candleSeriesRef.current = candleSeries;
+    futureWhitespaceSeriesRef.current = futureWhitespaceSeries;
     volumeSeriesRef.current = volumeSeries;
     emaFastSeriesRef.current = emaFastSeries;
     emaSlowSeriesRef.current = emaSlowSeries;
@@ -889,7 +959,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       c2 = createChart(pane2Ref.current, {
         ...baseChartOptions(!showPane3),
         width: pane2Ref.current.clientWidth || 800,
-        height: heights.p2,
+        height: heightsRef.current.p2,
         rightPriceScale: {
           borderColor: theme.border,
           minimumWidth: PRICE_AXIS_MIN_WIDTH,
@@ -918,7 +988,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       c3 = createChart(pane3Ref.current, {
         ...baseChartOptions(true),
         width: pane3Ref.current.clientWidth || 800,
-        height: heights.p3,
+        height: heightsRef.current.p3,
         rightPriceScale: {
           borderColor: theme.border,
           minimumWidth: PRICE_AXIS_MIN_WIDTH,
@@ -980,9 +1050,59 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       return () => ch.timeScale().unsubscribeVisibleLogicalRangeChange(handler);
     });
 
+    const resolveTradeMarkerAtParam = (param: MouseEventParams<Time>): ParsedTradeMarkerId | null => {
+      if (!showTradeMarkersRef.current) return null;
+      const tool = drawingToolRef.current;
+      if (tool && !tool.startsWith('cursor_')) return null;
+
+      // 1. Pixel-exact Lightweight Charts v5 hit-test (covers arrows, circles, and text labels)
+      const direct = parseTradeMarkerId(param.hoveredObjectId);
+      if (direct) return direct;
+
+      // 2. Tight coordinate fallback for small TP/SL circles and wide text labels
+      const pt = param.point;
+      const series = candleSeriesRef.current;
+      const targets = tradeHitTargetsRef.current;
+      if (!pt || !series || targets.length === 0) return null;
+
+      const timeScale = c1.timeScale();
+      let bestHit: ParsedTradeMarkerId | null = null;
+      let bestDist = Infinity;
+
+      for (const target of targets) {
+        const mx = timeScale.timeToCoordinate(target.barTimeSec as UTCTimestamp);
+        if (mx === null || Math.abs(pt.x - mx) > 28) continue;
+        const bar = barBySecMapRef.current.get(target.barTimeSec);
+        if (!bar) continue;
+        const anchorY = series.priceToCoordinate(
+          target.position === 'aboveBar' ? bar.high : bar.low
+        );
+        if (anchorY === null) continue;
+
+        const inVerticalBand =
+          target.position === 'aboveBar'
+            ? pt.y >= anchorY - 46 && pt.y <= anchorY + 4
+            : pt.y >= anchorY - 4 && pt.y <= anchorY + 46;
+        if (!inVerticalBand) continue;
+
+        const expectedY = target.position === 'aboveBar' ? anchorY - 18 : anchorY + 18;
+        const dist = Math.hypot(pt.x - mx, pt.y - expectedY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestHit = { kind: target.kind, tradeId: target.tradeId };
+        }
+      }
+
+      return bestHit;
+    };
+
     // Synchronized crosshair & throttled HUD readout
     const handleCrosshair = (source: IChartApi) => (param: MouseEventParams<Time>) => {
       if (isSyncingRef.current) return;
+      if (source === c1 && pane1Ref.current) {
+        const hoveredTrade = onSelectTradeRef.current ? resolveTradeMarkerAtParam(param) : null;
+        pane1Ref.current.style.cursor = hoveredTrade ? 'pointer' : '';
+      }
       const t = param.time;
       if (t !== undefined && param.point) {
         isSyncingRef.current = true;
@@ -1047,6 +1167,26 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       return () => ch.unsubscribeCrosshairMove(handler);
     });
 
+    const handleChart1Click = (param: MouseEventParams<Time>) => {
+      const selectTrade = onSelectTradeRef.current;
+      if (!selectTrade) return;
+      const hit = resolveTradeMarkerAtParam(param);
+      if (!hit) return;
+
+      const markerKey = `${hit.kind}::${hit.tradeId}`;
+      if (
+        selectedTradeIdRef.current === hit.tradeId &&
+        lastClickedTradeMarkerKeyRef.current === markerKey
+      ) {
+        lastClickedTradeMarkerKeyRef.current = null;
+        selectTrade(null);
+      } else {
+        lastClickedTradeMarkerKeyRef.current = markerKey;
+        selectTrade(hit.tradeId);
+      }
+    };
+    c1.subscribeClick(handleChart1Click);
+
     // Responsive ResizeObserver keeping all 3 panes locked in width
     let resizeRaf: number | null = null;
     const handleResize = () => {
@@ -1056,19 +1196,19 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
         if (pane1Ref.current && chart1Ref.current) {
           chart1Ref.current.applyOptions({
             width: Math.max(320, pane1Ref.current.clientWidth),
-            height: heights.p1,
+            height: heightsRef.current.p1,
           });
         }
         if (pane2Ref.current && chart2Ref.current) {
           chart2Ref.current.applyOptions({
             width: Math.max(320, pane2Ref.current.clientWidth),
-            height: heights.p2,
+            height: heightsRef.current.p2,
           });
         }
         if (pane3Ref.current && chart3Ref.current) {
           chart3Ref.current.applyOptions({
             width: Math.max(320, pane3Ref.current.clientWidth),
-            height: heights.p3,
+            height: heightsRef.current.p3,
           });
         }
         scheduleProjectionSync();
@@ -1090,6 +1230,10 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
         cancelAnimationFrame(projectionRafRef.current);
         projectionRafRef.current = null;
       }
+      if (tickRafRef.current !== null) {
+        cancelAnimationFrame(tickRafRef.current);
+        tickRafRef.current = null;
+      }
       if (crosshairRafRef.current !== null) {
         cancelAnimationFrame(crosshairRafRef.current);
         crosshairRafRef.current = null;
@@ -1098,6 +1242,8 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       window.removeEventListener('resize', handleResize);
       unsubRanges.forEach((fn) => fn());
       unsubCrosshairs.forEach((fn) => fn());
+      c1.unsubscribeClick(handleChart1Click);
+      if (pane1Ref.current) pane1Ref.current.style.cursor = '';
 
       positionPriceLinesRef.current = [];
       oscThresholdLinesRef.current = [];
@@ -1111,6 +1257,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       chart2Ref.current = null;
       chart3Ref.current = null;
       candleSeriesRef.current = null;
+      futureWhitespaceSeriesRef.current = null;
       volumeSeriesRef.current = null;
       emaFastSeriesRef.current = null;
       emaSlowSeriesRef.current = null;
@@ -1126,7 +1273,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       lastOverlaySigRef.current = '';
       lastSymbolTfRef.current = '';
     };
-  }, [showPane2, showPane3, heights.p1, heights.p2, heights.p3, scheduleProjectionSync]);
+  }, [showPane2, showPane3, scheduleProjectionSync]);
 
   // Populate historical data across all 3 panes cleanly
   useEffect(() => {
@@ -1157,12 +1304,24 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       },
     });
 
+    minMoveRef.current = priceFormatSpec.minMove;
+
     if (isSameSeriesShape && lastBar) {
       // Only update the active tail candle without resetting the whole chart canvas
+      const existingLive = liveBarRef.current;
+      const mergedTail: SanitizedBar =
+        existingLive && existingLive.time === lastBar.time && effectiveDataSource !== 'SYNTHETIC'
+          ? {
+              ...lastBar,
+              close: existingLive.close,
+              high: Math.max(lastBar.high, existingLive.high),
+              low: Math.min(lastBar.low, existingLive.low),
+            }
+          : { ...lastBar };
       try {
         candleSeries.update(
           toPatternAwareCandlePoint(
-            lastBar,
+            mergedTail,
             isHollowStyle,
             patternColorByIndex.get(effectiveBars.length - 1) ?? null
           )
@@ -1171,20 +1330,23 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
         const candleData = effectiveBars.map((b, idx) =>
           toPatternAwareCandlePoint(b, isHollowStyle, patternColorByIndex.get(idx) ?? null)
         );
-        candleSeries.setData([...candleData, ...futureSpace.bars]);
+        candleSeries.setData(candleData);
       }
-      liveBarRef.current = { ...lastBar };
-      if (lastTickPriceRef.current !== lastBar.close) {
-        lastTickPriceRef.current = lastBar.close;
-        setLiveTickPrice(lastBar.close);
+      futureWhitespaceSeriesRef.current?.setData(futureSpace.bars);
+      liveBarRef.current = mergedTail;
+      if (lastTickPriceRef.current !== mergedTail.close) {
+        lastTickPriceRef.current = mergedTail.close;
+        setLiveTickPrice(mergedTail.close);
       }
     } else {
       lastSeriesSigRef.current = seriesSig;
       const candleData = effectiveBars.map((b, idx) =>
         toPatternAwareCandlePoint(b, isHollowStyle, patternColorByIndex.get(idx) ?? null)
       );
-      // Append invisible future whitespace bars so the 30m forecast cone sits in real chart space
-      candleSeries.setData([...candleData, ...futureSpace.bars]);
+      // Keep future whitespace bars in an invisible sibling series so candleSeries.update()
+      // always targets the real live tail bar at 60fps without throwing on future timestamps.
+      candleSeries.setData(candleData);
+      futureWhitespaceSeriesRef.current?.setData(futureSpace.bars);
       liveBarRef.current = lastBar ? { ...lastBar } : null;
       const nextClose = lastBar ? lastBar.close : null;
       if (lastTickPriceRef.current !== nextClose) {
@@ -1513,6 +1675,29 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       );
     }
 
+    if (!broadcastMode && pendingOrders.length > 0) {
+      for (const ord of pendingOrders) {
+        if (!Number.isFinite(ord.price) || ord.price <= 0) continue;
+        const sideLabel = ord.side === 'buy' ? 'LONG' : 'SHORT';
+        const lineColor =
+          ord.kind === 'STOP'
+            ? '#F59E0B'
+            : ord.side === 'buy'
+              ? '#089981'
+              : '#F23645';
+        created.push(
+          candleSeries.createPriceLine({
+            price: ord.price,
+            color: lineColor,
+            lineWidth: 1,
+            lineStyle: LineStyle.LargeDashed,
+            axisLabelVisible: true,
+            title: `${ord.kind} ${sideLabel} · $${Math.round(ord.sizeUsd)}`,
+          })
+        );
+      }
+    }
+
     positionPriceLinesRef.current = created;
 
     return () => {
@@ -1526,7 +1711,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       }
       positionPriceLinesRef.current = [];
     };
-  }, [broadcastMode, overlayConfig.showPaperPositionLines, openPaperPositions, selectedTrade]);
+  }, [broadcastMode, overlayConfig.showPaperPositionLines, openPaperPositions, selectedTrade, pendingOrders]);
 
   // Explicit reset trigger from parent toolbar
   useEffect(() => {
@@ -1547,7 +1732,16 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     }
   }, [cursorTool, showPane2, showPane3, heights.p1, heights.p2, heights.p3]);
 
-  // 60fps requestAnimationFrame tick batching for live orderbook price updates
+  // Reset pending interpolation target cleanly on symbol/timeframe switch
+  useEffect(() => {
+    pendingLivePriceRef.current = null;
+    if (tickRafRef.current !== null) {
+      cancelAnimationFrame(tickRafRef.current);
+      tickRafRef.current = null;
+    }
+  }, [symbol, timeframe]);
+
+  // 60fps smooth candle interpolation for fast live orderbook ticks (never cancels in-flight RAF on rapid ticks)
   useEffect(() => {
     if (effectiveDataSource === 'SYNTHETIC' || !liveOrderbook) return;
     const nextPrice = Number(liveOrderbook.lastPrice);
@@ -1562,18 +1756,22 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     pendingLivePriceRef.current = nextPrice;
     if (tickRafRef.current !== null) return;
 
-    tickRafRef.current = requestAnimationFrame(() => {
+    const stepLiveCandle = () => {
       tickRafRef.current = null;
-      const p = pendingLivePriceRef.current;
+      const target = pendingLivePriceRef.current;
       const bar = liveBarRef.current;
       const series = candleSeriesRef.current;
-      if (p === null || !bar || !series) return;
+      if (target === null || !bar || !series) return;
+
+      const diff = target - bar.close;
+      const snapEps = Math.max(minMoveRef.current * 0.25, Math.abs(target) * 1e-6);
+      const nextClose = Math.abs(diff) <= snapEps ? target : bar.close + diff * 0.36;
 
       const updated: SanitizedBar = {
         ...bar,
-        close: p,
-        high: Math.max(bar.high, p),
-        low: Math.min(bar.low, p),
+        close: nextClose,
+        high: Math.max(bar.high, nextClose, target),
+        low: Math.min(bar.low, nextClose, target),
       };
       liveBarRef.current = updated;
       try {
@@ -1585,21 +1783,21 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
           close: updated.close,
         });
       } catch {
-        // Guard against race during symbol switch
+        // Guard against transient race during symbol switch
       }
-      if (lastTickPriceRef.current !== p) {
-        lastTickPriceRef.current = p;
-        setLiveTickPrice(p);
+
+      if (lastTickPriceRef.current !== nextClose) {
+        lastTickPriceRef.current = nextClose;
+        setLiveTickPrice(nextClose);
         scheduleProjectionSync();
       }
-    });
 
-    return () => {
-      if (tickRafRef.current !== null) {
-        cancelAnimationFrame(tickRafRef.current);
-        tickRafRef.current = null;
+      if (Math.abs(target - nextClose) > snapEps) {
+        tickRafRef.current = requestAnimationFrame(stepLiveCandle);
       }
     };
+
+    tickRafRef.current = requestAnimationFrame(stepLiveCandle);
   }, [effectiveDataSource, liveOrderbook, symbol, scheduleProjectionSync]);
 
   // Projection helpers for coordinate-synced React/Tailwind overlays
@@ -1674,12 +1872,12 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   const lastBarClose = liveTickPrice ?? bars[bars.length - 1]?.close ?? null;
 
   const heatmapMaxBarW = useMemo(
-    () => Math.max(48, Math.min(projection.plotW * 0.52, Math.round(105 * heatmapZoom))),
+    () => Math.max(48, Math.min(projection.plotW * 0.8, Math.round(130 * heatmapZoom))),
     [projection.plotW, heatmapZoom]
   );
 
   const footprintMaxBarW = useMemo(
-    () => Math.max(36, Math.min(projection.plotW * 0.36, Math.round(78 * heatmapZoom))),
+    () => Math.max(36, Math.min(projection.plotW * 0.8, Math.round(115 * heatmapZoom))),
     [projection.plotW, heatmapZoom]
   );
 
@@ -1690,26 +1888,172 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
     (overlayConfig.showFootprint && Boolean(footprintData && footprintData.bins.length > 0));
 
   const heatmapZoneW = useMemo(
-    () => Math.max(76, Math.min(projection.plotW * 0.48, Math.max(heatmapMaxBarW, footprintMaxBarW) + 12)),
+    () => Math.max(76, Math.min(projection.plotW * 0.55, Math.max(heatmapMaxBarW, footprintMaxBarW) + 12)),
     [projection.plotW, heatmapMaxBarW, footprintMaxBarW]
   );
 
-  // Native non-passive wheel listener so scrolling over the right heatmap zooms it without zooming candles
+  const lastInducementHoverIdRef = useRef<string | null>(null);
+  const passiveOverlayCtxRef = useRef({
+    hasValidProjection: false,
+    hasRightProfileLayer: false,
+    plotW: 0,
+    plotH: 0,
+    heatmapZoneW: 0,
+    showInducement: false,
+    inducementAnalysis: null as InducementAnalysisResult | null,
+    inducementLayers: overlayConfig.inducementLayers,
+    inducementVisibleCount: 0,
+    xForInducementIdx,
+    yForPrice,
+    onHoverInducement,
+    updateHeatmapZoom,
+  });
+  passiveOverlayCtxRef.current = {
+    hasValidProjection: projection.plotW > 40 && projection.plotH > 40,
+    hasRightProfileLayer,
+    plotW: projection.plotW,
+    plotH: projection.plotH,
+    heatmapZoneW,
+    showInducement: overlayConfig.showInducement,
+    inducementAnalysis,
+    inducementLayers: overlayConfig.inducementLayers,
+    inducementVisibleCount,
+    xForInducementIdx,
+    yForPrice,
+    onHoverInducement,
+    updateHeatmapZoom,
+  };
+
+  // Passive Pane-1 listener: keeps Inducement hover tooltips & Heatmap wheel/dblclick zoom alive
+  // while leaving 100% of in-plot overlays pointer-events-none so left-mouse drags always pan Layer 1.
   useEffect(() => {
-    const el = heatmapZoneRef.current;
-    if (!el || !hasRightProfileLayer) return;
+    const el = pane1BoxRef.current;
+    if (!el) return;
+
+    const clearInducementHover = () => {
+      if (lastInducementHoverIdRef.current !== null) {
+        lastInducementHoverIdRef.current = null;
+        passiveOverlayCtxRef.current.onHoverInducement(null);
+      }
+    };
+
+    const isInsideHeatmapZone = (x: number, y: number): boolean => {
+      const ctx = passiveOverlayCtxRef.current;
+      return (
+        ctx.hasValidProjection &&
+        ctx.hasRightProfileLayer &&
+        x >= ctx.plotW - ctx.heatmapZoneW &&
+        x <= ctx.plotW &&
+        y >= 0 &&
+        y <= ctx.plotH
+      );
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const ctx = passiveOverlayCtxRef.current;
+      const isFloating = e.target instanceof Element && Boolean(e.target.closest('[data-chart-floating]'));
+      const isDragging = e.buttons !== 0;
+
+      if (isDragging) {
+        clearInducementHover();
+        if (!isFloating) setIsHoveringHeatmap(false);
+        return;
+      }
+
+      if (isFloating) {
+        clearInducementHover();
+        return;
+      }
+
+      const rect = el.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+
+      setIsHoveringHeatmap(isInsideHeatmapZone(x, y));
+
+      if (
+        !ctx.hasValidProjection ||
+        !ctx.showInducement ||
+        !ctx.inducementAnalysis ||
+        x < 0 ||
+        y < 0 ||
+        x > ctx.plotW ||
+        y > ctx.plotH
+      ) {
+        clearInducementHover();
+        return;
+      }
+
+      const hit = hitTestInducementOverlay(
+        { x, y },
+        {
+          analysis: ctx.inducementAnalysis,
+          layers: ctx.inducementLayers,
+          visibleCount: ctx.inducementVisibleCount,
+          xForIdx: (idx) => ctx.xForInducementIdx(idx),
+          yForPrice: ctx.yForPrice,
+          plotLeftX: 0,
+          plotRightX: ctx.plotW,
+          plotTopY: 0,
+          plotBottomY: ctx.plotH,
+        }
+      );
+      const nextId = hit?.id ?? null;
+      if (nextId !== lastInducementHoverIdRef.current) {
+        lastInducementHoverIdRef.current = nextId;
+        ctx.onHoverInducement(hit);
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const isFloating = e.target instanceof Element && Boolean(e.target.closest('[data-chart-floating]'));
+      if (!isFloating) {
+        clearInducementHover();
+        setIsHoveringHeatmap(false);
+      }
+    };
+
+    const onPointerLeave = () => {
+      clearInducementHover();
+      setIsHoveringHeatmap(false);
+    };
+
+    // Capture-phase non-passive wheel listener: scrolling over the right heatmap zooms it without zooming candles
     const onWheel = (e: WheelEvent) => {
+      const rect = el.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      if (!isInsideHeatmapZone(x, y)) return;
       e.preventDefault();
       e.stopPropagation();
       const delta = -e.deltaY;
       const step = Math.abs(delta) > 40 ? 0.16 : 0.1;
-      updateHeatmapZoom((prev) => prev + (delta > 0 ? step : -step));
+      passiveOverlayCtxRef.current.updateHeatmapZoom((prev) => prev + (delta > 0 ? step : -step));
     };
-    el.addEventListener('wheel', onWheel, { passive: false });
+
+    const onDblClick = (e: MouseEvent) => {
+      if (e.target instanceof Element && e.target.closest('[data-chart-floating]')) return;
+      const rect = el.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      if (!isInsideHeatmapZone(x, y)) return;
+      passiveOverlayCtxRef.current.updateHeatmapZoom(() => 1.6);
+    };
+
+    el.addEventListener('pointermove', onPointerMove, { passive: true });
+    el.addEventListener('pointerdown', onPointerDown, { passive: true });
+    el.addEventListener('pointerleave', onPointerLeave, { passive: true });
+    el.addEventListener('wheel', onWheel, { capture: true, passive: false });
+    el.addEventListener('dblclick', onDblClick);
     return () => {
-      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('pointermove', onPointerMove);
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('pointerleave', onPointerLeave);
+      el.removeEventListener('wheel', onWheel, true);
+      el.removeEventListener('dblclick', onDblClick);
     };
-  }, [hasRightProfileLayer, updateHeatmapZoom]);
+  }, []);
 
   const liveObGuides = useMemo(() => {
     if (!overlayConfig.showOrderbookHeatmap) return null;
@@ -1775,6 +2119,33 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
       {/* PANE 1: Candles + Volume + EMAs + VWAP + Synced React/Tailwind Overlays */}
       <div
         ref={pane1BoxRef}
+        onContextMenu={(e) => {
+          if (!onPane1ContextMenu) return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('[data-chart-floating]')) return;
+          const box = pane1BoxRef.current;
+          if (!box) return;
+          const rect = box.getBoundingClientRect();
+          const x = e.clientX - rect.left;
+          const y = e.clientY - rect.top;
+          e.preventDefault();
+          const rawPrice = candleSeriesRef.current?.coordinateToPrice(y);
+          const price =
+            typeof rawPrice === 'number' && Number.isFinite(rawPrice) && rawPrice > 0
+              ? Number(rawPrice)
+              : null;
+          const rawTime = chart1Ref.current?.timeScale().coordinateToTime(x);
+          const timeSec =
+            typeof rawTime === 'number' && Number.isFinite(rawTime) ? Number(rawTime) : null;
+          onPane1ContextMenu({
+            x,
+            y,
+            containerWidth: rect.width,
+            containerHeight: rect.height,
+            price,
+            timeSec,
+          });
+        }}
         className="relative w-full overflow-hidden border-b border-[#1B2230]"
         style={{ height: heights.p1 }}
       >
@@ -1823,29 +2194,48 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                 overlayOpacity.heatmapOpacity > 0.01 &&
                 (heatmapBands.length > 0 || liveObGuides) && (
                 <g opacity={overlayOpacity.heatmapOpacity}>
-                  {heatmapBands.map((band, i) => {
-                    const yCenter = yForPrice(band.price);
-                    if (yCenter < -14 || yCenter > projection.plotH + 14) return null;
-                    const bandH = Math.max(3, Math.min(9.5, 4.2 * Math.pow(heatmapZoom, 0.45)));
-                    const w = Math.max(10, Math.min(heatmapMaxBarW, band.intensity * heatmapMaxBarW));
-                    const isTopWall =
-                      band === liveObGuides?.maxBidWall || band === liveObGuides?.maxAskWall;
-                    const color = band.side === 'BID' ? '#089981' : '#F23645';
-                    return (
-                      <rect
-                        key={`ob-${band.side}-${i}`}
-                        x={projection.plotW - w}
-                        y={yCenter - bandH / 2}
-                        width={w}
-                        height={bandH}
-                        fill={color}
-                        fillOpacity={Math.min(0.58, (isTopWall ? 0.28 : 0.1) + band.intensity * 0.3)}
-                        stroke={isTopWall ? color : undefined}
-                        strokeOpacity={isTopWall ? 0.85 : undefined}
-                        strokeWidth={isTopWall ? 0.8 : undefined}
-                      />
-                    );
-                  })}
+                  {(() => {
+                    const maxBandH = Math.max(3, Math.min(9.5, 4.2 * Math.pow(heatmapZoom, 0.45)));
+                    const visibleYs: number[] = [];
+                    for (const b of heatmapBands) {
+                      const yc = yForPrice(b.price);
+                      if (yc >= -14 && yc <= projection.plotH + 14) visibleYs.push(yc);
+                    }
+                    visibleYs.sort((a, b) => a - b);
+                    let spacingSum = 0;
+                    let spacingCount = 0;
+                    for (let k = 1; k < visibleYs.length; k++) {
+                      const d = visibleYs[k] - visibleYs[k - 1];
+                      if (d > 0.25) {
+                        spacingSum += d;
+                        spacingCount++;
+                      }
+                    }
+                    const avgPxGap = spacingCount > 0 ? spacingSum / spacingCount : maxBandH;
+                    const adaptiveBandH = Math.max(1.5, Math.min(maxBandH, avgPxGap * 0.88));
+                    return heatmapBands.map((band, i) => {
+                      const yCenter = yForPrice(band.price);
+                      if (yCenter < -14 || yCenter > projection.plotH + 14) return null;
+                      const w = Math.max(10, Math.min(heatmapMaxBarW, band.intensity * heatmapMaxBarW));
+                      const isTopWall =
+                        band === liveObGuides?.maxBidWall || band === liveObGuides?.maxAskWall;
+                      const color = band.side === 'BID' ? '#089981' : '#F23645';
+                      return (
+                        <rect
+                          key={`ob-${band.side}-${i}`}
+                          x={projection.plotW - w}
+                          y={yCenter - adaptiveBandH / 2}
+                          width={w}
+                          height={adaptiveBandH}
+                          fill={color}
+                          fillOpacity={Math.min(0.58, (isTopWall ? 0.28 : 0.1) + band.intensity * 0.3)}
+                          stroke={isTopWall ? color : undefined}
+                          strokeOpacity={isTopWall ? 0.85 : undefined}
+                          strokeWidth={isTopWall ? 0.8 : undefined}
+                        />
+                      );
+                    });
+                  })()}
 
                   {/* Strongest visible Bid/Ask Liquidity Walls (flash winner once on candle close in active candle color) */}
                   {liveObGuides?.maxBidWall && (() => {
@@ -2286,7 +2676,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
 
               {/* Inducement Background (Fibonacci Retracement / Extensions / OTE / Chart Pattern) */}
               {overlayConfig.showInducement && inducementAnalysis && (
-                <g className="pointer-events-auto">
+                <g className="pointer-events-none">
                   <InducementBackgroundSvg
                     analysis={inducementAnalysis}
                     layers={overlayConfig.inducementLayers}
@@ -2298,12 +2688,11 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                     plotTopY={0}
                     plotBottomY={projection.plotH}
                     compactMode={compactMode}
-                    onHoverInfo={onHoverInducement}
                   />
                 </g>
               )}
 
-              {/* 30m Bar-Prediction Shadow Cone & Adaptive Quantum Bands (steady compositing, zero flicker) */}
+              {/* 30m Bar-Prediction Shadow Cone & Adaptive Quantum Bands (anchored to live candle close) */}
               {predSnapshot && (overlayConfig.showPredShadow || overlayConfig.showQuantumBands) && (
                 <g>
                   <Prediction30mOverlaySvg
@@ -2317,13 +2706,14 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                     plotTopY={0}
                     plotBottomY={projection.plotH}
                     compactMode={compactMode}
+                    liveAnchorPrice={liveTickPrice ?? liveBarRef.current?.close ?? null}
                   />
                 </g>
               )}
 
               {/* Inducement Foreground (SMC IDM/SWEEP/BOS/CHoCH, Wicks, RSI-Div/EMA, Double Top/SKS labels) */}
               {overlayConfig.showInducement && inducementAnalysis && (
-                <g className="pointer-events-auto">
+                <g className="pointer-events-none">
                   <InducementForegroundSvg
                     analysis={inducementAnalysis}
                     layers={overlayConfig.inducementLayers}
@@ -2335,7 +2725,6 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                     plotTopY={0}
                     plotBottomY={projection.plotH}
                     compactMode={compactMode}
-                    onHoverInfo={onHoverInducement}
                   />
                 </g>
               )}
@@ -2359,6 +2748,7 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                   showHoverCard={showPatternHoverCard}
                   netScorePct={netScorePct}
                   netScoreNote={netScoreNote}
+                  containerRef={pane1BoxRef}
                 />
               </OverlayErrorBoundary>
             )}
@@ -2375,12 +2765,26 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                   yForPrice={yForPrice}
                   selectedMarkerId={selectedClosedLoopMarkerId}
                   onSelectMarker={onSelectClosedLoopMarker}
+                  containerRef={pane1BoxRef}
                 />
               </OverlayErrorBoundary>
             )}
 
-            {/* Real Live Tick Pulse positioned precisely on the active candle close coordinate */}
+            {/* Draggable Floating Trade Detail Window (minimal: Trade-ID, Direction, Net PnL) */}
+            {!broadcastMode && selectedTrade && onSelectTrade && (
+              <OverlayErrorBoundary name="trade-detail" resetKey={`${symbol}::${selectedTrade.id}`}>
+                <FloatingTradeDetailWindow
+                  trade={selectedTrade}
+                  plotW={projection.plotW}
+                  plotH={projection.plotH}
+                  onClose={() => onSelectTrade(null)}
+                />
+              </OverlayErrorBoundary>
+            )}
+
+            {/* Real Live Tick Pulse positioned precisely on the active candle close coordinate (when 30M shadow is off) */}
             {effectiveDataSource !== 'SYNTHETIC' &&
+              !(predSnapshot && overlayConfig.showPredShadow) &&
               projection.livePriceY !== null &&
               projection.livePriceY >= 4 &&
               projection.livePriceY <= projection.plotH - 4 &&
@@ -2420,15 +2824,11 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
           </OverlayErrorBoundary>
         )}
 
-        {/* Interactive mouse-wheel zoom zone aligned strictly over the right-side Orderbook Heatmap / Footprint strip */}
+        {/* Visual highlight strip for right-side Orderbook Heatmap / Footprint (100% pan-through; wheel/dblclick handled passively on pane1BoxRef) */}
         {hasValidProjection && hasRightProfileLayer && (
           <div
             ref={heatmapZoneRef}
-            onMouseEnter={() => setIsHoveringHeatmap(true)}
-            onMouseLeave={() => setIsHoveringHeatmap(false)}
-            onDoubleClick={() => updateHeatmapZoom(() => 1.6)}
-            title="Mausrad über Heatmap: größer / kleiner zoomen · Doppelklick: Reset (160%)"
-            className={`absolute top-0 z-20 transition-colors cursor-ns-resize ${
+            className={`absolute top-0 z-20 pointer-events-none transition-colors ${
               isHoveringHeatmap
                 ? 'border-l border-[#00E5FF]/45 bg-[#00E5FF]/[0.025]'
                 : 'border-l border-transparent'
@@ -2441,9 +2841,11 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
           >
             <div
               data-chart-floating
+              onMouseEnter={() => setIsHoveringHeatmap(true)}
               onMouseDown={(e) => e.stopPropagation()}
               onDoubleClick={(e) => e.stopPropagation()}
-              className={`absolute top-1.5 right-1.5 flex flex-col gap-1 px-1.5 py-1 bg-[#07090E]/92 border text-[9px] font-mono tabular-nums transition-opacity ${
+              title="Mausrad über Heatmap: größer / kleiner zoomen · Doppelklick: Reset (160%)"
+              className={`pointer-events-auto absolute top-1.5 right-1.5 flex flex-col gap-1 px-1.5 py-1 bg-[#07090E]/92 border text-[9px] font-mono tabular-nums transition-opacity ${
                 isHoveringHeatmap
                   ? 'opacity-100 border-[#00E5FF]/60 text-[#E6EDF3]'
                   : 'opacity-45 border-[#1B2230] text-[#8B95A5]'

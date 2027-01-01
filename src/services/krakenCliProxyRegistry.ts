@@ -328,6 +328,7 @@ export async function executePaperBridgeOrder(params: {
   symbol: string;
   side: 'buy' | 'sell';
   sizeUsd: number;
+  leverage?: number;
   price?: number;
   executionRoute?: string;
   strategyId?: string;

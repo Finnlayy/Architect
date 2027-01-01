@@ -92,47 +92,71 @@ import { SymbolQuickSearch } from './components/SymbolQuickSearch';
 import { ArcadeAudioControl } from './components/ArcadeAudioControl';
 import { ShadingOpacityPopover } from './components/ShadingOpacityPopover';
 import { loadOverlayOpacity } from './theme/overlayOpacityStore';
+import { PionexTerminalOrderPanel } from './features/pionex-execution/PionexTerminalOrderPanel';
+import {
+  PionexOrderConfirmModal,
+  type PionexOrderDraft,
+} from './features/pionex-execution/PionexOrderConfirmModal';
+import { cancelAllPionexOrders } from './features/pionex-execution/pionexExecutionClient';
+import type { PionexExecutionStatus } from './types/pionexExecution';
 
-// Isolated lazy-loaded micro-frontend chunks (downloaded only when opened)
-const TerminalDiagnosticsDrawer = React.lazy(() =>
+import { lazyWithRetry } from './utils/lazyWithRetry';
+import { resolveStrategySelection } from './utils/strategySelection';
+
+// Isolated lazy-loaded micro-frontend chunks (with automatic retry & stale-chunk reload recovery)
+const TerminalDiagnosticsDrawer = lazyWithRetry(() =>
   import('./components/TerminalDiagnosticsDrawer').then((m) => ({ default: m.TerminalDiagnosticsDrawer }))
 );
-const PaperLedgersDrawer = React.lazy(() =>
+const PaperLedgersDrawer = lazyWithRetry(() =>
   import('./components/PaperLedgersDrawer').then((m) => ({ default: m.PaperLedgersDrawer }))
 );
-const TerminalCmcIntelligenceTab = React.lazy(() =>
+const TerminalCmcIntelligenceTab = lazyWithRetry(() =>
   import('./components/TerminalCmcIntelligenceTab').then((m) => ({ default: m.TerminalCmcIntelligenceTab }))
 );
-const TerminalPionexUniverseTab = React.lazy(() =>
+const TerminalPionexUniverseTab = lazyWithRetry(() =>
   import('./components/TerminalPionexUniverseTab').then((m) => ({ default: m.TerminalPionexUniverseTab }))
 );
-const EquityDrawdownHeatmap = React.lazy(() =>
+const EquityDrawdownHeatmap = lazyWithRetry(() =>
   import('./components/EquityDrawdownHeatmap').then((m) => ({ default: m.EquityDrawdownHeatmap }))
 );
-const DriveBlueprintModal = React.lazy(() =>
+const DriveBlueprintModal = lazyWithRetry(() =>
   import('./components/DriveBlueprintModal').then((m) => ({ default: m.DriveBlueprintModal }))
 );
-const LiveCommentatorDesk = React.lazy(() =>
+const LiveCommentatorDesk = lazyWithRetry(() =>
   import('./components/LiveCommentatorDesk').then((m) => ({ default: m.LiveCommentatorDesk }))
 );
-const VoiceTeachModal = React.lazy(() =>
+const VoiceTeachModal = lazyWithRetry(() =>
   import('./components/VoiceTeachModal').then((m) => ({ default: m.VoiceTeachModal }))
 );
-const BroadcastStreamFullscreen = React.lazy(() =>
+const BroadcastStreamFullscreen = lazyWithRetry(() =>
   import('./components/BroadcastStreamFullscreen').then((m) => ({ default: m.BroadcastStreamFullscreen }))
 );
-const BacktestStudioWindow = React.lazy(() =>
+const BacktestStudioWindow = lazyWithRetry(() =>
   import('./components/BacktestStudioWindow').then((m) => ({ default: m.BacktestStudioWindow }))
 );
-const OptimizerBenchmarkWindow = React.lazy(() =>
+const OptimizerBenchmarkWindow = lazyWithRetry(() =>
   import('./components/OptimizerBenchmarkWindow').then((m) => ({ default: m.OptimizerBenchmarkWindow }))
 );
-const PropFirmStudioWindow = React.lazy(() =>
+const PropFirmStudioWindow = lazyWithRetry(() =>
   import('./components/PropFirmStudioWindow').then((m) => ({ default: m.PropFirmStudioWindow }))
 );
-const MultiAgentDualLoopPanel = React.lazy(() =>
+const MultiAgentDualLoopPanel = lazyWithRetry(() =>
   import('./components/MultiAgentDualLoopPanel').then((m) => ({ default: m.MultiAgentDualLoopPanel }))
 );
+const VisualStrategyBuilderModal = lazyWithRetry(() =>
+  import('./features/strategy-builder/VisualStrategyBuilderModal').then((m) => ({
+    default: m.VisualStrategyBuilderModal,
+  }))
+);
+const OAuthIntegrationsModal = lazyWithRetry(() =>
+  import('./features/oauth/OAuthIntegrationsModal').then((m) => ({
+    default: m.OAuthIntegrationsModal,
+  }))
+);
+import type {
+  ChartRuleSpecV1,
+  DrawnPositionStrategySeed,
+} from './features/strategy-builder/chartRuleEngine';
 import {
   TerminalNotificationBell,
   LiveEventToastStack,
@@ -175,6 +199,7 @@ import {
   Sliders,
   Code2,
   HardDrive,
+  KeyRound,
   Search,
   Zap,
   Clock,
@@ -190,9 +215,18 @@ import {
   Layers,
   PanelLeft,
   PanelRight,
+  MousePointerClick,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { WorkspaceMode } from './shared/workspaceMode';
+import { RadialMenuConfigTab } from './components/RadialMenuConfigTab';
+import { PionexWalletWorkspace } from './features/pionex-wallet/PionexWalletWorkspace';
+import {
+  classifyTerminalOrderKind,
+  shouldTriggerTerminalPendingOrder,
+  type TerminalPendingOrder,
+} from './features/lwc-chart/radialMenuConfig';
 
 const PROVIDER_BADGE_STYLES: Record<DataProviderId, string> = {
   KRAKEN: 'text-[#00E5FF] border-[#00E5FF]/40 bg-[#00E5FF]/10',
@@ -386,6 +420,8 @@ export function App() {
   const lastPineRef = useRef({ strategyId: activeStrategy.id, code: editablePineScript });
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState<boolean>(false);
   const [isPaperLedgersOpen, setIsPaperLedgersOpen] = useState<boolean>(false);
+  const [isStrategyBuilderOpen, setIsStrategyBuilderOpen] = useState<boolean>(false);
+  const [strategyBuilderSeed, setStrategyBuilderSeed] = useState<DrawnPositionStrategySeed | null>(null);
   const [appTheme, setAppTheme] = useState<AppThemeId>(() => loadSavedThemeId());
 
   useEffect(() => {
@@ -427,6 +463,13 @@ export function App() {
   }, [layoutPrefs]);
   const [memoryTelemetry, setMemoryTelemetry] = useState<SystemMemoryTelemetry | null>(null);
   const [isDriveModalOpen, setIsDriveModalOpen] = useState<boolean>(false);
+  const [isOAuthModalOpen, setIsOAuthModalOpen] = useState<boolean>(false);
+  const [executionVenue, setExecutionVenue] = useState<'PAPER' | 'PIONEX'>('PAPER');
+  const [pionexOwnerToken, setPionexOwnerToken] = useState<string | null>(null);
+  const [pionexExecutionStatus, setPionexExecutionStatus] = useState<PionexExecutionStatus | null>(
+    null
+  );
+  const [pionexOrderDraft, setPionexOrderDraft] = useState<PionexOrderDraft | null>(null);
   const [driveUser, setDriveUser] = useState<User | null>(null);
   const [driveFiles, setDriveFiles] = useState<DriveBlueprintItem[]>([]);
   const [isDriveLoading, setIsDriveLoading] = useState<boolean>(false);
@@ -1518,26 +1561,54 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeStrategy.id, activeStrategy.symbol, activeStrategy.timeframe, customCsvCandles]);
 
-  const selectStrategy = (strat: StrategyDefinition) => {
+  const selectStrategy = (
+    strat: StrategyDefinition,
+    options?: { preserveChartMarket?: boolean }
+  ) => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
       setIsJobRunning(false);
       setJobStageLabel('BEREIT');
     }
-    setActiveStrategy(strat);
-    void persistStrategyToBackend(strat, undefined, undefined, { keepPaperBook: true });
+    const nextStrat = resolveStrategySelection(strat, activeStrategyRef.current, options);
+    activeStrategyRef.current = nextStrat;
+    setActiveStrategy(nextStrat);
+    // Keep the stored template's default symbol untouched when only switching strategies on the current chart
+    void persistStrategyToBackend(
+      options?.preserveChartMarket ? strat : nextStrat,
+      undefined,
+      undefined,
+      { keepPaperBook: true }
+    );
   };
 
   // Own Pine script: it generates the signals of the active strategy
   const applyPineSource = (
     pineSource: string | undefined,
-    pineInputs?: StrategyDefinition['pineInputs']
+    pineInputs?: StrategyDefinition['pineInputs'],
+    extra?: Partial<
+      Pick<
+        StrategyDefinition,
+        'name' | 'pineFilePath' | 'pineFileHash' | 'pineExecutionMode' | 'pineSignalMapping'
+      >
+    >
   ) => {
+    const base = activeStrategyRef.current;
+    const isClearing = pineSource === undefined;
     const updated: StrategyDefinition = {
-      ...activeStrategyRef.current,
+      ...base,
+      ...(extra?.name ? { name: extra.name } : {}),
       pineSource,
       pineInputs,
+      pineFilePath: isClearing ? undefined : extra?.pineFilePath ?? base.pineFilePath,
+      pineFileHash: isClearing ? undefined : extra?.pineFileHash ?? base.pineFileHash,
+      pineExecutionMode: isClearing ? undefined : extra?.pineExecutionMode ?? base.pineExecutionMode,
+      pineSignalMapping: isClearing
+        ? undefined
+        : extra && 'pineSignalMapping' in extra
+          ? extra.pineSignalMapping
+          : base.pineSignalMapping,
       updatedAt: Date.now(),
     };
     lastPineRef.current = { strategyId: updated.id, code: pineSource || '' };
@@ -1545,6 +1616,137 @@ export function App() {
     setActiveStrategy(updated);
     setStrategies((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
     void handleRunBacktest(updated, { forceRestart: true });
+  };
+
+  const handleImportPineLibraryFiles = async (
+    items: Array<{ file: import('./types/terminal').PineLibraryFile; source: string }>
+  ) => {
+    if (!items.length) return;
+    const base = activeStrategyRef.current;
+    const nextList = [...strategies];
+    const touched: StrategyDefinition[] = [];
+
+    for (const { file, source } of items) {
+      const existingIdx = nextList.findIndex((s) => s.pineFilePath === file.relativePath);
+      if (existingIdx >= 0) {
+        const updated: StrategyDefinition = {
+          ...nextList[existingIdx],
+          name: file.title || nextList[existingIdx].name,
+          pineSource: source,
+          pineFilePath: file.relativePath,
+          pineFileHash: file.hash,
+          updatedAt: Date.now(),
+        };
+        nextList[existingIdx] = updated;
+        touched.push(updated);
+      } else {
+        const created: StrategyDefinition = {
+          ...base,
+          id: `pine-file-${file.relativePath.replace(/[^a-zA-Z0-9_-]+/g, '_')}`,
+          name: file.title || file.fileName.replace(/\.pine$/i, ''),
+          templateType: 'CUSTOM',
+          idea: `Direkt importiertes .pine-Skript (${file.relativePath})`,
+          pineSource: source,
+          pineInputs: {},
+          pineFilePath: file.relativePath,
+          pineFileHash: file.hash,
+          pineExecutionMode: 'AUTO',
+          pineSignalMapping: undefined,
+          updatedAt: Date.now(),
+        };
+        nextList.unshift(created);
+        touched.push(created);
+      }
+    }
+
+    setStrategies(nextList);
+    for (const strat of touched) {
+      try {
+        await persistStrategyToBackend(strat, undefined, undefined, { keepPaperBook: true });
+      } catch {
+        // Keep local strategy list updated even if backend persistence fails transiently
+      }
+    }
+    appendLog(`${touched.length} .pine-Skript(e) in die Strategie-Bibliothek synchronisiert.`);
+  };
+
+  const handleOpenPineLibraryFile = (
+    file: import('./types/terminal').PineLibraryFile,
+    source: string
+  ) => {
+    const existing = strategies.find((s) => s.pineFilePath === file.relativePath);
+    const base = existing || activeStrategyRef.current;
+    const target: StrategyDefinition = existing
+      ? {
+          ...existing,
+          name: file.title || existing.name,
+          symbol: activeStrategyRef.current.symbol,
+          timeframe: activeStrategyRef.current.timeframe,
+          pineSource: source,
+          pineFilePath: file.relativePath,
+          pineFileHash: file.hash,
+          updatedAt: Date.now(),
+        }
+      : {
+          ...base,
+          id: `pine-file-${file.relativePath.replace(/[^a-zA-Z0-9_-]+/g, '_')}`,
+          name: file.title || file.fileName.replace(/\.pine$/i, ''),
+          templateType: 'CUSTOM',
+          idea: `Direkt importiertes .pine-Skript (${file.relativePath})`,
+          pineSource: source,
+          pineInputs: {},
+          pineFilePath: file.relativePath,
+          pineFileHash: file.hash,
+          pineExecutionMode: 'AUTO',
+          pineSignalMapping: undefined,
+          updatedAt: Date.now(),
+        };
+
+    lastPineRef.current = { strategyId: target.id, code: source };
+    setEditablePineScript(source);
+    setActiveStrategy(target);
+    setStrategies((prev) => {
+      const idx = prev.findIndex((s) => s.id === target.id);
+      return idx >= 0 ? prev.map((s) => (s.id === target.id ? target : s)) : [target, ...prev];
+    });
+    void handleRunBacktest(target, { forceRestart: true });
+  };
+
+  const handleOpenStrategyBuilder = (seed?: DrawnPositionStrategySeed | null) => {
+    setStrategyBuilderSeed(seed ?? null);
+    setIsStrategyBuilderOpen(true);
+  };
+
+  const handleSaveBuilderStrategy = async (strat: StrategyDefinition, spec: ChartRuleSpecV1) => {
+    setStrategies((prev) => {
+      const exists = prev.some((s) => s.id === strat.id);
+      return exists ? prev.map((s) => (s.id === strat.id ? strat : s)) : [strat, ...prev];
+    });
+    try {
+      const nextStore = await persistStrategyToBackend(strat, undefined, undefined, {
+        keepPaperBook: true,
+      });
+      setStrategies(nextStore.strategies);
+    } catch {
+      // Local state + chartRuleLibrary already retain the saved strategy version
+    }
+    arcadeSoundEngine.play('UI_FEEDBACK');
+    setStatusNotice(
+      `Strategie „${strat.name}“ gespeichert (Hash ${spec.versionHash.slice(0, 8)} · Paper/Live unberührt).`
+    );
+    appendLog(
+      `Chart-Rule gespeichert: "${strat.name}" (${spec.market.symbol} ${spec.market.timeframe} · ${spec.direction} · ${spec.model.leverage}× · allowLive: false).`
+    );
+  };
+
+  const handleOpenBuilderInBacktest = (strat: StrategyDefinition, spec: ChartRuleSpecV1) => {
+    void handleSaveBuilderStrategy(strat, spec);
+    const pine = strat.pineSource || '';
+    lastPineRef.current = { strategyId: strat.id, code: pine };
+    setEditablePineScript(pine);
+    setActiveStrategy(strat);
+    setWorkspaceMode('BACKTEST');
+    void handleRunBacktest(strat, { forceRestart: true });
   };
 
   const handleLoadPineFile = async (file: File) => {
@@ -1658,12 +1860,24 @@ export function App() {
       pine={backtestResult?.strategyId === activeStrategy.id ? backtestResult.pine : undefined}
       tradesCount={backtestResult?.trades.length ?? 0}
       inputs={activeStrategy.pineInputs || {}}
+      executionMode={activeStrategy.pineExecutionMode ?? 'AUTO'}
+      signalMapping={activeStrategy.pineSignalMapping}
       live={pineLive}
       onApply={() => applyPineSource(editablePineScript)}
       onLoadFile={(file) => void handleLoadPineFile(file)}
       onReset={() => applyPineSource(undefined)}
       onChangeInput={(id, value) =>
         applyPineSource(activeStrategy.pineSource, { ...activeStrategy.pineInputs, [id]: value })
+      }
+      onChangeExecutionMode={(mode) =>
+        applyPineSource(activeStrategy.pineSource, activeStrategy.pineInputs, {
+          pineExecutionMode: mode,
+        })
+      }
+      onChangeSignalMapping={(mapping) =>
+        applyPineSource(activeStrategy.pineSource, activeStrategy.pineInputs, {
+          pineSignalMapping: mapping,
+        })
       }
       onToggleLive={() => void handleTogglePineLive()}
     />
@@ -1845,7 +2059,9 @@ export function App() {
     const idToDelete = activeStrategy.id;
     const nextStore = await deleteStrategyFromBackend(idToDelete);
     setStrategies(nextStore.strategies);
-    selectStrategy(nextStore.strategies[0]);
+    selectStrategy(nextStore.strategies[0], {
+      preserveChartMarket: workspaceMode === 'BACKTEST',
+    });
     arcadeSoundEngine.play('WARNING_MEME');
     appendLog(`Strategie "${activeStrategy.name}" gelöscht.`);
   };
@@ -1943,12 +2159,56 @@ export function App() {
     }
   };
 
+  // Live-Anker Quick Execution & Drag-and-Drop Limit/Stop Bridge (Paper or Pionex Confirmation Modal)
+  const handleLiveAnkerOrder = async (req: {
+    action: 'buy' | 'sell' | 'reversal';
+    symbol: string;
+    price?: number;
+    sizeUsd?: number;
+    leverage?: number;
+  }) => {
+    if (executionVenue === 'PIONEX') {
+      const side: 'BUY' | 'SELL' =
+        req.action === 'sell'
+          ? 'SELL'
+          : req.action === 'buy'
+          ? 'BUY'
+          : paperBridge?.lastExecution?.side === 'buy'
+          ? 'SELL'
+          : 'BUY';
+      setPionexOrderDraft({
+        symbol: req.symbol,
+        marketType: 'SPOT',
+        side,
+        type: 'MARKET',
+        notionalUsd: Math.max(5, Math.round((req.sizeUsd ?? orderSizeUsd) * 100) / 100),
+        source: 'RADIAL_MENU',
+      });
+      return;
+    }
+    const norm = (s: string) => s.replace(/[/\-_:\s]/g, '').toUpperCase().replace(/^XBT/, 'BTC');
+    if (req.action === 'reversal') {
+      const existing = chartOpenPaperPositions.find((p) => norm(p.pair) === norm(req.symbol));
+      if (existing) {
+        const flipSide: 'buy' | 'sell' = existing.side === 'LONG' ? 'sell' : 'buy';
+        await handleExecutePaperOrder(flipSide, req.symbol, req.sizeUsd, req.price, req.leverage);
+        return;
+      }
+      const lastSide = paperBridge?.lastExecution?.side;
+      const fallbackSide: 'buy' | 'sell' = lastSide === 'buy' ? 'sell' : 'buy';
+      await handleExecutePaperOrder(fallbackSide, req.symbol, req.sizeUsd, req.price, req.leverage);
+      return;
+    }
+    await handleExecutePaperOrder(req.action, req.symbol, req.sizeUsd, req.price, req.leverage);
+  };
+
   // Paper Account Order Execution (Enforces Max 20 Concurrent Trades & Strategy-Isolated Redis Paper Book)
   const handleExecutePaperOrder = async (
     side: 'buy' | 'sell',
     symbolOverride?: string,
     sizeUsdOverride?: number,
-    priceOverride?: number
+    priceOverride?: number,
+    leverageOverride?: number
   ) => {
     if (isSubmittingOrder) return;
     const targetSymbol = symbolOverride || activeStrategy.symbol;
@@ -1979,7 +2239,8 @@ export function App() {
         signalId: `TERM-${Date.now().toString(36).toUpperCase()}`,
         symbol: targetSymbol,
         side,
-        sizeUsd: Math.max(10, sizeUsdOverride ?? orderSizeUsd),
+        sizeUsd: Math.max(1, sizeUsdOverride ?? orderSizeUsd),
+        leverage: leverageOverride && leverageOverride > 1 ? leverageOverride : 1,
         price: fallbackPrice,
         executionRoute: 'TERMINAL_MANUAL_TICKET',
         strategyId: currentStratId,
@@ -2054,11 +2315,23 @@ export function App() {
     }
   };
 
-  // Emergency Kill Switch (Flatten Open Trades on Active Strategy Paper Book)
+  // Emergency Kill Switch (Flatten Open Trades on Active Strategy Paper Book + Cancel/Disarm Pionex)
   const handleEmergencyFlattenAll = async () => {
     arcadeSoundEngine.play('CRITICAL_ALARM', { force: true });
     const preFlattenPositions = [...paperOpenPositions];
     try {
+      if (pionexOwnerToken) {
+        const pxKill = await cancelAllPionexOrders(pionexOwnerToken, {
+          disarm: true,
+          source: 'KILL_SWITCH',
+        }).catch(() => null);
+        if (pxKill?.status) {
+          setPionexExecutionStatus(pxKill.status);
+          appendLog(
+            `PIONEX KILL SWITCH: ${pxKill.canceledCount} offene Orders storniert · Live- & Strategie-Arming deaktiviert.`
+          );
+        }
+      }
       const res = await triggerEmergencyFlatten(activeStrategy.id);
       const updatedBridge = await fetchPaperBridgeStatus(
         activeStrategy.id,
@@ -2282,9 +2555,8 @@ export function App() {
     };
   }, [wsMarkets, polledBook, activeStrategy.symbol]);
 
-  // Real L2 Orderbook snapshot for Chart Heatmap (returns null when unavailable for active symbol)
+  // Real L2 Orderbook snapshot for Chart Heatmap (WS stream first, then polled real exchange depth)
   const chartLiveOrderbook = useMemo(() => {
-    if (!isRealKrakenData) return null;
     const rawSym = (activeStrategy.symbol || '').toUpperCase().trim();
     const cleaned = rawSym.replace(/[-_:\s]+/g, '/').replace(/^XBT(?=\/|$)/, 'BTC');
     const normalizedUsd = cleaned.includes('/')
@@ -2296,24 +2568,66 @@ export function App() {
       : cleaned;
     const normalizedUsdt = normalizedUsd.replace(/\/USD$/, '/USDT');
 
-    let candidate =
-      wsMarkets[activeStrategy.symbol] ||
-      wsMarkets[rawSym] ||
-      wsMarkets[cleaned] ||
-      wsMarkets[normalizedUsd] ||
-      wsMarkets[normalizedUsdt];
+    let candidate: (typeof wsMarkets)[string] | null = null;
 
-    if (!candidate) {
-      const targetCompact = normalizedUsd.replace(/[^A-Z0-9]/g, '');
-      const matchKey = Object.keys(wsMarkets).find((k) => {
-        const keyNorm = k
-          .toUpperCase()
-          .replace(/^XBT/, 'BTC')
-          .replace(/USDT$/, 'USD')
-          .replace(/[^A-Z0-9]/g, '');
-        return keyNorm === targetCompact;
+    if (isRealKrakenData) {
+      candidate =
+        wsMarkets[activeStrategy.symbol] ||
+        wsMarkets[rawSym] ||
+        wsMarkets[cleaned] ||
+        wsMarkets[normalizedUsd] ||
+        wsMarkets[normalizedUsdt] ||
+        null;
+
+      if (!candidate) {
+        const targetCompact = normalizedUsd.replace(/[^A-Z0-9]/g, '');
+        const matchKey = Object.keys(wsMarkets).find((k) => {
+          const keyNorm = k
+            .toUpperCase()
+            .replace(/^XBT/, 'BTC')
+            .replace(/USDT$/, 'USD')
+            .replace(/[^A-Z0-9]/g, '');
+          return keyNorm === targetCompact;
+        });
+        if (matchKey) candidate = wsMarkets[matchKey];
+      }
+    }
+
+    if (
+      (!candidate || !candidate.bids?.length || !candidate.asks?.length) &&
+      polledBook?.symbol === activeStrategy.symbol &&
+      polledBook.bids.length > 0 &&
+      polledBook.asks.length > 0
+    ) {
+      let bidCum = 0;
+      const bids = polledBook.bids.map((b) => {
+        bidCum += b.size;
+        return { price: b.price, size: b.size, total: Math.round(bidCum * 1000) / 1000 };
       });
-      if (matchKey) candidate = wsMarkets[matchKey];
+      let askCum = 0;
+      const asks = polledBook.asks.map((a) => {
+        askCum += a.size;
+        return { price: a.price, size: a.size, total: Math.round(askCum * 1000) / 1000 };
+      });
+      const bestBid = bids[0]?.price ?? 0;
+      const bestAsk = asks[0]?.price ?? 0;
+      const midPrice = bestBid > 0 && bestAsk > 0 ? (bestBid + bestAsk) / 2 : bestBid || bestAsk;
+      const spread = bestBid > 0 && bestAsk >= bestBid ? bestAsk - bestBid : 0;
+      const spreadBps = midPrice > 0 ? Math.round(((spread / midPrice) * 10000) * 10) / 10 : 0;
+
+      candidate = {
+        symbol: activeStrategy.symbol,
+        lastPrice: midPrice,
+        priceChange24h: 0,
+        high24h: midPrice,
+        low24h: midPrice,
+        volume24h: 0,
+        spread,
+        spreadBps,
+        bids,
+        asks,
+        recentTrades: [],
+      };
     }
 
     if (!candidate || !candidate.bids?.length || !candidate.asks?.length) {
@@ -2325,7 +2639,7 @@ export function App() {
       if (driftPct > 0.08) return null;
     }
     return candidate;
-  }, [isRealKrakenData, wsMarkets, activeStrategy.symbol, candles]);
+  }, [isRealKrakenData, wsMarkets, polledBook, activeStrategy.symbol, candles]);
 
   const paperInitialBalance =
     paperBridge?.paperLedger?.initial_balance ?? activeStrategy.initialCapital ?? 100.0;
@@ -2411,6 +2725,217 @@ export function App() {
     },
     [resolvePaperBracket, activeStrategy.id, activeStrategy.name, appendLog]
   );
+
+  // Terminal Right-Click Pending Limit / Stop Orders (Paper Book)
+  const [terminalPendingOrders, setTerminalPendingOrders] = useState<TerminalPendingOrder[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('omega_terminal_pending_orders_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as TerminalPendingOrder[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const pendingOrderInFlightRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'omega_terminal_pending_orders_v1',
+        JSON.stringify(terminalPendingOrders.slice(-40))
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [terminalPendingOrders]);
+
+  const activeChartPendingOrders = useMemo(() => {
+    const activeSym = activeStrategy.symbol.toUpperCase();
+    return terminalPendingOrders.filter(
+      (o) => o.strategyId === activeStrategy.id && o.symbol.toUpperCase() === activeSym
+    );
+  }, [terminalPendingOrders, activeStrategy.id, activeStrategy.symbol]);
+
+  const handleCreateTerminalPendingOrder = useCallback(
+    (side: 'buy' | 'sell', targetPrice: number, sizeUsd: number) => {
+      if (!Number.isFinite(targetPrice) || targetPrice <= 0) return;
+      const cleanSize = Math.max(1, Math.round(sizeUsd * 100) / 100);
+      if (executionVenue === 'PIONEX') {
+        setPionexOrderDraft({
+          symbol: activeStrategy.symbol,
+          marketType: 'SPOT',
+          side: side === 'buy' ? 'BUY' : 'SELL',
+          type: 'LIMIT',
+          notionalUsd: Math.max(5, cleanSize),
+          price: String(Number(targetPrice.toPrecision(8))),
+          source: 'RADIAL_MENU',
+        });
+        return;
+      }
+      const livePx =
+        chartLiveOrderbook?.lastPrice ??
+        wsMarkets[activeStrategy.symbol]?.lastPrice ??
+        candles[candles.length - 1]?.close ??
+        null;
+      const kind = classifyTerminalOrderKind(side, targetPrice, livePx);
+      const order: TerminalPendingOrder = {
+        id: `tpo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        strategyId: activeStrategy.id,
+        symbol: activeStrategy.symbol,
+        side,
+        kind,
+        price: Number(targetPrice.toPrecision(8)),
+        sizeUsd: cleanSize,
+        createdAt: Date.now(),
+      };
+      setTerminalPendingOrders((prev) => [...prev, order]);
+      arcadeSoundEngine.play('UI_FEEDBACK');
+      const label = `${kind} ${side === 'buy' ? 'LONG' : 'SHORT'}`;
+      setStatusNotice(
+        `${label} Paper-Order platziert: ${activeStrategy.symbol} @ $${formatPrice(order.price)} ($${cleanSize})`
+      );
+      appendLog(
+        `Rechtsklick ${label} platziert: ${activeStrategy.symbol} @ $${formatPrice(order.price)} ($${cleanSize})`
+      );
+      setTimeout(() => setStatusNotice(null), 3500);
+    },
+    [executionVenue, chartLiveOrderbook, wsMarkets, activeStrategy.symbol, activeStrategy.id, candles, appendLog]
+  );
+
+  const handleCancelTerminalPendingOrder = useCallback(
+    (orderId: string) => {
+      setTerminalPendingOrders((prev) => prev.filter((o) => o.id !== orderId));
+      arcadeSoundEngine.play('UI_FEEDBACK');
+      setStatusNotice('Pending Limit/Stop-Order storniert.');
+      setTimeout(() => setStatusNotice(null), 2500);
+    },
+    []
+  );
+
+  const handleCancelAllTerminalPendingOrders = useCallback(() => {
+    const activeSym = activeStrategy.symbol.toUpperCase();
+    const count = terminalPendingOrders.filter(
+      (o) => o.strategyId === activeStrategy.id && o.symbol.toUpperCase() === activeSym
+    ).length;
+    if (count === 0) {
+      setStatusNotice(`Keine offenen Limit/Stop-Orders für ${activeStrategy.symbol}.`);
+      setTimeout(() => setStatusNotice(null), 2500);
+      return;
+    }
+    setTerminalPendingOrders((prev) =>
+      prev.filter(
+        (o) => !(o.strategyId === activeStrategy.id && o.symbol.toUpperCase() === activeSym)
+      )
+    );
+    arcadeSoundEngine.play('UI_FEEDBACK');
+    setStatusNotice(`${count} Pending-Order(s) für ${activeStrategy.symbol} storniert.`);
+    setTimeout(() => setStatusNotice(null), 3000);
+  }, [terminalPendingOrders, activeStrategy.id, activeStrategy.symbol]);
+
+  const handleSetTerminalPositionSlTp = useCallback(
+    (kind: 'SL' | 'TP', targetPrice: number) => {
+      if (!Number.isFinite(targetPrice) || targetPrice <= 0) return;
+      const upperPair = activeStrategy.symbol.toUpperCase();
+      const openPos = paperOpenPositions.find(
+        (p) => (p.pair || '').toUpperCase() === upperPair
+      );
+      if (!openPos) {
+        arcadeSoundEngine.play('WARNING_MEME');
+        setStatusNotice(
+          `Keine offene Paper-Position für ${activeStrategy.symbol} vorhanden — ${kind} kann erst bei aktiver Position gesetzt werden.`
+        );
+        setTimeout(() => setStatusNotice(null), 4000);
+        return;
+      }
+      const current = resolvePaperBracket(openPos);
+      const cleanPrice = Number(targetPrice.toPrecision(8));
+      const nextBracket: PaperBookBracketDto = {
+        ...current,
+        entryPrice: Number(openPos.entry_price || current.entryPrice),
+        stopLossPrice: kind === 'SL' ? cleanPrice : current.stopLossPrice,
+        takeProfitPrice: kind === 'TP' ? cleanPrice : current.takeProfitPrice,
+        isBreakEven: kind === 'SL' ? false : current.isBreakEven,
+      };
+      setPaperBrackets((prev) => ({
+        ...prev,
+        [`${activeStrategy.id}::${upperPair}`]: nextBracket,
+      }));
+      void saveStrategyPaperBracket(activeStrategy.id, upperPair, nextBracket);
+      arcadeSoundEngine.play('UI_FEEDBACK');
+      const kindLabel = kind === 'SL' ? 'Stop-Loss' : 'Take-Profit';
+      setStatusNotice(
+        `${kindLabel} für ${activeStrategy.symbol} auf $${formatPrice(cleanPrice)} gesetzt.`
+      );
+      appendLog(
+        `Rechtsklick ${kindLabel} aktualisiert: ${activeStrategy.symbol} → $${formatPrice(cleanPrice)}`
+      );
+      setTimeout(() => setStatusNotice(null), 3500);
+    },
+    [activeStrategy.symbol, activeStrategy.id, paperOpenPositions, resolvePaperBracket, appendLog]
+  );
+
+  const handleSetTerminalBreakEven = useCallback(() => {
+    const upperPair = activeStrategy.symbol.toUpperCase();
+    const openPos = paperOpenPositions.find(
+      (p) => (p.pair || '').toUpperCase() === upperPair
+    );
+    if (!openPos) {
+      setStatusNotice(`Keine offene Paper-Position für ${activeStrategy.symbol} vorhanden.`);
+      setTimeout(() => setStatusNotice(null), 3000);
+      return;
+    }
+    handleSetPaperBreakEven(openPos);
+  }, [activeStrategy.symbol, paperOpenPositions, handleSetPaperBreakEven]);
+
+  const handleCloseTerminalOpenPosition = useCallback(() => {
+    const upperPair = activeStrategy.symbol.toUpperCase();
+    const openPos = paperOpenPositions.find(
+      (p) => (p.pair || '').toUpperCase() === upperPair
+    );
+    if (!openPos) {
+      setStatusNotice(`Keine offene Paper-Position für ${activeStrategy.symbol} vorhanden.`);
+      setTimeout(() => setStatusNotice(null), 3000);
+      return;
+    }
+    const qty = Number(openPos.vol ?? openPos.volume ?? 0);
+    const livePx =
+      chartLiveOrderbook?.lastPrice ??
+      wsMarkets[openPos.pair]?.lastPrice ??
+      Number(openPos.current_price || openPos.entry_price || 0);
+    const notionalUsd = Math.max(10, qty * livePx * 1.02);
+    const closeSide: 'buy' | 'sell' =
+      (openPos.side || (openPos.type === 'sell' ? 'SHORT' : 'LONG')) === 'SHORT' ? 'buy' : 'sell';
+    void handleExecutePaperOrder(closeSide, openPos.pair, notionalUsd, livePx);
+  }, [activeStrategy.symbol, paperOpenPositions, chartLiveOrderbook, wsMarkets]);
+
+  // Automatic Live-Price Trigger Watcher for Terminal Pending Limit/Stop Orders
+  useEffect(() => {
+    if (terminalPendingOrders.length === 0) return;
+    for (const ord of terminalPendingOrders) {
+      if (ord.strategyId !== activeStrategy.id) continue;
+      if (pendingOrderInFlightRef.current.has(ord.id)) continue;
+      const livePx =
+        (ord.symbol.toUpperCase() === activeStrategy.symbol.toUpperCase()
+          ? chartLiveOrderbook?.lastPrice ?? candles[candles.length - 1]?.close
+          : undefined) ?? wsMarkets[ord.symbol]?.lastPrice;
+      if (!livePx || !Number.isFinite(livePx) || livePx <= 0) continue;
+      if (shouldTriggerTerminalPendingOrder(ord, livePx)) {
+        pendingOrderInFlightRef.current.add(ord.id);
+        setTerminalPendingOrders((prev) => prev.filter((item) => item.id !== ord.id));
+        void handleExecutePaperOrder(ord.side, ord.symbol, ord.sizeUsd, ord.price).finally(() => {
+          pendingOrderInFlightRef.current.delete(ord.id);
+        });
+      }
+    }
+  }, [
+    terminalPendingOrders,
+    activeStrategy.id,
+    activeStrategy.symbol,
+    chartLiveOrderbook?.lastPrice,
+    candles,
+    wsMarkets,
+  ]);
 
   // Open Paper Positions matching the currently active Chart Symbol for horizontal Entry/SL/TP rendering
   const chartOpenPaperPositions = useMemo<ChartOpenPaperPosition[]>(() => {
@@ -2774,6 +3299,32 @@ export function App() {
           </button>
           <button
             type="button"
+            onClick={() => setWorkspaceMode('PIONEX_WALLET')}
+            title="Pionex Wallet (Read-Only) & CSV/ZIP Transaktions-Importer"
+            className={`px-2 sm:px-2.5 py-0.5 uppercase font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+              workspaceMode === 'PIONEX_WALLET'
+                ? 'bg-[#089981]/20 text-[#089981]'
+                : 'text-[#8B95A5] hover:text-[#089981]'
+            }`}
+          >
+            <Wallet className="w-3 h-3 shrink-0" />
+            <span>WALLET</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('RADIAL_CONFIG')}
+            title="Rechtsklick-Radialmenü für den Terminal-Chart konfigurieren"
+            className={`px-2 sm:px-2.5 py-0.5 uppercase font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
+              workspaceMode === 'RADIAL_CONFIG'
+                ? 'bg-[#00E5FF]/20 text-[#00E5FF]'
+                : 'text-[#8B95A5] hover:text-[#00E5FF]'
+            }`}
+          >
+            <MousePointerClick className="w-3 h-3 shrink-0" />
+            <span>RECHTSKLICK</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setWorkspaceMode('LIVESTREAM')}
             title="Fullscreen Live-Stream-Ansicht öffnen"
             className={`px-2 sm:px-2.5 py-0.5 uppercase font-bold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
@@ -2824,6 +3375,19 @@ export function App() {
               }
             }}
           />
+
+          <button
+            type="button"
+            onClick={() => {
+              arcadeSoundEngine.play('UI_FEEDBACK');
+              setIsOAuthModalOpen(true);
+            }}
+            title="OAuth 2.0 API-Integrationen verwalten (cTrader, Alpaca, YouTube, Drive)"
+            className="px-1.5 py-1 bg-[#07090E] border border-[#1B2230] text-[#8B95A5] hover:text-[#00E5FF] hover:border-[#00E5FF]/40 flex items-center gap-1 text-[10px] font-mono font-bold uppercase"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">OAUTH</span>
+          </button>
 
           <button
             type="button"
@@ -2904,10 +3468,46 @@ export function App() {
         </div>
       )}
 
+      {/* Dedicated Top-Level Right-Click Radial Config Tab */}
+      {workspaceMode === 'RADIAL_CONFIG' && (
+        <RadialMenuConfigTab
+          variant="workspace"
+          activeSymbol={activeStrategy.symbol}
+          referencePrice={
+            chartLiveOrderbook?.lastPrice ?? candles[candles.length - 1]?.close ?? null
+          }
+          terminalOrderSizeUsd={orderSizeUsd}
+          onReturnToTerminal={() => setWorkspaceMode('TERMINAL')}
+        />
+      )}
+
+      {/* Dedicated Read-Only Pionex Wallet & CSV/ZIP Importer Workspace */}
+      {workspaceMode === 'PIONEX_WALLET' && (
+        <PionexWalletWorkspace
+          isActive={workspaceMode === 'PIONEX_WALLET'}
+          onImportPaperCapitalSnapshot={(payload) => {
+            const nextCap = Math.max(10, Math.min(10_000_000, payload.capitalUsd));
+            const updatedStrat = { ...activeStrategy, initialCapital: nextCap };
+            setActiveStrategy(updatedStrat);
+            setStrategies((prev) =>
+              prev.map((s) => (s.id === updatedStrat.id ? updatedStrat : s))
+            );
+            syncStrategyPaperBookCapital(updatedStrat.id, nextCap).catch(() => null);
+            setStatusNotice(
+              `Einmaliger Paper-Startkapital-Snapshot übernommen: $${nextCap.toFixed(2)} (keine laufende Live-Synchronisierung).`
+            );
+          }}
+        />
+      )}
+
       {/* ===================================================================
           MAIN 3-COLUMN HIGH-DENSITY WORKSPACE (100% VIEWPORT)
          =================================================================== */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div
+        className={`flex-1 flex min-h-0 overflow-hidden ${
+          workspaceMode === 'RADIAL_CONFIG' || workspaceMode === 'PIONEX_WALLET' ? 'hidden' : ''
+        }`}
+      >
         {/* -----------------------------------------------------------------
             B. COLLAPSIBLE LEFT SIDEBAR (310px): STRATEGY + SCREENER (Default Closed)
            ----------------------------------------------------------------- */}
@@ -3148,6 +3748,17 @@ export function App() {
               onToggleMtfLayerVisible={handleToggleMtfLayerVisible}
               onRemoveMtfLayer={handleRemoveMtfLayer}
               onSetMtfLayerCandleStyle={handleSetMtfLayerCandleStyle}
+              defaultOrderSizeUsd={orderSizeUsd}
+              onLiveAnkerOrder={handleLiveAnkerOrder}
+              onOpenStrategyBuilder={handleOpenStrategyBuilder}
+              pendingOrders={activeChartPendingOrders}
+              onCreatePendingOrder={handleCreateTerminalPendingOrder}
+              onCancelPendingOrder={handleCancelTerminalPendingOrder}
+              onCancelAllPendingOrders={handleCancelAllTerminalPendingOrders}
+              onSetPositionSlTp={handleSetTerminalPositionSlTp}
+              onSetPositionBreakEven={handleSetTerminalBreakEven}
+              onCloseOpenPosition={handleCloseTerminalOpenPosition}
+              onOpenRadialConfig={() => setWorkspaceMode('RADIAL_CONFIG')}
               toolbarRightSlot={
                 <div className="flex items-center gap-1 pl-1 ml-0.5 border-l border-[#1B2230]">
                   <button
@@ -3673,9 +4284,71 @@ export function App() {
               </div>
             )}
 
-            {/* TAB 3: STRATEGY-ISOLATED PAPER / LIVE EXECUTION BLOTTER */}
+            {/* TAB 3: STRATEGY-ISOLATED PAPER / PIONEX DIRECT EXECUTION BLOTTER */}
             {bottomTab === 'EXECUTION' && (
-              <div className="flex-1 overflow-y-auto p-3 grid grid-cols-1 md:grid-cols-3 gap-3 font-mono tabular-nums text-xs">
+              <div className="flex-1 overflow-y-auto p-3 space-y-2.5 font-mono tabular-nums text-xs">
+                {/* Venue Selector Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#07090E] border border-[#1B2230] px-2.5 py-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setExecutionVenue('PAPER')}
+                      className={`px-2.5 py-1 text-[10px] font-bold uppercase border ${
+                        executionVenue === 'PAPER'
+                          ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                          : 'border-[#1B2230] text-[#8B95A5] hover:text-white'
+                      }`}
+                    >
+                      Paper Book (Isoliert)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setExecutionVenue('PIONEX')}
+                      className={`px-2.5 py-1 text-[10px] font-bold uppercase border ${
+                        executionVenue === 'PIONEX'
+                          ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]'
+                          : 'border-[#1B2230] text-[#8B95A5] hover:text-white'
+                      }`}
+                    >
+                      Pionex Direct (Spot & Perp)
+                    </button>
+                  </div>
+                  <div className="text-[10px] text-[#8B95A5]">
+                    {executionVenue === 'PIONEX'
+                      ? 'Chart-Rechtsklick öffnet Pionex Dry-Run/Bestätigungs-Dialog · Strategie-Auto-Arming im Panel'
+                      : 'Standard-Modus: Isoliertes Strategie-Paper-Book'}
+                  </div>
+                </div>
+
+                {executionVenue === 'PIONEX' ? (
+                  <PionexTerminalOrderPanel
+                    activeStrategy={activeStrategy}
+                    pineLive={pineLive}
+                    currentPrice={
+                      chartLiveOrderbook?.lastPrice ??
+                      wsMarkets[activeStrategy.symbol]?.lastPrice ??
+                      candles[candles.length - 1]?.close ??
+                      null
+                    }
+                    orderSizeUsd={orderSizeUsd}
+                    onOrderSizeUsdChange={setOrderSizeUsd}
+                    ownerToken={pionexOwnerToken}
+                    onOwnerTokenChange={setPionexOwnerToken}
+                    status={pionexExecutionStatus}
+                    onStatusChange={setPionexExecutionStatus}
+                    onOpenOrderConfirm={(draft) => setPionexOrderDraft(draft)}
+                    onNotice={(msg) => {
+                      setStatusNotice(msg);
+                      appendLog(`Pionex: ${msg}`);
+                      setTimeout(() => setStatusNotice(null), 4000);
+                    }}
+                    onError={(msg) => {
+                      setErrorBanner(msg);
+                      appendLog(`Pionex Fehler: ${msg}`);
+                    }}
+                  />
+                ) : (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {/* Direct Order Ticket */}
                 <div className="bg-[#07090E] border border-[#1B2230] p-2.5 space-y-2">
                   <div className="flex items-center justify-between border-b border-[#1B2230] pb-1">
@@ -3896,6 +4569,8 @@ export function App() {
                     </div>
                   )}
                 </div>
+              </div>
+                )}
               </div>
             )}
 
@@ -4205,6 +4880,18 @@ export function App() {
         </MicroFrontendBoundary>
       )}
 
+      {/* Unified OAuth 2.0 API Integrations Modal */}
+      {isOAuthModalOpen && (
+        <MicroFrontendBoundary name="OAuth Integrationen" compact>
+          <OAuthIntegrationsModal
+            isOpen={isOAuthModalOpen}
+            onClose={() => setIsOAuthModalOpen(false)}
+            driveConnected={Boolean(driveUser && getAccessToken())}
+            onOpenDriveModal={() => setIsDriveModalOpen(true)}
+          />
+        </MicroFrontendBoundary>
+      )}
+
       {/* Fullscreen YouTube Live Commentator Stream (Zero Backtest / Paper Views) */}
       {isBroadcastFullscreen && (
         <MicroFrontendBoundary name="Broadcast Studio">
@@ -4291,7 +4978,9 @@ export function App() {
             editablePineScript={editablePineScript}
             onChangeEditablePineScript={setEditablePineScript}
             pineControls={pineControls}
-            onSelectStrategy={selectStrategy}
+            onOpenPineLibraryFile={handleOpenPineLibraryFile}
+            onImportPineLibraryFiles={handleImportPineLibraryFiles}
+            onSelectStrategy={(strat) => selectStrategy(strat, { preserveChartMarket: true })}
             onUpdateStrategy={setActiveStrategy}
             onCreateNewStrategy={handleCreateNewStrategy}
             onSaveStrategy={handleSaveStrategy}
@@ -4330,8 +5019,18 @@ export function App() {
               if (found) handleSetPaperBreakEven(found);
             }}
             onSelectSymbol={(sym) => {
-              void handleSymbolOrTimeframeChange(sym, activeStrategy.timeframe);
+              void handleSymbolOrTimeframeChange(sym, activeStrategyRef.current.timeframe, {
+                forceRestart: true,
+              });
             }}
+            onSelectTimeframe={(tf) => {
+              void handleSymbolOrTimeframeChange(activeStrategyRef.current.symbol, tf, {
+                forceRestart: true,
+              });
+            }}
+            screenerStatus={screenerStatus}
+            pionexData={pionexData}
+            cmcData={cmcData}
             onEmergencyFlattenAll={handleEmergencyFlattenAll}
             onOpenPropFirm={() => setWorkspaceMode('PROP_FIRM')}
             onOpenStream={() => setWorkspaceMode('LIVESTREAM')}
@@ -4396,6 +5095,54 @@ export function App() {
           />
         </MicroFrontendBoundary>
       )}
+
+      {/* Visual Futures Strategy Builder Modal (strictly isolated from Livestream & active Paper/Live orders) */}
+      {isStrategyBuilderOpen && workspaceMode !== 'LIVESTREAM' && (
+        <MicroFrontendBoundary name="Strategie-Builder">
+          <VisualStrategyBuilderModal
+            isOpen={isStrategyBuilderOpen}
+            onClose={() => setIsStrategyBuilderOpen(false)}
+            symbol={activeStrategy.symbol}
+            timeframe={activeStrategy.timeframe}
+            candles={candles}
+            dataOrigin={
+              customCsvCandles
+                ? `CSV (${customCsvCandles.fileName})`
+                : `${activeProvider} · ${chartDataSource}`
+            }
+            baseStrategy={activeStrategy}
+            initialSeed={strategyBuilderSeed}
+            onSaveStrategy={handleSaveBuilderStrategy}
+            onOpenInBacktestStudio={handleOpenBuilderInBacktest}
+          />
+        </MicroFrontendBoundary>
+      )}
+      {/* Pionex Direct Order Confirmation & Dry-Run Modal */}
+      <PionexOrderConfirmModal
+        isOpen={Boolean(pionexOrderDraft)}
+        draft={pionexOrderDraft}
+        referencePrice={
+          chartLiveOrderbook?.lastPrice ??
+          wsMarkets[pionexOrderDraft?.symbol || activeStrategy.symbol]?.lastPrice ??
+          candles[candles.length - 1]?.close ??
+          null
+        }
+        ownerToken={pionexOwnerToken}
+        status={pionexExecutionStatus}
+        onClose={() => setPionexOrderDraft(null)}
+        onOrderComplete={(res, nextStatus) => {
+          if (nextStatus) setPionexExecutionStatus(nextStatus);
+          if (res.accepted) {
+            arcadeSoundEngine.play('ORDER_FILL');
+            setStatusNotice(res.message);
+            appendLog(`Pionex LIVE: ${res.message}`);
+            setTimeout(() => setStatusNotice(null), 4500);
+          } else {
+            arcadeSoundEngine.play('WARNING_MEME');
+            setErrorBanner(res.message);
+          }
+        }}
+      />
     </div>
   );
 }

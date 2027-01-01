@@ -1,5 +1,10 @@
 import React, { Suspense } from 'react';
 import { RefreshCw, AlertTriangle } from 'lucide-react';
+import {
+  isDynamicImportError,
+  isReactDispatcherMismatchError,
+  tryGuardedReload,
+} from '../utils/lazyWithRetry';
 
 interface MicroFrontendBoundaryProps {
   name: string;
@@ -43,7 +48,21 @@ class ModuleErrorBoundary extends TypedModuleComponent {
     };
   }
 
+  componentDidCatch(error: Error): void {
+    if (isDynamicImportError(error) || isReactDispatcherMismatchError(error)) {
+      tryGuardedReload();
+    }
+  }
+
   handleRetry = () => {
+    if (
+      (isDynamicImportError(this.state.message) ||
+        isReactDispatcherMismatchError(this.state.message)) &&
+      typeof window !== 'undefined'
+    ) {
+      window.location.reload();
+      return;
+    }
     this.setState((prev) => ({
       hasError: false,
       message: '',

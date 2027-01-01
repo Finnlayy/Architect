@@ -1,5 +1,10 @@
 export type AppThemeId =
   | 'quant'
+  | 'tidal-grid'
+  | 'ion-pulse'
+  | 'prism-stack'
+  | 'arbor'
+  | 'lime-flux'
   | 'amber-slate'
   | 'arctic-mono'
   | 'graphite-gold'
@@ -15,6 +20,10 @@ export interface AppThemeTokens {
   id: AppThemeId;
   label: string;
   shortDesc: string;
+  tier?: 'signature' | 'classic';
+  coverImage?: string;
+  coverBackgroundSize?: string;
+  coverBackgroundPosition?: string;
   swatchPrimary: string;
   swatchSecondary: string;
   swatchAccent: string;
@@ -60,6 +69,138 @@ export const APP_THEMES: Record<AppThemeId, AppThemeTokens> = {
     emaFast: '#00E5FF',
     emaSlow: '#F59E0B',
     vwap: '#A855F7',
+  },
+  'tidal-grid': {
+    id: 'tidal-grid',
+    label: 'Tidal Grid',
+    shortDesc: 'Petrol & Mint · Datenraster',
+    tier: 'signature',
+    coverImage: '/assets/aistudio/tidal-grid_751ad329.png',
+    swatchPrimary: '#050C0F',
+    swatchSecondary: '#09151A',
+    swatchAccent: '#2EE6B8',
+    bgCanvas: '#050C0F',
+    bgPanel: '#09151A',
+    bgElevated: '#102229',
+    border: '#18313A',
+    borderStrong: '#234552',
+    textPrimary: '#E6F5F1',
+    textMuted: '#88ADA8',
+    accentPrimary: '#2EE6B8',
+    accentBull: '#2EE6B8',
+    accentBear: '#F06470',
+    accentGold: '#F5B942',
+    accentInfo: '#38D4E6',
+    gridColor: 'rgba(24, 49, 58, 0.6)',
+    emaFast: '#2EE6B8',
+    emaSlow: '#F5B942',
+    vwap: '#38D4E6',
+  },
+  'ion-pulse': {
+    id: 'ion-pulse',
+    label: 'Ion Pulse',
+    shortDesc: 'Nachtblau · Cyan & Pink',
+    tier: 'signature',
+    coverImage: '/assets/aistudio/ion-pulse_888d812c.png',
+    swatchPrimary: '#050712',
+    swatchSecondary: '#0A1022',
+    swatchAccent: '#00E5FF',
+    bgCanvas: '#050712',
+    bgPanel: '#0A1022',
+    bgElevated: '#121B36',
+    border: '#1B294D',
+    borderStrong: '#293C6E',
+    textPrimary: '#ECF2FF',
+    textMuted: '#8FA4CF',
+    accentPrimary: '#00E5FF',
+    accentBull: '#00E5FF',
+    accentBear: '#FF3B9A',
+    accentGold: '#FBBF24',
+    accentInfo: '#38BDF8',
+    gridColor: 'rgba(27, 41, 77, 0.58)',
+    emaFast: '#00E5FF',
+    emaSlow: '#FF3B9A',
+    vwap: '#C084FC',
+  },
+  'prism-stack': {
+    id: 'prism-stack',
+    label: 'Prism Stack',
+    shortDesc: 'Indigo · Violett & Amber',
+    tier: 'signature',
+    coverImage: '/assets/aistudio/prism-stack_7c9b1c45.png',
+    swatchPrimary: '#080612',
+    swatchSecondary: '#110D22',
+    swatchAccent: '#A855F7',
+    bgCanvas: '#080612',
+    bgPanel: '#110D22',
+    bgElevated: '#1A1434',
+    border: '#2A2050',
+    borderStrong: '#3E3072',
+    textPrimary: '#F3EEFF',
+    textMuted: '#A296C6',
+    accentPrimary: '#A855F7',
+    accentBull: '#34D399',
+    accentBear: '#F472B6',
+    accentGold: '#F59E0B',
+    accentInfo: '#818CF8',
+    gridColor: 'rgba(42, 32, 80, 0.6)',
+    emaFast: '#C084FC',
+    emaSlow: '#F59E0B',
+    vwap: '#818CF8',
+  },
+  arbor: {
+    id: 'arbor',
+    label: 'Arbor',
+    shortDesc: 'Graphit & Silber · Klar',
+    tier: 'signature',
+    coverImage: '/assets/aistudio/Themeboard_9e21f4df.png',
+    coverBackgroundSize: '500% 100%',
+    coverBackgroundPosition: '75% center',
+    swatchPrimary: '#090A0C',
+    swatchSecondary: '#111316',
+    swatchAccent: '#D5DDE6',
+    bgCanvas: '#090A0C',
+    bgPanel: '#111316',
+    bgElevated: '#191C21',
+    border: '#262A32',
+    borderStrong: '#393F4B',
+    textPrimary: '#EEF1F5',
+    textMuted: '#98A2B0',
+    accentPrimary: '#D5DDE6',
+    accentBull: '#22C55E',
+    accentBear: '#EF4444',
+    accentGold: '#D8A852',
+    accentInfo: '#94A3B8',
+    gridColor: 'rgba(38, 42, 50, 0.6)',
+    emaFast: '#D5DDE6',
+    emaSlow: '#D8A852',
+    vwap: '#94A3B8',
+  },
+  'lime-flux': {
+    id: 'lime-flux',
+    label: 'Lime Flux',
+    shortDesc: 'Schwarzgrün & Lime',
+    tier: 'signature',
+    coverImage: '/assets/aistudio/lime-flux_d143ba44.png',
+    swatchPrimary: '#040905',
+    swatchSecondary: '#0A130B',
+    swatchAccent: '#A3E635',
+    bgCanvas: '#040905',
+    bgPanel: '#0A130B',
+    bgElevated: '#112013',
+    border: '#1B321D',
+    borderStrong: '#2A4B2C',
+    textPrimary: '#EDFCE9',
+    textMuted: '#8CAA8F',
+    accentPrimary: '#A3E635',
+    accentBull: '#A3E635',
+    accentBear: '#F43F5E',
+    accentGold: '#FACC15',
+    accentInfo: '#34D399',
+    gridColor: 'rgba(27, 50, 29, 0.6)',
+    emaFast: '#A3E635',
+    emaSlow: '#FACC15',
+    vwap: '#34D399',
   },
   'amber-slate': {
     id: 'amber-slate',
@@ -255,16 +396,29 @@ export const APP_THEMES: Record<AppThemeId, AppThemeTokens> = {
   },
 };
 
-export const APP_THEME_LIST: AppThemeTokens[] = [
+export const SIGNATURE_THEMES: AppThemeTokens[] = [
+  APP_THEMES['tidal-grid'],
+  APP_THEMES['ion-pulse'],
+  APP_THEMES['prism-stack'],
+  APP_THEMES.arbor,
+  APP_THEMES['lime-flux'],
+];
+
+export const CLASSIC_THEMES: AppThemeTokens[] = [
+  APP_THEMES.quant,
   APP_THEMES['amber-slate'],
   APP_THEMES['arctic-mono'],
   APP_THEMES['graphite-gold'],
   APP_THEMES['cobalt-night'],
   APP_THEMES['emerald-slate'],
-  APP_THEMES.quant,
   APP_THEMES['obsidian-arcane'],
   APP_THEMES['midnight-violet'],
   APP_THEMES['warm-grimoire'],
+];
+
+export const APP_THEME_LIST: AppThemeTokens[] = [
+  ...SIGNATURE_THEMES,
+  ...CLASSIC_THEMES,
 ];
 
 const STORAGE_KEY = 'omega_app_theme_v1';
@@ -288,6 +442,20 @@ export function getActiveThemeTokens(): AppThemeTokens {
     if (attr && attr in APP_THEMES) return APP_THEMES[attr];
   }
   return APP_THEMES[loadSavedThemeId()];
+}
+
+/**
+ * Live-preview a theme without writing to localStorage so Cancel can cleanly restore
+ * the committed theme without recreating charts, sockets, or audio contexts.
+ */
+export function previewAppTheme(themeId: AppThemeId): void {
+  const safeId: AppThemeId = themeId in APP_THEMES ? themeId : 'quant';
+  if (typeof document !== 'undefined') {
+    document.documentElement.setAttribute('data-omega-theme', safeId);
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<AppThemeId>(THEME_CHANGE_EVENT, { detail: safeId }));
+  }
 }
 
 export function applyAppTheme(themeId: AppThemeId): void {

@@ -477,24 +477,47 @@ export function buildEquityBundle(
   };
 }
 
-/**
- * Builds chronologically sorted Lightweight Charts v5 SeriesMarkers for Backtest trades.
- * Ensures every marker timestamp matches an existing bar timestamp to avoid runtime errors.
- */
-export function buildTradeSeriesMarkers(
-  bars: SanitizedBar[],
-  trades: BacktestTrade[],
-  selectedTradeId: string | null,
-  pineShapes: PinePlotShape[] = []
-): SeriesMarker<Time>[] {
-  if (!bars.length || (!trades.length && !pineShapes.length)) return [];
+export type TradeMarkerKind = 'ENTRY' | 'EXIT';
+
+export interface ParsedTradeMarkerId {
+  kind: TradeMarkerKind;
+  tradeId: string;
+}
+
+export interface TradeMarkerHitTarget {
+  tradeId: string;
+  kind: TradeMarkerKind;
+  barTimeSec: number;
+  position: 'aboveBar' | 'belowBar';
+}
+
+const TRADE_ENTRY_MARKER_PREFIX = 'trade-entry::';
+const TRADE_EXIT_MARKER_PREFIX = 'trade-exit::';
+
+export function encodeTradeMarkerId(kind: TradeMarkerKind, tradeId: string): string {
+  return `${kind === 'ENTRY' ? TRADE_ENTRY_MARKER_PREFIX : TRADE_EXIT_MARKER_PREFIX}${tradeId}`;
+}
+
+export function parseTradeMarkerId(raw: unknown): ParsedTradeMarkerId | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.startsWith(TRADE_ENTRY_MARKER_PREFIX)) {
+    const tradeId = raw.slice(TRADE_ENTRY_MARKER_PREFIX.length);
+    return tradeId ? { kind: 'ENTRY', tradeId } : null;
+  }
+  if (raw.startsWith(TRADE_EXIT_MARKER_PREFIX)) {
+    const tradeId = raw.slice(TRADE_EXIT_MARKER_PREFIX.length);
+    return tradeId ? { kind: 'EXIT', tradeId } : null;
+  }
+  return null;
+}
+
+function createBarTimeSnapper(bars: SanitizedBar[]): (targetSec: number) => UTCTimestamp | null {
   const barSecs = bars.map((b) => Number(b.time));
   const minSec = barSecs[0];
   const maxSec = barSecs[barSecs.length - 1];
 
-  // Nearest existing bar sec via binary search so markers never snap to missing timestamps
-  const snapToBarSec = (targetSec: number): UTCTimestamp | null => {
-    if (targetSec < minSec - 300 || targetSec > maxSec + 300) return null;
+  return (targetSec: number): UTCTimestamp | null => {
+    if (!barSecs.length || targetSec < minSec - 300 || targetSec > maxSec + 300) return null;
     let lo = 0;
     let hi = barSecs.length - 1;
     while (lo < hi) {
@@ -507,6 +530,55 @@ export function buildTradeSeriesMarkers(
     }
     return barSecs[lo] as UTCTimestamp;
   };
+}
+
+/**
+ * Builds snapped bar coordinates for every Backtest trade entry & exit marker so
+ * pointer hit-testing can cleanly resolve clicks on arrows, circles, or labels.
+ */
+export function buildTradeMarkerHitTargets(
+  bars: SanitizedBar[],
+  trades: BacktestTrade[]
+): TradeMarkerHitTarget[] {
+  if (!bars.length || !trades.length) return [];
+  const snapToBarSec = createBarTimeSnapper(bars);
+  const targets: TradeMarkerHitTarget[] = [];
+
+  for (const t of trades) {
+    const entrySec = snapToBarSec(Number(toUtcSeconds(t.entryTime)));
+    if (entrySec !== null) {
+      targets.push({
+        tradeId: t.id,
+        kind: 'ENTRY',
+        barTimeSec: Number(entrySec),
+        position: t.side === 'LONG' ? 'belowBar' : 'aboveBar',
+      });
+    }
+    const exitSec = snapToBarSec(Number(toUtcSeconds(t.exitTime)));
+    if (exitSec !== null && t.exitReason !== 'END_OF_DATA') {
+      targets.push({
+        tradeId: t.id,
+        kind: 'EXIT',
+        barTimeSec: Number(exitSec),
+        position: t.side === 'LONG' ? 'aboveBar' : 'belowBar',
+      });
+    }
+  }
+  return targets;
+}
+
+/**
+ * Builds chronologically sorted Lightweight Charts v5 SeriesMarkers for Backtest trades.
+ * Ensures every marker timestamp matches an existing bar timestamp to avoid runtime errors.
+ */
+export function buildTradeSeriesMarkers(
+  bars: SanitizedBar[],
+  trades: BacktestTrade[],
+  selectedTradeId: string | null,
+  pineShapes: PinePlotShape[] = []
+): SeriesMarker<Time>[] {
+  if (!bars.length || (!trades.length && !pineShapes.length)) return [];
+  const snapToBarSec = createBarTimeSnapper(bars);
 
   const markers: SeriesMarker<Time>[] = [];
   for (const t of trades) {
@@ -515,6 +587,7 @@ export function buildTradeSeriesMarkers(
     if (entrySec !== null) {
       const isLong = t.side === 'LONG';
       markers.push({
+        id: encodeTradeMarkerId('ENTRY', t.id),
         time: entrySec,
         position: isLong ? 'belowBar' : 'aboveBar',
         color: isSelected ? '#F59E0B' : isLong ? '#089981' : '#F23645',
@@ -528,9 +601,10 @@ export function buildTradeSeriesMarkers(
     if (exitSec !== null && t.exitReason !== 'END_OF_DATA') {
       const isWin = t.netPnlUsd >= 0;
       markers.push({
+        id: encodeTradeMarkerId('EXIT', t.id),
         time: exitSec,
         position: t.side === 'LONG' ? 'aboveBar' : 'belowBar',
-        color: isWin ? '#10B981' : '#F23645',
+        color: isSelected ? '#F59E0B' : isWin ? '#10B981' : '#F23645',
         shape: 'circle',
         text: isSelected ? `${t.exitReason} ${isWin ? '+' : ''}${t.returnPct.toFixed(1)}%` : t.exitReason,
         size: isSelected ? 1.5 : 0.7,

@@ -18,13 +18,16 @@ function readSource(relativePath: string): string {
 // --- Task 1: workspace-mode contract ---------------------------------------
 assert.deepEqual(
   WORKSPACE_NAV.map((item) => item.mode),
-  ['TERMINAL', 'BACKTEST', 'OPTIMIZER', 'PROP_FIRM', 'LIVESTREAM']
+  ['TERMINAL', 'BACKTEST', 'OPTIMIZER', 'PROP_FIRM', 'PIONEX_WALLET', 'RADIAL_CONFIG', 'LIVESTREAM']
 );
 assert.equal(WORKSPACE_NAV.find((item) => item.mode === 'PROP_FIRM')?.label, 'PROP-FIRM');
+assert.equal(WORKSPACE_NAV.find((item) => item.mode === 'PIONEX_WALLET')?.label, 'WALLET');
 assert.equal(WORKSPACE_NAV.find((item) => item.mode === 'LIVESTREAM')?.label, 'STREAM');
 assert.equal(isPropFirmMode('PROP_FIRM'), true);
+assert.equal(isPropFirmMode('PIONEX_WALLET'), false);
 assert.equal(isPropFirmMode('LIVESTREAM'), false);
 assert.equal(isLivestreamMode('LIVESTREAM'), true);
+assert.equal(isLivestreamMode('PIONEX_WALLET'), false);
 assert.equal(isLivestreamMode('PROP_FIRM'), false);
 assert.equal(streamContainsPropFirm(), false);
 

@@ -1,6 +1,13 @@
-import React, { useRef } from 'react';
-import { Play, RotateCcw, Square, Upload, Zap } from 'lucide-react';
-import type { PineInputMeta, PineInputValue, PineLiveSession, PineRunInfo } from '../types/terminal';
+import React, { useRef, useState } from 'react';
+import { Play, RotateCcw, SlidersHorizontal, Square, Upload, Zap } from 'lucide-react';
+import type {
+  PineExecutionMode,
+  PineIndicatorSignalMapping,
+  PineInputMeta,
+  PineInputValue,
+  PineLiveSession,
+  PineRunInfo,
+} from '../types/terminal';
 
 interface PineControlsProps {
   /** A script of the user drives the active strategy. */
@@ -11,11 +18,15 @@ interface PineControlsProps {
   pine: PineRunInfo | undefined;
   tradesCount: number;
   inputs: Record<string, PineInputValue>;
+  executionMode?: PineExecutionMode;
+  signalMapping?: PineIndicatorSignalMapping;
   live: PineLiveSession | null;
   onApply: () => void;
   onLoadFile: (file: File) => void;
   onReset: () => void;
   onChangeInput: (id: string, value: PineInputValue) => void;
+  onChangeExecutionMode?: (mode: PineExecutionMode) => void;
+  onChangeSignalMapping?: (mapping: PineIndicatorSignalMapping) => void;
   onToggleLive: () => void;
 }
 
@@ -96,20 +107,46 @@ export const PineControls: React.FC<PineControlsProps> = ({
   pine,
   tradesCount,
   inputs,
+  executionMode = 'AUTO',
+  signalMapping,
   live,
   onApply,
   onLoadFile,
   onReset,
   onChangeInput,
+  onChangeExecutionMode,
+  onChangeSignalMapping,
   onToggleLive,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
   const running = Boolean(live?.running);
   const openTrades = live?.trades.filter((t) => t.exitTime === undefined).length ?? 0;
   const locked = isBusy || running;
+  const availablePlots = pine?.availablePlots || [];
+  const activeMapping = signalMapping || pine?.resolvedSignalMapping || {};
 
   return (
-    <div className="mb-1.5 space-y-1.5 shrink-0">
+    <div
+      className={`mb-1.5 space-y-1.5 shrink-0 transition-colors ${
+        isDragOver ? 'ring-1 ring-[#00E5FF] bg-[#00E5FF]/5 p-1' : ''
+      }`}
+      onDragOver={(e) => {
+        if (locked) return;
+        e.preventDefault();
+        setIsDragOver(true);
+      }}
+      onDragLeave={() => setIsDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragOver(false);
+        if (locked) return;
+        const dropped = (Array.from(e.dataTransfer.files || []) as File[]).find((f) =>
+          /\.(pine|txt)$/i.test(f.name)
+        );
+        if (dropped) onLoadFile(dropped);
+      }}
+    >
       <div className="flex items-center gap-1.5 flex-wrap">
         <button
           type="button"
@@ -175,14 +212,16 @@ export const PineControls: React.FC<PineControlsProps> = ({
                 ? 'Geändert, noch nicht angewendet'
                 : pine
                   ? `Signale aus "${pine.title}"${
-                      pine.kind === 'indicator'
-                        ? ' (Indikator, keine Trades)'
-                        : tradesCount === 0
-                          ? ' · keine Trades in diesem Zeitraum (Symbol, Zeitrahmen und Eingaben prüfen)'
-                          : ''
+                      pine.executionMode === 'INDICATOR_SIGNAL_ENGINE'
+                        ? ' (Indikator → OMEGA Engine)'
+                        : pine.kind === 'indicator'
+                          ? ' (Indikator, keine Signal-Plots)'
+                          : tradesCount === 0
+                            ? ' · keine Trades in diesem Zeitraum (Symbol, Zeitrahmen und Eingaben prüfen)'
+                            : ' (PineTS Broker)'
                     }`
                   : ''
-              : 'Signale aus der eingebauten Logik'}
+              : 'Signale aus der eingebauten Logik · .pine per Klick oder Drag & Drop laden'}
         </span>
       </div>
       {live?.lastError && (
@@ -195,6 +234,65 @@ export const PineControls: React.FC<PineControlsProps> = ({
           {w}
         </div>
       ))}
+      {isApplied && pine?.kind === 'indicator' && availablePlots.length > 0 && onChangeSignalMapping && (
+        <details className="border border-[#1B2230] bg-[#07090E]">
+          <summary className="px-2 py-0.5 text-[10px] font-mono text-[#00E5FF] cursor-pointer flex items-center gap-1.5">
+            <SlidersHorizontal className="w-3 h-3 inline" />
+            <span>
+              INDIKATOR SIGNAL-MAPPING ({availablePlots.length} Plots ·{' '}
+              {executionMode === 'PINETS_BROKER' ? 'Nur Chart-Overlay' : 'OMEGA Fill-Engine'})
+            </span>
+          </summary>
+          <div className="px-2 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[10px] font-mono text-[#8B95A5]">
+            {onChangeExecutionMode && (
+              <label className="flex items-center gap-1">
+                <span>Modus</span>
+                <select
+                  value={executionMode}
+                  disabled={locked || isDirty}
+                  onChange={(e) => onChangeExecutionMode(e.target.value as PineExecutionMode)}
+                  className="bg-[#0C1017] border border-[#1B2230] px-1 py-0.5 text-[10px] text-[#E6EDF3]"
+                >
+                  <option value="AUTO">Auto (Signal-Engine)</option>
+                  <option value="INDICATOR_SIGNAL_ENGINE">Signal-Engine erzwingen</option>
+                  <option value="PINETS_BROKER">Nur Indikator (0 Trades)</option>
+                </select>
+              </label>
+            )}
+            {(
+              [
+                ['longPlot', 'Long Entry'],
+                ['shortPlot', 'Short Entry'],
+                ['exitLongPlot', 'Exit Long'],
+                ['exitShortPlot', 'Exit Short'],
+              ] as Array<[keyof PineIndicatorSignalMapping, string]>
+            ).map(([field, label]) => (
+              <label key={field} className="flex items-center gap-1">
+                <span>{label}</span>
+                <select
+                  value={activeMapping[field] || ''}
+                  disabled={locked || isDirty || executionMode === 'PINETS_BROKER'}
+                  onChange={(e) => {
+                    const next: PineIndicatorSignalMapping = {
+                      ...activeMapping,
+                      [field]: e.target.value || undefined,
+                    };
+                    onChangeSignalMapping(next);
+                  }}
+                  className="bg-[#0C1017] border border-[#1B2230] px-1 py-0.5 text-[10px] text-[#E6EDF3] max-w-[140px]"
+                >
+                  <option value="">— aus —</option>
+                  {availablePlots.map((plotName) => (
+                    <option key={plotName} value={plotName}>
+                      {plotName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </div>
+        </details>
+      )}
       {isApplied && Boolean(pine?.inputs.length) && (
         <details className="border border-[#1B2230] bg-[#07090E]">
           <summary className="px-2 py-0.5 text-[10px] font-mono text-[#8B95A5] cursor-pointer">

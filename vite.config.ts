@@ -1,15 +1,46 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin} from 'vite';
+
+function rawPinePlugin(): Plugin {
+  return {
+    name: 'omega-raw-pine-loader',
+    enforce: 'pre',
+    load(id) {
+      const cleanId = id.split('?')[0];
+      if (!cleanId.endsWith('.pine') || id.includes('?raw')) return null;
+      const source = fs.readFileSync(cleanId, 'utf8');
+      return `export default ${JSON.stringify(source)};`;
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [rawPinePlugin(), react(), tailwindcss()],
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'lucide-react',
+        'lightweight-charts',
+        'recharts',
+        'qrcode',
+        'motion/react',
+        'firebase/app',
+        'firebase/auth',
+      ],
     },
     build: {
       rollupOptions: {

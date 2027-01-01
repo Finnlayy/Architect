@@ -1,0 +1,13 @@
+//@version=6
+indicator("OMEGA RSI Reversion Signals", overlay=true)
+
+rsiLen = input.int(14, "RSI Length", minval=2, maxval=50)
+oversold = input.int(30, "Oversold", minval=5, maxval=45)
+overbought = input.int(70, "Overbought", minval=55, maxval=95)
+
+rsiVal = ta.rsi(close, rsiLen)
+longSignal = ta.crossover(rsiVal, oversold)
+shortSignal = ta.crossunder(rsiVal, overbought)
+
+plotshape(longSignal, title="long_signal", location=location.belowbar, style=shape.triangleup, color=#089981, text="LONG")
+plotshape(shortSignal, title="short_signal", location=location.abovebar, style=shape.triangledown, color=#F23645, text="SHORT")

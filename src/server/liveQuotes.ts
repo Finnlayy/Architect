@@ -129,7 +129,7 @@ export async function fetchLiveOrderBook(symbol: string): Promise<{ bids: BookLe
   const sym = (symbol || '').toUpperCase().trim();
   const mexc = MEXC_CONTRACTS.find((c) => c.symbol === sym);
   if (mexc) {
-    const json = await getJson(`https://contract.mexc.com/api/v1/contract/depth/${mexc.contract}?limit=10`);
+    const json = await getJson(`https://contract.mexc.com/api/v1/contract/depth/${mexc.contract}?limit=100`);
     const level = (row: number[]) => ({
       price: Number((Number(row[0]) * mexc.scale).toPrecision(10)),
       size: Number(row[1]),
@@ -138,7 +138,7 @@ export async function fetchLiveOrderBook(symbol: string): Promise<{ bids: BookLe
   }
   const kraken = Object.entries(KRAKEN_PAIRS).find(([, symbols]) => symbols.includes(sym))?.[0];
   if (!kraken) return null;
-  const json = await getJson(`https://api.kraken.com/0/public/Depth?pair=${kraken}&count=10`);
+  const json = await getJson(`https://api.kraken.com/0/public/Depth?pair=${kraken}&count=100`);
   const book: any = Object.values(json?.result || {})[0];
   const level = (row: string[]) => ({ price: parseFloat(row[0]), size: parseFloat(row[1]) });
   return book?.bids?.length ? { bids: book.bids.map(level), asks: book.asks.map(level) } : null;
