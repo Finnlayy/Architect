@@ -6,6 +6,7 @@ import {
   validateImportedCsvCandles,
   type FetchLike,
 } from '../src/server/features/market-data/deepHistoryService.ts';
+import { parseCanonicalInstrument } from '../src/server/features/market-data/deepHistoryValidator.ts';
 import type { OHLCVCandle } from '../src/types/terminal.ts';
 
 const HOUR_MS = 3_600_000;
@@ -266,6 +267,12 @@ async function run(): Promise<void> {
         ),
       (err: any) => err instanceof DeepHistoryError && err.code === 'INVALID_CANDLE_DATA'
     );
+  });
+
+  await test('Perpetual symbols with the .P suffix are accepted', () => {
+    const inst = parseCanonicalInstrument('ZECUSDT.P');
+    assert.equal(inst.exchangePair, 'ZECUSDT');
+    assert.equal(inst.instrumentType, 'PERP');
   });
 
   console.log(`\nALL ${passed} DEEP-HISTORY CHECKS PASSED.`);

@@ -68,7 +68,7 @@ export function parseCanonicalInstrument(
   exchangePair: string;
 } {
   const cleaned = String(rawSymbol || '').trim().toUpperCase();
-  if (!cleaned || !/^[A-Z0-9/_:-]{3,32}$/.test(cleaned)) {
+  if (!cleaned || !/^[A-Z0-9/_:.-]{3,32}$/.test(cleaned)) {
     throw new DeepHistoryError('INVALID_PARAMS', `Ungültiges Instrument: "${rawSymbol}".`, 400);
   }
   const looksPerp =
