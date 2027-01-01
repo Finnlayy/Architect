@@ -54,7 +54,12 @@ import {
 } from '../shared/prediction30mContracts';
 import { Prediction30mOverlaySvg } from '../features/prediction-30m/Prediction30mOverlaySvg';
 import { Prediction30mFloatingPanel } from '../features/prediction-30m/Prediction30mFloatingPanel';
-import { LwcThreePaneTerminal, type LwcCrosshairReadout } from '../features/lwc-chart/LwcThreePaneTerminal';
+import {
+  LwcThreePaneTerminal,
+  type ChartOpenPaperPositionLike,
+  type LwcCrosshairReadout,
+} from '../features/lwc-chart/LwcThreePaneTerminal';
+import type { PositionLevelId } from '../features/lwc-chart/PaperPositionLayer';
 import { LwcSingleSeriesView } from '../features/lwc-chart/LwcSingleSeriesView';
 import {
   loadLwcProfilePrefs,
@@ -108,6 +113,7 @@ import {
 import {
   TerminalRadialContextMenu,
   formatRadialPrice,
+  type PositionScaleAmount,
 } from '../features/lwc-chart/TerminalRadialContextMenu';
 
 const PREDICTION30M_PREFS_KEY = 'omega_prediction30m_prefs_v1';
@@ -171,16 +177,7 @@ const FOOTPRINT_GAP = 8;
 const DEFAULT_VISIBLE_BARS = 140;
 const MIN_VISIBLE_BARS = 8;
 
-export interface ChartOpenPaperPosition {
-  pair: string;
-  side: 'LONG' | 'SHORT';
-  entryPrice: number;
-  stopLossPrice: number;
-  takeProfitPrice: number;
-  unrealizedPnl: number;
-  qty: number;
-  isBreakEven?: boolean;
-}
+export type ChartOpenPaperPosition = ChartOpenPaperPositionLike;
 
 interface TerminalWorkspaceChartProps {
   symbol: string;
@@ -196,7 +193,7 @@ interface TerminalWorkspaceChartProps {
   fastEmaPeriod: number;
   slowEmaPeriod: number;
   openPaperPositions?: ChartOpenPaperPosition[];
-  /** Positions of other strategies on this symbol: drawn, but not touched by the chart's order tools */
+  /** Positions of other strategies on this symbol. The order tools use the first editable position. */
   otherPaperPositions?: ChartOpenPaperPosition[];
   liveOrderbook?: OrderbookData | null;
   broadcastMode?: boolean;
@@ -220,9 +217,18 @@ interface TerminalWorkspaceChartProps {
   onCreatePendingOrder?: (side: 'buy' | 'sell', price: number, sizeUsd: number) => void;
   onCancelPendingOrder?: (orderId: string) => void;
   onCancelAllPendingOrders?: () => void;
-  onSetPositionSlTp?: (kind: 'SL' | 'TP', price: number) => void;
-  onSetPositionBreakEven?: () => void;
-  onCloseOpenPosition?: () => void;
+  /** `level` is 'SL', 'TP' or the id of a waiting order. */
+  onMovePositionLevel?: (position: ChartOpenPaperPosition, level: PositionLevelId, price: number) => void;
+  /** Without a price the change is made at the market price. */
+  onScalePosition?: (
+    position: ChartOpenPaperPosition,
+    action: 'increase' | 'reduce',
+    amount: PositionScaleAmount,
+    price?: number
+  ) => void;
+  onCancelPositionOrder?: (position: ChartOpenPaperPosition, orderId: string) => void;
+  onSetPositionBreakEven?: (position: ChartOpenPaperPosition) => void;
+  onCloseOpenPosition?: (position: ChartOpenPaperPosition) => void;
   onOpenRadialConfig?: () => void;
 }
 
@@ -279,7 +285,9 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   onCreatePendingOrder,
   onCancelPendingOrder,
   onCancelAllPendingOrders,
-  onSetPositionSlTp,
+  onMovePositionLevel,
+  onScalePosition,
+  onCancelPositionOrder,
   onSetPositionBreakEven,
   onCloseOpenPosition,
   onOpenRadialConfig,
@@ -292,6 +300,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
     () => (otherPaperPositions?.length ? [...openPaperPositions, ...otherPaperPositions] : openPaperPositions),
     [openPaperPositions, otherPaperPositions]
   );
+  const managedPosition = drawnPaperPositions.find((p) => p.editable) ?? null;
   const [viewModeState, setViewMode] = useState<ChartViewMode>('PRICE');
   const viewMode: ChartViewMode = broadcastMode ? 'PRICE' : viewModeState;
   const [overlaysOpen, setOverlaysOpen] = useState<boolean>(false);
@@ -1388,7 +1397,7 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
   );
 
   const handleExecuteRadialAction = useCallback(
-    (actionId: RadialActionId, clickedPrice: number | null) => {
+    (actionId: RadialActionId, clickedPrice: number | null, amount?: PositionScaleAmount) => {
       const def = RADIAL_ACTION_MAP[actionId];
       if (!def) return;
 
@@ -1513,7 +1522,8 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
             showRadialNotice('Kein gültiger Kurs für Stop-Loss');
             return;
           }
-          onSetPositionSlTp?.('SL', resolvedPrice);
+          if (managedPosition) onMovePositionLevel?.(managedPosition, 'SL', resolvedPrice);
+          else showRadialNotice('Keine offene Position für einen Stop-Loss');
           return;
 
         case 'order_set_tp':
@@ -1521,8 +1531,31 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
             showRadialNotice('Kein gültiger Kurs für Take-Profit');
             return;
           }
-          onSetPositionSlTp?.('TP', resolvedPrice);
+          if (managedPosition) onMovePositionLevel?.(managedPosition, 'TP', resolvedPrice);
+          else showRadialNotice('Keine offene Position für einen Take-Profit');
           return;
+
+        case 'position_increase':
+        case 'position_reduce':
+        case 'position_increase_now':
+        case 'position_reduce_now': {
+          if (!managedPosition || !amount) {
+            showRadialNotice('Die Position ist nicht mehr offen');
+            return;
+          }
+          const atMarket = actionId.endsWith('_now');
+          if (!atMarket && resolvedPrice === null) {
+            showRadialNotice('Kein gültiger Kurs am Klickpunkt');
+            return;
+          }
+          onScalePosition?.(
+            managedPosition,
+            actionId.startsWith('position_increase') ? 'increase' : 'reduce',
+            amount,
+            atMarket ? undefined : resolvedPrice ?? undefined
+          );
+          return;
+        }
 
         case 'order_market_long':
           void onLiveAnkerOrder?.({
@@ -1543,11 +1576,13 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
           return;
 
         case 'order_break_even':
-          onSetPositionBreakEven?.();
+          if (managedPosition) onSetPositionBreakEven?.(managedPosition);
+          else showRadialNotice('Keine offene Position');
           return;
 
         case 'order_close_position':
-          onCloseOpenPosition?.();
+          if (managedPosition) onCloseOpenPosition?.(managedPosition);
+          else showRadialNotice('Keine offene Position');
           return;
 
         case 'order_cancel_pending':
@@ -1572,8 +1607,10 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
       onLiveAnkerOrder,
       onOpenRadialConfig,
       onOpenStrategyBuilder,
+      managedPosition,
+      onMovePositionLevel,
+      onScalePosition,
       onSetPositionBreakEven,
-      onSetPositionSlTp,
       radialMenuAnchor?.timeSec,
       showRadialNotice,
       symbol,
@@ -2613,6 +2650,8 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
               selectedClosedLoopMarkerId={selectedClosedLoopMarkerId}
               onSelectClosedLoopMarker={setSelectedClosedLoopMarkerId}
               pendingOrders={effectiveHostProfile === 'TERMINAL' ? pendingOrders : []}
+              onMovePositionLevel={onMovePositionLevel}
+              onCancelPositionOrder={onCancelPositionOrder}
               onPane1ContextMenu={isTerminalRadialEnabled ? handlePane1ContextMenu : undefined}
               floatingChildren={
                 <>
@@ -2629,9 +2668,10 @@ export const TerminalWorkspaceChart: React.FC<TerminalWorkspaceChartProps> = Rea
                         clickedPrice: radialMenuAnchor.price,
                         livePrice: currentLivePrice,
                         effectiveOrderSizeUsd: effectiveRadialOrderSizeUsd,
-                        hasOpenPosition: openPaperPositions.length > 0,
-                        openPositionSide: openPaperPositions[0]?.side ?? null,
-                        pendingOrdersCount: pendingOrders.length,
+                        hasOpenPosition: managedPosition !== null,
+                        openPositionSide: managedPosition?.side ?? null,
+                        openPositionQty: onScalePosition ? managedPosition?.qty : undefined,
+                        pendingOrdersCount: pendingOrders.length + (managedPosition?.orders?.length ?? 0),
                         activeDrawingTool,
                         drawingFlags,
                       }}

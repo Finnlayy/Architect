@@ -75,12 +75,23 @@ export interface PaperBookHistoryFillDto {
   status: 'filled';
 }
 
+/** Waits for its price, then increases or reduces the open position */
+export interface PaperScaleOrderDto {
+  id: string;
+  action: 'increase' | 'reduce';
+  vol: number;
+  price: number;
+  /** Why it was not filled when its price was reached */
+  problem?: string;
+}
+
 export interface OpenPaperPositionDto extends KrakenPaperPosition {
   side: 'LONG' | 'SHORT';
   leverage?: number;
   strategyId: string;
   strategyName: string;
   bracket: PaperBookBracketDto | null;
+  orders: PaperScaleOrderDto[];
 }
 
 export interface ClosedPaperTradeDto extends PaperBookHistoryFillDto {
@@ -426,6 +437,40 @@ export async function syncStrategyPaperBookCapital(
     throw new Error(errData.error || `Failed to update paper book capital: ${res.statusText}`);
   }
   return res.json();
+}
+
+/**
+ * Increases or reduces an open position: at `price` once the market gets there, without a price now.
+ * With `id` a waiting order is moved to `price`.
+ */
+export async function savePaperScaleOrder(params: {
+  strategyId: string;
+  pair: string;
+  id?: string;
+  action?: 'increase' | 'reduce';
+  price?: number;
+  /** Share of the position, 0 to 1 */
+  fraction?: number;
+  sizeUsd?: number;
+}): Promise<{ filled: boolean; price: number; vol: number }> {
+  const res = await fetch('/api/kraken/cli/paper-bridge/scale-order', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Order nicht angenommen: ${res.statusText}`);
+  return data;
+}
+
+/** Deletes one waiting order of a position, without an id all of them */
+export async function cancelPaperScaleOrders(strategyId: string, pair: string, id?: string): Promise<void> {
+  const res = await fetch('/api/kraken/cli/paper-bridge/scale-order/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ strategyId, pair, id }),
+  });
+  if (!res.ok) throw new Error('Die Order wurde nicht gelöscht.');
 }
 
 /**

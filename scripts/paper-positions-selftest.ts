@@ -26,6 +26,7 @@ if (!phase) {
   const { handlePaperBridgeExecute } = await import(
     '../src/server/features/paper-trading/paperBridgeExecutionHandler.ts'
   );
+  const scale = await import('../src/server/features/paper-trading/paperScaleOrders.ts');
   const lake = await import('../src/server/redisPaperLake.ts');
   const { redisCommand } = await import('../src/server/redisClient.ts');
 
@@ -34,19 +35,19 @@ if (!phase) {
   const setPrice = (price: number) => {
     (marketsState as any)[PAIR] = { ...(marketsState as any)[PAIR], lastPrice: price, lastUpdated: Date.now() };
   };
-  const order = async (body: Record<string, unknown>) => {
+  const call = async (handler: (req: any, res: any) => unknown, body: Record<string, unknown>) => {
     let status = 200;
     let json: any;
     const res: any = {
       status: (code: number) => ((status = code), res),
       json: (data: any) => ((json = data), res),
     };
-    await handlePaperBridgeExecute(
-      { body: { symbol: PAIR, strategyId: SID, initialCapital: 100, sizeUsd: 25, ...body } } as any,
-      res
-    );
+    await handler({ body: { strategyId: SID, ...body } }, res);
     return { status, json };
   };
+  const order = (body: Record<string, unknown>) =>
+    call(handlePaperBridgeExecute, { symbol: PAIR, initialCapital: 100, sizeUsd: 25, ...body });
+  const scaleOrder = (body: Record<string, unknown>) => call(scale.handlePaperScaleOrder, { pair: PAIR, ...body });
   const book = () => lake.getOrCreateStrategyPaperBook(SID, 100);
 
   setPrice(1000);
@@ -99,15 +100,59 @@ if (!phase) {
     lake.setStrategyPaperBracket(SID, PAIR, {
       entryPrice: 900, stopLossPrice: 950, takeProfitPrice: 800, isBreakEven: false, side: 'SHORT',
     });
+
+    // Waiting orders: refused behind the stop, filled at their price, never before
+    assert.equal((await scaleOrder({ action: 'increase', fraction: 0.5, price: 960 })).status, 400);
+    assert.equal((await scaleOrder({ action: 'increase', fraction: 0.5, price: 930 })).status, 200);
+    const startVol = book().positions[0].vol;
+    setPrice(920);
+    scale.runPaperScaleOrders();
+    assert.equal(book().positions[0].vol, startVol);
+    setPrice(931);
+    scale.runPaperScaleOrders();
+    assert(Math.abs(book().positions[0].vol - startVol * 1.5) < 1e-6);
+    assert(Math.abs(book().positions[0].entry_price - (900 + 931 / 2) / 1.5) < 0.01);
+    assert.equal(book().openOrders.length, 0);
+    assert.equal(book().brackets[PAIR].stopLossPrice, 950);
+
+    // At the market price: a third out. The closed trades grow by this part.
+    assert.equal((await scaleOrder({ action: 'reduce', sizeUsd: (startVol / 2) * 931 })).json.filled, true);
+    assert(Math.abs(book().positions[0].vol - startVol) < 1e-6);
+
+    // An order that money does not cover stays visible with its reason and is not tried again
+    const freeCash = book().cash;
+    assert.equal((await scaleOrder({ action: 'increase', sizeUsd: 300, price: 940 })).status, 200);
+    book().cash = 1;
+    setPrice(940);
+    scale.runPaperScaleOrders();
+    assert.match(book().openOrders[0].problem!, /Papiergeld/);
+    book().cash = freeCash;
+    assert.equal((await call(scale.handleCancelPaperScaleOrders, { pair: PAIR })).json.cancelled, 1);
+
+    // This one waits over the restart; it was moved once
+    const waiting = await scaleOrder({ action: 'reduce', fraction: 0.5, price: 870 });
+    const { id } = waiting.json.orders[0];
+    assert.equal((await scaleOrder({ id, price: 860 })).status, 200);
+    assert.equal(book().openOrders.length, 1);
     await lake.isFillStored(SID, book().positions[0].txid!);
   } else {
+    assert.equal(book().openOrders[0].price, 860);
+    setPrice(859);
+    scale.runPaperScaleOrders();
+    assert.equal(book().openOrders.length, 0);
+    await lake.isFillStored(SID, book().history[0].txid);
     const [pos] = book().positions;
     assert.equal(pos.side, 'SHORT');
     assert.equal(pos.leverage, 5);
     assert.equal(book().brackets[PAIR].stopLossPrice, 950);
     const trades = await lake.listClosedPaperTrades();
-    assert.equal(trades.length, 4);
-    assert.deepEqual(trades.map((t) => t.closed.side).sort(), ['LONG', 'LONG', 'SHORT', 'SHORT']);
+    assert.equal(trades.length, 6);
+    assert.equal(trades.filter((t) => t.closed.reason === 'REDUZIERT').length, 2);
+
+    // Closing the position also removes its waiting orders
+    assert.equal((await scaleOrder({ action: 'reduce', fraction: 0.5, price: 850 })).status, 200);
+    assert.equal((await order({ side: 'buy', positionEffect: 'close' })).status, 200);
+    assert.equal(book().openOrders.length, 0);
   }
   console.log(`  ${phase}: OK`);
   process.exit(0);

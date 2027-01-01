@@ -65,6 +65,21 @@ export interface PaperBookBracket {
   side: 'LONG' | 'SHORT';
 }
 
+/** Waits for a price and then increases or reduces the open position of its pair. */
+export interface PaperScaleOrder {
+  id: string;
+  pair: string;
+  side: 'LONG' | 'SHORT';
+  action: 'increase' | 'reduce';
+  vol: number;
+  price: number;
+  /** Side from which the price arrives: filled at or above, or at or below `price`. */
+  trigger: 'above' | 'below';
+  createdAt: number;
+  /** Why the order could not be filled when its price was reached. It is not tried again. */
+  problem?: string;
+}
+
 export interface StrategyPaperBook {
   strategyId: string;
   redisKey: string;
@@ -77,7 +92,7 @@ export interface StrategyPaperBook {
   trades_count: number;
   positions: PaperBookPosition[];
   history: PaperBookHistoryEntry[];
-  openOrders: any[];
+  openOrders: PaperScaleOrder[];
   brackets: Record<string, PaperBookBracket>;
   updatedAt: number;
   /** Version in Redis that this book is based on. */

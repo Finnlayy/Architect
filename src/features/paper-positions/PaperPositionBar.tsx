@@ -14,6 +14,7 @@ interface PaperPositionBarProps {
   onAction: (pos: OpenPaperPositionDto, action: PositionAction) => void;
   onSetStop: (pos: OpenPaperPositionDto, kind: 'SL' | 'TP', price: number) => void;
   onBreakEven: (pos: OpenPaperPositionDto) => void;
+  onCancelOrder: (pos: OpenPaperPositionDto, orderId: string) => void;
   onSelectPair: (pair: string) => void;
 }
 
@@ -66,6 +67,7 @@ export const PaperPositionBar: React.FC<PaperPositionBarProps> = ({
   onAction,
   onSetStop,
   onBreakEven,
+  onCancelOrder,
   onSelectPair,
 }) => {
   if (positions.length === 0) return null;
@@ -93,8 +95,8 @@ export const PaperPositionBar: React.FC<PaperPositionBarProps> = ({
               const byScript = Boolean(pos.txid?.startsWith('PINE-'));
               const bracket = byScript ? null : resolveBracket(pos);
               return (
+                <React.Fragment key={`${pos.strategyId}|${pos.pair}|${pos.side}`}>
                 <tr
-                  key={`${pos.strategyId}|${pos.pair}|${pos.side}`}
                   data-testid="paper-position-row"
                   className="hover:bg-[#111722]"
                 >
@@ -205,6 +207,42 @@ export const PaperPositionBar: React.FC<PaperPositionBarProps> = ({
                     </>
                   )}
                 </tr>
+                {pos.orders.length > 0 && (
+                  <tr data-testid="paper-position-orders">
+                    <td colSpan={7} className="px-2.5 pb-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span className="text-[#8B95A5]">Wartet:</span>
+                        {pos.orders.map((o) => (
+                          <span
+                            key={o.id}
+                            className={`inline-flex items-center gap-1.5 px-1.5 border ${
+                              o.problem
+                                ? 'border-[#F23645]/60 text-[#F23645]'
+                                : o.action === 'increase'
+                                  ? 'border-[#00E5FF]/50 text-[#00E5FF]'
+                                  : 'border-[#F59E0B]/50 text-[#F59E0B]'
+                            }`}
+                          >
+                            {o.action === 'increase' ? 'Vergrößern +' : 'Reduzieren -'}
+                            {Number(o.vol.toPrecision(6))} (${(o.vol * o.price).toFixed(2)}) @ $
+                            {formatPrice(o.price)}
+                            {o.problem && ` · nicht ausgeführt: ${o.problem}`}
+                            <button
+                              type="button"
+                              aria-label="Wartende Order löschen"
+                              title="Wartende Order löschen"
+                              onClick={() => onCancelOrder(pos, o.id)}
+                              className="text-[#8B95A5] hover:text-[#E6EDF3]"
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                </React.Fragment>
               );
             })}
           </tbody>

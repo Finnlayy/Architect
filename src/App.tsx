@@ -60,6 +60,7 @@ import {
   toggleDualLoopLessonArmed,
   deleteDualLoopLessonRule,
 } from './services/terminalClient';
+import type { PositionScaleAmount } from './features/lwc-chart/TerminalRadialContextMenu';
 import { usePaperTrades } from './features/paper-positions/usePaperTrades';
 import { PaperPositionBar, type PositionAction } from './features/paper-positions/PaperPositionBar';
 import { PaperTradeHistory } from './features/paper-positions/PaperTradeHistory';
@@ -68,6 +69,8 @@ import {
   executePaperBridgeOrder,
   paperReset,
   syncStrategyPaperBookCapital,
+  cancelPaperScaleOrders,
+  savePaperScaleOrder,
   saveStrategyPaperBracket,
   PaperBridgeStatus,
   PaperBookBracketDto,
@@ -270,6 +273,8 @@ function deriveDataQualityFromBacktest(
     isSynthetic: false,
   };
 }
+
+const chartPositionId = (p: OpenPaperPositionDto) => `${p.strategyId}|${p.pair}`;
 
 export function App() {
   // 1. Persistent Store Initialization
@@ -2730,6 +2735,8 @@ export function App() {
       if (existing && existing.side === side && Math.abs(existing.entryPrice - entry) / Math.max(entry, 1e-6) < 0.05) {
         return existing;
       }
+      // Adding to a position moves its entry; the server deletes a bracket together with its position
+      if (serverBracket?.side === side) return serverBracket;
       const riskPct = Math.max(0.008, Math.min(0.08, (activeStrategy.slAtrMult || 1.8) * 0.008));
       const rewardPct = riskPct * Math.max(1.2, activeStrategy.tpRMultiple || 2.4);
       const stopLossPrice =
@@ -2883,61 +2890,6 @@ export function App() {
     setTimeout(() => setStatusNotice(null), 3000);
   }, [terminalPendingOrders, activeStrategy.id, activeStrategy.symbol]);
 
-  const handleSetTerminalPositionSlTp = useCallback(
-    (kind: 'SL' | 'TP', targetPrice: number) => {
-      if (!Number.isFinite(targetPrice) || targetPrice <= 0) return;
-      const upperPair = activeStrategy.symbol.toUpperCase();
-      const openPos = paperOpenPositions.find(
-        (p) => (p.pair || '').toUpperCase() === upperPair
-      );
-      if (!openPos) {
-        arcadeSoundEngine.play('WARNING_MEME');
-        setStatusNotice(
-          `Keine offene Paper-Position für ${activeStrategy.symbol} vorhanden — ${kind} kann erst bei aktiver Position gesetzt werden.`
-        );
-        setTimeout(() => setStatusNotice(null), 4000);
-        return;
-      }
-      const current = resolvePaperBracket(openPos);
-      const cleanPrice = Number(targetPrice.toPrecision(8));
-      const nextBracket: PaperBookBracketDto = {
-        ...current,
-        entryPrice: Number(openPos.entry_price || current.entryPrice),
-        stopLossPrice: kind === 'SL' ? cleanPrice : current.stopLossPrice,
-        takeProfitPrice: kind === 'TP' ? cleanPrice : current.takeProfitPrice,
-        isBreakEven: kind === 'SL' ? false : current.isBreakEven,
-      };
-      setPaperBrackets((prev) => ({
-        ...prev,
-        [`${activeStrategy.id}::${upperPair}`]: nextBracket,
-      }));
-      void saveStrategyPaperBracket(activeStrategy.id, upperPair, nextBracket);
-      arcadeSoundEngine.play('UI_FEEDBACK');
-      const kindLabel = kind === 'SL' ? 'Stop-Loss' : 'Take-Profit';
-      setStatusNotice(
-        `${kindLabel} für ${activeStrategy.symbol} auf $${formatPrice(cleanPrice)} gesetzt.`
-      );
-      appendLog(
-        `Rechtsklick ${kindLabel} aktualisiert: ${activeStrategy.symbol} → $${formatPrice(cleanPrice)}`
-      );
-      setTimeout(() => setStatusNotice(null), 3500);
-    },
-    [activeStrategy.symbol, activeStrategy.id, paperOpenPositions, resolvePaperBracket, appendLog]
-  );
-
-  const handleSetTerminalBreakEven = useCallback(() => {
-    const upperPair = activeStrategy.symbol.toUpperCase();
-    const openPos = paperOpenPositions.find(
-      (p) => (p.pair || '').toUpperCase() === upperPair
-    );
-    if (!openPos) {
-      setStatusNotice(`Keine offene Paper-Position für ${activeStrategy.symbol} vorhanden.`);
-      setTimeout(() => setStatusNotice(null), 3000);
-      return;
-    }
-    handleSetPaperBreakEven(openPos);
-  }, [activeStrategy.symbol, paperOpenPositions, handleSetPaperBreakEven]);
-
   // Closes only: when the position is already gone, nothing new is opened
   const handleClosePaperPosition = (pos: { pair: string; side?: string; type?: string; current_price: number }) => {
     const isShort = pos.side === 'SHORT' || pos.type === 'sell';
@@ -3000,18 +2952,67 @@ export function App() {
     );
   };
 
-  const handleCloseTerminalOpenPosition = useCallback(() => {
-    const upperPair = activeStrategy.symbol.toUpperCase();
-    const openPos = paperOpenPositions.find(
-      (p) => (p.pair || '').toUpperCase() === upperPair
-    );
-    if (!openPos) {
-      setStatusNotice(`Keine offene Paper-Position für ${activeStrategy.symbol} vorhanden.`);
-      setTimeout(() => setStatusNotice(null), 3000);
+  const positionOfChart = (position: ChartOpenPaperPosition) =>
+    allOpenPaperPositions.find((p) => chartPositionId(p) === position.id);
+
+  const handleMovePositionLevel = (position: ChartOpenPaperPosition, level: string, price: number) => {
+    const pos = positionOfChart(position);
+    if (!pos) return;
+    const cleanPrice = Number(price.toPrecision(8));
+    if (level === 'SL' || level === 'TP') {
+      handleSetPositionStop(pos, level, cleanPrice);
       return;
     }
-    handleClosePaperPosition(openPos);
-  }, [activeStrategy.symbol, paperOpenPositions]);
+    void savePaperScaleOrder({ strategyId: pos.strategyId, pair: pos.pair, id: level, price: cleanPrice })
+      .catch((err: Error) => setErrorBanner(err.message))
+      .finally(() => void refreshPaperTrades());
+  };
+
+  const handleScalePosition = (
+    position: ChartOpenPaperPosition,
+    action: 'increase' | 'reduce',
+    amount: PositionScaleAmount,
+    price?: number
+  ) => {
+    const pos = positionOfChart(position);
+    if (!pos) return;
+    const verb = action === 'increase' ? 'vergrößern' : 'reduzieren';
+    void savePaperScaleOrder({
+      strategyId: pos.strategyId,
+      pair: pos.pair,
+      action,
+      price: price && Number(price.toPrecision(8)),
+      ...amount,
+    })
+      .then((res) => {
+        arcadeSoundEngine.play('UI_FEEDBACK');
+        const size = `${Number(res.vol.toPrecision(6))} ($${(res.vol * res.price).toFixed(2)})`;
+        const text = res.filled
+          ? `${pos.pair} ${pos.side} ${action === 'increase' ? 'vergrößert' : 'reduziert'}: ${size} @ $${formatPrice(res.price)}`
+          : `Wartet auf $${formatPrice(res.price)}: ${pos.pair} ${pos.side} um ${size} ${verb}`;
+        setStatusNotice(text);
+        appendLog(text);
+        setTimeout(() => setStatusNotice(null), 3500);
+      })
+      .catch((err: Error) => setErrorBanner(err.message))
+      .finally(() => void refreshPaperTrades());
+  };
+
+  const handleCancelPositionOrder = (pos: OpenPaperPositionDto | undefined, orderId?: string) => {
+    if (!pos) return;
+    void cancelPaperScaleOrders(pos.strategyId, pos.pair, orderId)
+      .catch((err: Error) => setErrorBanner(err.message))
+      .finally(() => void refreshPaperTrades());
+  };
+
+  const handleSetPositionBreakEven = (pos: OpenPaperPositionDto) =>
+    storePositionBracket(pos, {
+      entryPrice: pos.entry_price,
+      stopLossPrice: pos.entry_price,
+      takeProfitPrice: bracketOfPosition(pos)?.takeProfitPrice || 0,
+      isBreakEven: true,
+      side: pos.side,
+    });
 
   // Automatic Live-Price Trigger Watcher for Terminal Pending Limit/Stop Orders
   useEffect(() => {
@@ -3041,45 +3042,43 @@ export function App() {
     wsMarkets,
   ]);
 
-  // Open Paper Positions matching the currently active Chart Symbol for horizontal Entry/SL/TP rendering
-  const chartOpenPaperPositions = useMemo<ChartOpenPaperPosition[]>(() => {
-    const activeSym = activeStrategy.symbol.toUpperCase();
-    return paperOpenPositions
-      .filter((pos) => (pos.pair || '').toUpperCase() === activeSym)
-      .map((pos) => {
-        // The position bar polls more often: chart and bar show the same result
-        const fresh = allOpenPaperPositions.find((p) => p.txid === pos.txid);
-        const bracket = resolvePaperBracket(pos);
-        const qty = Number(pos.vol ?? pos.volume ?? 0);
-        return {
-          pair: pos.pair,
-          side: bracket.side,
-          entryPrice: Number(pos.entry_price || bracket.entryPrice),
-          stopLossPrice: bracket.stopLossPrice,
-          takeProfitPrice: bracket.takeProfitPrice,
-          unrealizedPnl: Number(fresh?.unrealized_pnl ?? pos.unrealized_pnl ?? 0),
-          qty,
-          isBreakEven: bracket.isBreakEven,
-        };
-      });
-  }, [paperOpenPositions, activeStrategy.symbol, resolvePaperBracket, allOpenPaperPositions]);
-
-  const otherChartPaperPositions = useMemo<ChartOpenPaperPosition[]>(
-    () =>
-      allOpenPaperPositions
-        .filter((p) => p.strategyId !== activeStrategy.id && p.pair === activeStrategy.symbol.toUpperCase())
-        .map((p) => ({
-          pair: p.pair,
-          side: p.side,
-          entryPrice: p.entry_price,
-          stopLossPrice: p.bracket?.stopLossPrice || 0,
-          takeProfitPrice: p.bracket?.takeProfitPrice || 0,
-          unrealizedPnl: p.unrealized_pnl,
-          qty: p.vol,
-          isBreakEven: Boolean(p.bracket?.isBreakEven),
-        })),
-    [allOpenPaperPositions, activeStrategy.id, activeStrategy.symbol]
+  // Open paper positions on the chart's symbol, with the levels and orders that can be moved there
+  const toChartPosition = (p: OpenPaperPositionDto): ChartOpenPaperPosition => {
+    const bracket = bracketOfPosition(p);
+    return {
+      id: chartPositionId(p),
+      editable: !p.txid?.startsWith('PINE-'),
+      pair: p.pair,
+      side: p.side,
+      entryPrice: p.entry_price,
+      stopLossPrice: bracket?.stopLossPrice || 0,
+      takeProfitPrice: bracket?.takeProfitPrice || 0,
+      unrealizedPnl: p.unrealized_pnl,
+      qty: p.vol,
+      isBreakEven: Boolean(bracket?.isBreakEven),
+      orders: p.orders,
+    };
+  };
+  const chartPositions = allOpenPaperPositions.filter((p) => p.pair === activeStrategy.symbol.toUpperCase());
+  const chartOpenPaperPositions = useMemo<ChartOpenPaperPosition[]>(
+    () => chartPositions.filter((p) => p.strategyId === activeStrategy.id).map(toChartPosition),
+    [allOpenPaperPositions, activeStrategy.symbol, resolvePaperBracket]
   );
+  const otherChartPaperPositions = useMemo<ChartOpenPaperPosition[]>(
+    () => chartPositions.filter((p) => p.strategyId !== activeStrategy.id).map(toChartPosition),
+    [allOpenPaperPositions, activeStrategy.id, activeStrategy.symbol, paperBrackets]
+  );
+
+  // The server fills waiting orders by itself: bring the account view up to date when a size changed
+  const ownPositionSizes = allOpenPaperPositions
+    .filter((p) => p.strategyId === activeStrategy.id)
+    .map((p) => `${p.pair}:${p.vol}`)
+    .join('|');
+  useEffect(() => {
+    void fetchPaperBridgeStatus(activeStrategy.id, activeStrategy.initialCapital)
+      .then((bridge) => bridge.strategyId === activeStrategy.id && setPaperBridge(bridge))
+      .catch(() => {});
+  }, [ownPositionSizes]);
 
   // All open Paper Positions mapped cleanly for the centralized Backtest-Studio Paper & Account tab
   const studioPaperPositions = useMemo<StudioPaperPositionItem[]>(() => {
@@ -3889,10 +3888,26 @@ export function App() {
               pendingOrders={activeChartPendingOrders}
               onCreatePendingOrder={handleCreateTerminalPendingOrder}
               onCancelPendingOrder={handleCancelTerminalPendingOrder}
-              onCancelAllPendingOrders={handleCancelAllTerminalPendingOrders}
-              onSetPositionSlTp={handleSetTerminalPositionSlTp}
-              onSetPositionBreakEven={handleSetTerminalBreakEven}
-              onCloseOpenPosition={handleCloseTerminalOpenPosition}
+              onCancelAllPendingOrders={() => {
+                const withOrders = chartPositions.filter((p) => p.orders.length > 0);
+                withOrders.forEach((p) => handleCancelPositionOrder(p));
+                if (withOrders.length === 0 || activeChartPendingOrders.length > 0) {
+                  handleCancelAllTerminalPendingOrders();
+                }
+              }}
+              onMovePositionLevel={handleMovePositionLevel}
+              onScalePosition={handleScalePosition}
+              onCancelPositionOrder={(position, orderId) =>
+                handleCancelPositionOrder(positionOfChart(position), orderId)
+              }
+              onSetPositionBreakEven={(position) => {
+                const pos = positionOfChart(position);
+                if (pos) handleSetPositionBreakEven(pos);
+              }}
+              onCloseOpenPosition={(position) => {
+                const pos = positionOfChart(position);
+                if (pos) handlePositionAction(pos, 'close');
+              }}
               onOpenRadialConfig={() => setWorkspaceMode('RADIAL_CONFIG')}
               toolbarRightSlot={
                 <div className="flex items-center gap-1 pl-1 ml-0.5 border-l border-[#1B2230]">
@@ -3944,15 +3959,8 @@ export function App() {
             resolveBracket={bracketOfPosition}
             onAction={handlePositionAction}
             onSetStop={handleSetPositionStop}
-            onBreakEven={(pos) =>
-              storePositionBracket(pos, {
-                entryPrice: pos.entry_price,
-                stopLossPrice: pos.entry_price,
-                takeProfitPrice: bracketOfPosition(pos)?.takeProfitPrice || 0,
-                isBreakEven: true,
-                side: pos.side,
-              })
-            }
+            onBreakEven={handleSetPositionBreakEven}
+            onCancelOrder={handleCancelPositionOrder}
             onSelectPair={(pair) => void handleSymbolOrTimeframeChange(pair, activeStrategy.timeframe)}
           />
 

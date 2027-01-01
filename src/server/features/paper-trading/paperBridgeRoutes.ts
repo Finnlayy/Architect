@@ -29,6 +29,7 @@ import {
   syncStrategyBookWithMarket,
 } from './paperExecutionEngine.ts';
 import { handlePaperBridgeExecute } from './paperBridgeExecutionHandler.ts';
+import { handleCancelPaperScaleOrders, handlePaperScaleOrder } from './paperScaleOrders.ts';
 
 export function registerPaperBridgeRoutes(app: Express): void {
   app.get('/api/kraken/cli/paper-bridge/status', async (req: Request, res: Response) => {
@@ -198,6 +199,7 @@ export function registerPaperBridgeRoutes(app: Express): void {
                 strategyId: book.strategyId,
                 strategyName: nameOf(book.strategyId),
                 bracket: book.brackets?.[pos.pair] || null,
+                orders: (book.openOrders || []).filter((o) => o.pair === pos.pair),
               };
             })
         )
@@ -341,4 +343,6 @@ export function registerPaperBridgeRoutes(app: Express): void {
   });
 
   app.post('/api/kraken/cli/paper-bridge/execute', handlePaperBridgeExecute);
+  app.post('/api/kraken/cli/paper-bridge/scale-order', handlePaperScaleOrder);
+  app.post('/api/kraken/cli/paper-bridge/scale-order/cancel', handleCancelPaperScaleOrders);
 }
