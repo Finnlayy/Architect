@@ -107,6 +107,7 @@ import {
   type MtfShadowLayerConfig,
   type PionexChartStyle,
 } from './proChartContracts';
+import { PaperPositionLayer, type PositionLevelId } from './PaperPositionLayer';
 import type { TerminalPendingOrder } from './radialMenuConfig';
 
 export interface ChartOpenPaperPositionLike {
@@ -118,6 +119,17 @@ export interface ChartOpenPaperPositionLike {
   unrealizedPnl: number;
   qty: number;
   isBreakEven?: boolean;
+  id?: string;
+  /** True when stop, target and orders may be changed in the chart. */
+  editable?: boolean;
+  /** Waiting orders that increase or reduce the position. */
+  orders?: readonly {
+    id: string;
+    action: 'increase' | 'reduce';
+    vol: number;
+    price: number;
+    problem?: string;
+  }[];
 }
 
 export interface LwcOverlayConfig {
@@ -203,6 +215,8 @@ interface LwcThreePaneTerminalProps {
   selectedClosedLoopMarkerId?: string | null;
   onSelectClosedLoopMarker?: (id: string | null) => void;
   pendingOrders?: readonly TerminalPendingOrder[];
+  onMovePositionLevel?: (position: ChartOpenPaperPositionLike, level: PositionLevelId, price: number) => void;
+  onCancelPositionOrder?: (position: ChartOpenPaperPositionLike, orderId: string) => void;
   onPane1ContextMenu?: (evt: {
     x: number;
     y: number;
@@ -319,6 +333,8 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
   selectedClosedLoopMarkerId = null,
   onSelectClosedLoopMarker,
   pendingOrders = [],
+  onMovePositionLevel,
+  onCancelPositionOrder,
   onPane1ContextMenu,
 }) => {
   const showPane2 = paneLayout === '3_PANES' || paneLayout === '2_PANES';
@@ -1639,6 +1655,18 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
             })
           );
         }
+        for (const order of pos.orders ?? []) {
+          created.push(
+            candleSeries.createPriceLine({
+              price: order.price,
+              color: order.action === 'increase' ? '#00E5FF' : '#F59E0B',
+              lineWidth: 1,
+              lineStyle: LineStyle.LargeDashed,
+              axisLabelVisible: true,
+              title: order.action === 'increase' ? 'VERGRÖSSERN' : 'REDUZIEREN',
+            })
+          );
+        }
       }
     }
 
@@ -2729,6 +2757,21 @@ export const LwcThreePaneTerminal: React.FC<LwcThreePaneTerminalProps> = React.m
                 </g>
               )}
             </svg>
+            {/* Own layer above the pattern labels, so an open trade always stays readable */}
+            {!broadcastMode && overlayConfig.showPaperPositionLines && openPaperPositions.length > 0 && (
+              <PaperPositionLayer
+                positions={openPaperPositions}
+                plotW={projection.plotW}
+                plotH={projection.plotH}
+                containerRef={pane1BoxRef}
+                canDrag={!drawing || drawing.tool.startsWith('cursor_')}
+                formatPrice={(price) => formatLwcPrice(price, priceFormatSpec.precision)}
+                yForPrice={yForPrice}
+                priceForY={priceForY}
+                onMoveLevel={onMovePositionLevel}
+                onCancelOrder={onCancelPositionOrder}
+              />
+            )}
 
           </OverlayErrorBoundary>
 

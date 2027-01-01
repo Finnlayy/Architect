@@ -6,6 +6,9 @@ import { getRedisError, isRedisReady, redisCommand, startRedis } from './redisCl
 export const PAPER_BOOK_DEFAULT_CAPITAL = 100.0;
 const LAKE_KEY_PREFIX = 'omega:paper_book:';
 const TXID_KEY_PREFIX = 'omega:paper_txids:';
+/** Closed trades per book. Only ever appended, so they outlive restarts, resets and the 100-fill limit. */
+const TRADES_KEY_PREFIX = 'omega:paper_trades:';
+const TRADES_READ_LIMIT = 500;
 const LAKE_SNAPSHOT_PATH = path.resolve(process.cwd(), '.omega_redis_paper_lake.json');
 
 export interface PaperBookPosition {
@@ -36,6 +39,22 @@ export interface PaperBookHistoryEntry {
   fee: number;
   leverage?: number;
   status: 'filled';
+  /** Only on fills that close a position: what the whole trade was. */
+  closed?: PaperClosedTradeInfo;
+}
+
+export interface PaperClosedTradeInfo {
+  side: 'LONG' | 'SHORT';
+  entry_price: number;
+  opened_at?: number;
+  realized_pnl: number;
+  realized_pnl_pct: number;
+  reason: string;
+}
+
+export interface PaperClosedTrade extends PaperBookHistoryEntry {
+  strategyId: string;
+  closed: PaperClosedTradeInfo;
 }
 
 export interface PaperBookBracket {
@@ -44,6 +63,21 @@ export interface PaperBookBracket {
   takeProfitPrice: number;
   isBreakEven: boolean;
   side: 'LONG' | 'SHORT';
+}
+
+/** Waits for a price and then increases or reduces the open position of its pair. */
+export interface PaperScaleOrder {
+  id: string;
+  pair: string;
+  side: 'LONG' | 'SHORT';
+  action: 'increase' | 'reduce';
+  vol: number;
+  price: number;
+  /** Side from which the price arrives: filled at or above, or at or below `price`. */
+  trigger: 'above' | 'below';
+  createdAt: number;
+  /** Why the order could not be filled when its price was reached. It is not tried again. */
+  problem?: string;
 }
 
 export interface StrategyPaperBook {
@@ -58,7 +92,7 @@ export interface StrategyPaperBook {
   trades_count: number;
   positions: PaperBookPosition[];
   history: PaperBookHistoryEntry[];
-  openOrders: any[];
+  openOrders: PaperScaleOrder[];
   brackets: Record<string, PaperBookBracket>;
   updatedAt: number;
   /** Version in Redis that this book is based on. */
@@ -111,7 +145,8 @@ function createEmptyBook(strategyId: string, initialBalance: number = PAPER_BOOK
 // ============================================================================
 /**
  * Writes a book only when it builds on the stored version and none of its new fills was booked before.
- * KEYS: book, set of booked txids. ARGV: base version, book JSON, new txids...
+ * KEYS: book, set of booked txids, list of closed trades.
+ * ARGV: base version, book JSON, number of new txids, new txids..., closed trades as JSON...
  * Returns {'OK', version} | {'CONFLICT', stored book} | {'DUPLICATE', txid}.
  */
 const SAVE_BOOK_LUA = `
@@ -119,11 +154,13 @@ local stored = redis.call('GET', KEYS[1])
 local rev = 0
 if stored then rev = tonumber(cjson.decode(stored).rev) or 0 end
 if rev ~= tonumber(ARGV[1]) then return {'CONFLICT', stored or ''} end
-for i = 3, #ARGV do
+local lastTxid = 3 + tonumber(ARGV[3])
+for i = 4, lastTxid do
   if redis.call('SISMEMBER', KEYS[2], ARGV[i]) == 1 then return {'DUPLICATE', ARGV[i]} end
 end
 redis.call('SET', KEYS[1], ARGV[2])
-for i = 3, #ARGV do redis.call('SADD', KEYS[2], ARGV[i]) end
+for i = 4, lastTxid do redis.call('SADD', KEYS[2], ARGV[i]) end
+for i = lastTxid + 1, #ARGV do redis.call('RPUSH', KEYS[3], ARGV[i]) end
 return {'OK', rev + 1}
 `;
 
@@ -137,6 +174,32 @@ let synced = false;
 /** Pine books are recomputed from their candles, so their fills repeat by design and are not checked. */
 const txidsOf = (book: StrategyPaperBook) =>
   (book.history || []).map((h) => h.txid).filter((id) => id && !id.startsWith('PINE-'));
+
+const closedTradesOf = (book: StrategyPaperBook): PaperClosedTrade[] =>
+  (book.history || []).flatMap((h) => (h.closed ? [{ ...h, closed: h.closed, strategyId: book.strategyId }] : []));
+
+/** All closed paper trades, newest first: the stored list plus what the books in memory still hold. */
+export async function listClosedPaperTrades(): Promise<PaperClosedTrade[]> {
+  const byTxid = new Map<string, PaperClosedTrade>();
+  for (const book of listAllStrategyPaperBooks()) {
+    for (const trade of closedTradesOf(book)) byTxid.set(`${trade.strategyId}|${trade.txid}`, trade);
+  }
+  if (isRedisReady()) {
+    let cursor = '0';
+    do {
+      const [next, keys] = (await redisCommand('SCAN', cursor, 'MATCH', `${TRADES_KEY_PREFIX}*`, 'COUNT', 200)) as [string, string[]];
+      cursor = next;
+      for (const key of keys) {
+        const rows = (await redisCommand('LRANGE', key, -TRADES_READ_LIMIT, -1)) as string[];
+        for (const row of rows) {
+          const trade = JSON.parse(row) as PaperClosedTrade;
+          byTxid.set(`${trade.strategyId}|${trade.txid}`, trade);
+        }
+      }
+    } while (cursor !== '0');
+  }
+  return [...byTxid.values()].sort((a, b) => b.time - a.time).slice(0, TRADES_READ_LIMIT);
+}
 
 function queueRedisSave(key: string): void {
   dirtyKeys.add(key);
@@ -170,9 +233,14 @@ async function saveBookToRedis(key: string, book: StrategyPaperBook): Promise<vo
   const base = book.rev || 0;
   const booked = bookedTxids.get(key) || new Set<string>();
   const fresh = [...new Set(txidsOf(book))].filter((id) => !booked.has(id));
+  const freshIds = new Set(fresh);
+  const closedTrades = closedTradesOf(book)
+    .filter((t) => freshIds.has(t.txid))
+    .reverse()
+    .map((t) => JSON.stringify(t));
   const reply = (await redisCommand(
-    'EVAL', SAVE_BOOK_LUA, 2, key, `${TXID_KEY_PREFIX}${book.strategyId}`,
-    base, JSON.stringify({ ...book, rev: base + 1, writer: WRITER }), ...fresh
+    'EVAL', SAVE_BOOK_LUA, 3, key, `${TXID_KEY_PREFIX}${book.strategyId}`, `${TRADES_KEY_PREFIX}${book.strategyId}`,
+    base, JSON.stringify({ ...book, rev: base + 1, writer: WRITER }), fresh.length, ...fresh, ...closedTrades
   )) as [string, string | number];
 
   if (reply[0] === 'OK') {

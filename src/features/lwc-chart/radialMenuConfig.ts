@@ -16,6 +16,11 @@ export type RadialActionId =
   | 'order_break_even'
   | 'order_close_position'
   | 'order_cancel_pending'
+  // In place of the long and short orders while a position is open
+  | 'position_increase'
+  | 'position_reduce'
+  | 'position_increase_now'
+  | 'position_reduce_now'
   // Drawing Tools & Switches
   | 'draw_drop_hline'
   | 'draw_trend_line'
@@ -375,8 +380,63 @@ export const RADIAL_ACTION_CATALOG: readonly RadialActionDef[] = [
   },
 ];
 
+/** Not in the catalog: these appear by themselves while a position is open. */
+const POSITION_ACTIONS: readonly RadialActionDef[] = [
+  {
+    id: 'position_increase',
+    category: 'TRADING',
+    shortLabel: 'Vergrößern',
+    label: 'Position am Kurs vergrößern',
+    description: 'Vergrößert die offene Position, sobald der geklickte Kurs erreicht ist.',
+    tone: 'cyan',
+    usesClickedPrice: true,
+  },
+  {
+    id: 'position_reduce',
+    category: 'TRADING',
+    shortLabel: 'Reduzieren',
+    label: 'Position am Kurs reduzieren',
+    description: 'Verkleinert die offene Position, sobald der geklickte Kurs erreicht ist.',
+    tone: 'amber',
+    usesClickedPrice: true,
+  },
+  {
+    id: 'position_increase_now',
+    category: 'TRADING',
+    shortLabel: '+ Sofort',
+    label: 'Position sofort vergrößern',
+    description: 'Vergrößert die offene Position zum aktuellen Marktpreis.',
+    tone: 'cyan',
+  },
+  {
+    id: 'position_reduce_now',
+    category: 'TRADING',
+    shortLabel: '- Sofort',
+    label: 'Position sofort reduzieren',
+    description: 'Verkleinert die offene Position zum aktuellen Marktpreis.',
+    tone: 'amber',
+  },
+];
+
+/** The wheel while a position is open: buying adds to a long and reduces a short, selling the reverse. */
+export function radialSlotsForPosition(
+  slots: readonly RadialActionId[],
+  side: 'LONG' | 'SHORT' | null | undefined
+): RadialActionId[] {
+  if (!side) return [...slots];
+  const buys = side === 'LONG' ? 'position_increase' : 'position_reduce';
+  const sells = side === 'LONG' ? 'position_reduce' : 'position_increase';
+  const swap: Partial<Record<RadialActionId, RadialActionId>> = {
+    order_limit_long: buys,
+    order_limit_short: sells,
+    order_market_long: `${buys}_now`,
+    order_market_short: `${sells}_now`,
+  };
+  return slots.map((id) => swap[id] ?? id);
+}
+
 export const RADIAL_ACTION_MAP: Readonly<Record<RadialActionId, RadialActionDef>> =
-  RADIAL_ACTION_CATALOG.reduce(
+  [...RADIAL_ACTION_CATALOG, ...POSITION_ACTIONS].reduce(
     (acc, item) => {
       acc[item.id] = item;
       return acc;

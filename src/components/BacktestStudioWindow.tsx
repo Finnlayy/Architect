@@ -113,6 +113,7 @@ interface BacktestStudioWindowProps {
   paperBooksCount?: number;
   paperRedisKey?: string;
   onExecutePaperOrder: (side: 'buy' | 'sell', pair?: string, amountUsd?: number, limitPrice?: number) => void;
+  onClosePaperPosition: (pair: string) => void;
   onResetPaperBook: () => void;
   onSetPaperBreakEvenByPair: (pair: string) => void;
   onSelectSymbol?: (symbol: string) => void;
@@ -191,6 +192,7 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
   paperBooksCount = 1,
   paperRedisKey,
   onExecutePaperOrder,
+  onClosePaperPosition,
   onResetPaperBook,
   onSetPaperBreakEvenByPair,
   onSelectSymbol,
@@ -1316,14 +1318,7 @@ export const BacktestStudioWindow: React.FC<BacktestStudioWindowProps> = ({
                                     <button
                                       type="button"
                                       disabled={isSubmittingOrder}
-                                      onClick={() =>
-                                        onExecutePaperOrder(
-                                          'sell',
-                                          pos.pair,
-                                          Math.max(10, pos.qty * pos.currentPrice * 1.02),
-                                          pos.currentPrice
-                                        )
-                                      }
+                                      onClick={() => onClosePaperPosition(pos.pair)}
                                       className="px-1.5 py-0.5 bg-[#F23645]/20 hover:bg-[#F23645]/40 border border-[#F23645]/60 text-[#F23645] text-[9px] font-bold uppercase whitespace-nowrap"
                                     >
                                       CLOSE

@@ -15,6 +15,7 @@ import {
   Magnet,
   Minus,
   PenTool,
+  Plus,
   RotateCcw,
   Ruler,
   Settings,
@@ -34,6 +35,7 @@ import type { DrawingToolbarFlags, DrawingToolId } from './proChartContracts';
 import {
   RADIAL_ACTION_MAP,
   classifyTerminalOrderKind,
+  radialSlotsForPosition,
   type RadialActionDef,
   type RadialActionId,
   type RadialActionTone,
@@ -47,10 +49,17 @@ export interface RadialMenuContextInfo {
   effectiveOrderSizeUsd: number;
   hasOpenPosition: boolean;
   openPositionSide?: 'LONG' | 'SHORT' | null;
+  /** Size of the open position. When set, the wheel offers to increase and reduce it. */
+  openPositionQty?: number;
   pendingOrdersCount: number;
   activeDrawingTool?: DrawingToolId;
   drawingFlags?: DrawingToolbarFlags;
 }
+
+/** How much to increase or reduce: a share of the position (0 to 1) or an amount in dollars. */
+export type PositionScaleAmount = { fraction: number } | { sizeUsd: number };
+
+const SCALE_FRACTIONS = [0.1, 0.25, 0.5, 0.75, 1] as const;
 
 interface TerminalRadialContextMenuProps {
   /** Center X relative to the chart container (ignored when previewMode=true). */
@@ -61,7 +70,11 @@ interface TerminalRadialContextMenuProps {
   containerHeight: number;
   config: RadialMenuConfig;
   context: RadialMenuContextInfo;
-  onExecuteAction: (actionId: RadialActionId, clickedPrice: number | null) => void;
+  onExecuteAction: (
+    actionId: RadialActionId,
+    clickedPrice: number | null,
+    amount?: PositionScaleAmount
+  ) => void;
   onClose: () => void;
   /** When true, renders inline (non-absolute, non-dismissing) for the Config tab live preview. */
   previewMode?: boolean;
@@ -86,6 +99,12 @@ export function renderRadialActionIcon(
   flags?: DrawingToolbarFlags
 ): React.ReactNode {
   switch (actionId) {
+    case 'position_increase':
+    case 'position_increase_now':
+      return <Plus className={className} />;
+    case 'position_reduce':
+    case 'position_reduce_now':
+      return <Minus className={className} />;
     case 'order_limit_long':
       return <ArrowUpRight className={className} />;
     case 'order_limit_short':
@@ -280,6 +299,12 @@ function buildDynamicSubLabel(action: RadialActionDef, context: RadialMenuContex
       return context.hasOpenPosition ? `${context.openPositionSide ?? ''} schließen` : 'Keine offene Pos.';
     case 'order_cancel_pending':
       return context.pendingOrdersCount > 0 ? `${context.pendingOrdersCount} aktiv` : 'Keine offen';
+    case 'position_increase':
+    case 'position_reduce':
+      return `${context.openPositionSide} @ $${priceStr}`;
+    case 'position_increase_now':
+    case 'position_reduce_now':
+      return `${context.openPositionSide} zum Markt`;
     case 'draw_drop_hline':
       return `Linie @ $${priceStr}`;
     case 'chart_copy_price':
@@ -306,6 +331,9 @@ export const TerminalRadialContextMenu: React.FC<TerminalRadialContextMenuProps>
   const [armedMarketIdx, setArmedMarketIdx] = useState<number | null>(null);
   const [entered, setEntered] = useState<boolean>(previewMode);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  // Second step of increase and reduce: the wheel asks for the amount
+  const [scaleAction, setScaleAction] = useState<RadialActionId | null>(null);
+  const [usdDraft, setUsdDraft] = useState<string | null>(null);
 
   const isStandard = config.sizePreset === 'standard';
   const outerR = isStandard ? 136 : 114;
@@ -368,21 +396,36 @@ export const TerminalRadialContextMenu: React.FC<TerminalRadialContextMenuProps>
     };
   }, [previewMode, size, containerWidth, containerHeight, x, y]);
 
-  const slots = config.slots;
+  const wheel = useMemo<Array<{ def: RadialActionDef; fraction?: number; asksUsd?: boolean }>>(() => {
+    if (scaleAction) {
+      const def = RADIAL_ACTION_MAP[scaleAction];
+      const sign = scaleAction.startsWith('position_increase') ? '+' : '-';
+      return [
+        ...SCALE_FRACTIONS.map((fraction) => {
+          const text = `${sign}${fraction * 100} %`;
+          return { def: { ...def, shortLabel: text, label: `${def.label}: ${text}` }, fraction };
+        }),
+        { def: { ...def, shortLabel: 'Betrag $', label: `${def.label}: Betrag in Dollar` }, asksUsd: true },
+      ];
+    }
+    const side = context.openPositionQty ? context.openPositionSide : null;
+    return radialSlotsForPosition(config.slots, side).map((id) => ({ def: RADIAL_ACTION_MAP[id] }));
+  }, [scaleAction, config.slots, context.openPositionQty, context.openPositionSide]);
+  const slots = wheel;
   const count = slots.length;
   const stepDeg = 360 / Math.max(1, count);
   const gapDeg = count >= 10 ? 1.4 : 1.8;
 
   const slices = useMemo(() => {
     const midR = innerR + (outerR - innerR) * 0.54;
-    return slots.map((actionId, idx) => {
-      const def = RADIAL_ACTION_MAP[actionId];
+    return slots.map(({ def, fraction, asksUsd }, idx) => {
+      const actionId = def.id;
       const centerDeg = -90 + idx * stepDeg;
       const startDeg = centerDeg - stepDeg / 2 + gapDeg / 2;
       const endDeg = centerDeg + stepDeg / 2 - gapDeg / 2;
       const path = buildWedgePath(cx, cy, innerR, outerR, startDeg, endDeg);
       const labelPos = polarToCartesian(cx, cy, midR, centerDeg);
-      return { idx, actionId, def, path, labelPos, centerDeg };
+      return { idx, actionId, def, fraction, asksUsd, path, labelPos, centerDeg };
     });
   }, [slots, stepDeg, gapDeg, cx, cy, innerR, outerR]);
 
@@ -391,9 +434,36 @@ export const TerminalRadialContextMenu: React.FC<TerminalRadialContextMenuProps>
     previewMode && selectedSlotIndex !== null ? slices[selectedSlotIndex] ?? null : null;
   const centerFocusSlice = activeHoveredSlice ?? highlightedPreviewSlice;
 
+  const scalePrice =
+    scaleAction && !scaleAction.endsWith('_now') ? context.clickedPrice ?? context.livePrice : context.livePrice;
+  const describeFraction = (fraction: number) =>
+    `$${((context.openPositionQty ?? 0) * fraction * (scalePrice ?? 0)).toFixed(2)}`;
+
+  const submitUsd = () => {
+    const sizeUsd = Number((usdDraft ?? '').replace(',', '.'));
+    if (!scaleAction || !Number.isFinite(sizeUsd) || sizeUsd <= 0) return;
+    onExecuteAction(scaleAction, context.clickedPrice, { sizeUsd });
+    onClose();
+  };
+
   const handleSliceClick = (idx: number, def: RadialActionDef) => {
     if (previewMode) {
       onSelectSlotIndex?.(idx);
+      return;
+    }
+    if (scaleAction) {
+      const { fraction, asksUsd } = slices[idx];
+      if (asksUsd) {
+        setUsdDraft(usdDraft ?? '');
+        return;
+      }
+      if (fraction) onExecuteAction(scaleAction, context.clickedPrice, { fraction });
+      onClose();
+      return;
+    }
+    if (def.id.startsWith('position_')) {
+      setHoveredIdx(null);
+      setScaleAction(def.id);
       return;
     }
     if (def.isMarketOrder && config.confirmMarketOrders && armedMarketIdx !== idx) {
@@ -561,13 +631,55 @@ export const TerminalRadialContextMenu: React.FC<TerminalRadialContextMenuProps>
       })}
 
       {/* Center Hub: Clicked Price + Dynamic Hovered Action Readout */}
+      {usdDraft !== null && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitUsd();
+          }}
+          style={{
+            position: 'absolute',
+            left: cx,
+            top: cy,
+            width: (innerR - 3) * 2,
+            height: (innerR - 3) * 2,
+            transform: 'translate(-50%, -50%)',
+          }}
+          className="z-10 rounded-full bg-[#07090E] border border-[#00E5FF]/60 flex flex-col items-center justify-center gap-1 font-mono"
+        >
+          <label className="flex items-center gap-0.5 text-[11px] text-[#E6EDF3]">
+            $
+            <input
+              autoFocus
+              type="text"
+              inputMode="decimal"
+              aria-label="Betrag in Dollar"
+              value={usdDraft}
+              onChange={(e) => setUsdDraft(e.target.value)}
+              className="w-12 bg-[#0C1017] border border-[#2A3548] px-1 text-right focus:outline-none focus:border-[#00E5FF]"
+            />
+          </label>
+          <button type="submit" className="px-2 text-[9px] font-bold border border-[#00E5FF]/60 text-[#00E5FF]">
+            OK
+          </button>
+        </form>
+      )}
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
-          if (!previewMode) onClose();
+          if (scaleAction) {
+            setScaleAction(null);
+            setHoveredIdx(null);
+          } else if (!previewMode) onClose();
         }}
-        title={previewMode ? 'Live-Vorschau des Radial-Zentrums' : 'Radialmenü schließen (Esc)'}
+        title={
+          previewMode
+            ? 'Live-Vorschau des Radial-Zentrums'
+            : scaleAction
+              ? 'Zurück zur Auswahl'
+              : 'Radialmenü schließen (Esc)'
+        }
         style={{
           position: 'absolute',
           left: cx,
@@ -594,16 +706,20 @@ export const TerminalRadialContextMenu: React.FC<TerminalRadialContextMenuProps>
                 : centerFocusSlice.def.shortLabel}
             </span>
             <span className="mt-0.5 text-[9px] font-mono tabular-nums text-[#E6EDF3] leading-tight truncate max-w-full">
-              {buildDynamicSubLabel(centerFocusSlice.def, context)}
+              {centerFocusSlice.fraction
+                ? describeFraction(centerFocusSlice.fraction)
+                : centerFocusSlice.asksUsd
+                  ? 'eingeben'
+                  : buildDynamicSubLabel(centerFocusSlice.def, context)}
             </span>
           </>
         ) : (
           <>
             <span className="text-[8px] font-mono text-[#64748B] uppercase tracking-wider leading-none">
-              {context.symbol.split('/')[0] || 'KURS'}
+              {scaleAction ? 'Zurück' : context.symbol.split('/')[0] || 'KURS'}
             </span>
             <span className="mt-0.5 text-[10.5px] font-mono font-bold tabular-nums text-[#E6EDF3] leading-tight truncate max-w-full">
-              ${formatRadialPrice(context.clickedPrice ?? context.livePrice)}
+              ${formatRadialPrice(scaleAction ? scalePrice : context.clickedPrice ?? context.livePrice)}
             </span>
             {!previewMode && (
               <span className="mt-0.5 flex items-center gap-0.5 text-[8px] font-mono text-[#64748B]">

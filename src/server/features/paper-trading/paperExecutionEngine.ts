@@ -176,7 +176,8 @@ export function closePaperPosition(
   pos: StrategyPaperBook['positions'][number],
   vol: number,
   price: number,
-  txid: string
+  txid: string,
+  reason = 'MANUELL'
 ): { vol: number; cost: number; fee: number } {
   const isShort = pos.type === 'sell' || pos.side === 'SHORT';
   const isLeveraged = (pos.leverage ?? 1) > 1;
@@ -189,10 +190,13 @@ export function closePaperPosition(
   book.cash = Number((book.cash + credit - fee).toFixed(2));
   book.realized_pnl = Number((book.realized_pnl + gross - fee).toFixed(2));
 
+  const entryValue = pos.cost * share;
+  const realized = Number((gross - fee).toFixed(2));
   const remaining = Number((pos.vol - vol).toPrecision(12));
   if (remaining <= pos.vol * 1e-6) {
     book.positions = book.positions.filter((p) => p !== pos);
     delete book.brackets[pos.pair];
+    book.openOrders = (book.openOrders || []).filter((o) => o.pair !== pos.pair);
   } else {
     pos.vol = remaining;
     pos.volume = remaining;
@@ -211,10 +215,71 @@ export function closePaperPosition(
     vol,
     cost: proceeds,
     fee,
+    leverage: pos.leverage,
     status: 'filled',
+    closed: {
+      side: isShort ? 'SHORT' : 'LONG',
+      entry_price: pos.entry_price,
+      opened_at: pos.opened_at,
+      realized_pnl: realized,
+      realized_pnl_pct: entryValue > 0 ? Number(((realized / entryValue) * 100).toFixed(2)) : 0,
+      reason,
+    },
   });
   if (book.history.length > 100) book.history.length = 100;
   return { vol, cost: proceeds, fee };
+}
+
+/** Books an addition to an open position with its leverage. Returns the reason when it is refused. */
+export function increasePaperPosition(
+  book: StrategyPaperBook,
+  pos: StrategyPaperBook['positions'][number],
+  vol: number,
+  price: number,
+  txid: string
+): { vol: number; cost: number; fee: number } | string {
+  const leverage = Math.max(1, pos.leverage ?? 1);
+  const notional = Number((vol * price).toFixed(2));
+  const cost = Number((notional / leverage).toFixed(2));
+  const fee = Number((notional * PAPER_TAKER_FEE).toFixed(4));
+  if (!(cost > 0)) return 'Die Menge ist zu klein.';
+  if (cost + fee > book.cash + 0.01) {
+    return `Nicht genug Papiergeld: $${book.cash.toFixed(2)} frei, $${(cost + fee).toFixed(2)} nötig.`;
+  }
+  const total = Number((pos.vol + vol).toPrecision(12));
+  book.cash = Math.max(0, Number((book.cash - cost - fee).toFixed(2)));
+  pos.entry_price = Number(((pos.vol * pos.entry_price + vol * price) / total).toPrecision(8));
+  pos.vol = total;
+  pos.volume = total;
+  pos.cost = Number((pos.cost + cost).toFixed(2));
+  pos.current_price = price;
+  if (book.brackets[pos.pair]) {
+    book.brackets[pos.pair] = { ...book.brackets[pos.pair], entryPrice: pos.entry_price, isBreakEven: false };
+  }
+  book.trades_count++;
+  book.history.unshift({
+    txid,
+    time: Date.now(),
+    pair: pos.pair,
+    type: pos.type,
+    price,
+    vol,
+    cost,
+    fee,
+    leverage,
+    status: 'filled',
+  });
+  if (book.history.length > 100) book.history.length = 100;
+  return { vol, cost, fee };
+}
+
+/** Brings price and open result of one position up to date. */
+export function markPositionToMarket(pos: StrategyPaperBook['positions'][number]): void {
+  pos.current_price = markPriceOf(pos);
+  const diff = pos.current_price - pos.entry_price;
+  pos.unrealized_pnl = Number((diff * pos.vol * (pos.type === 'buy' ? 1 : -1)).toFixed(2));
+  pos.unrealized_pnl_pct =
+    pos.cost > 0 ? Number(((pos.unrealized_pnl / pos.cost) * 100).toFixed(2)) : 0;
 }
 
 export function syncStrategyBookWithMarket(book: StrategyPaperBook): StrategyPaperBook {
@@ -237,17 +302,12 @@ export function syncStrategyBookWithMarket(book: StrategyPaperBook): StrategyPap
       });
     }
 
-    const livePrice = markPriceOf(pos);
-    pos.current_price = livePrice;
-    const diff = livePrice - pos.entry_price;
-    pos.unrealized_pnl = Number((diff * validVol * (pos.type === 'buy' ? 1 : -1)).toFixed(2));
-    pos.unrealized_pnl_pct =
-      pos.cost > 0 ? Number(((pos.unrealized_pnl / pos.cost) * 100).toFixed(2)) : 0;
+    markPositionToMarket(pos);
     const isLeveraged = (pos.leverage ?? 1) > 1;
     totalPositionCurrentValue +=
       pos.type === 'sell' || isLeveraged
         ? Math.max(0, pos.cost + pos.unrealized_pnl)
-        : validVol * livePrice;
+        : validVol * pos.current_price;
   }
 
   const totalUnrealized = book.positions.reduce((acc, p) => acc + p.unrealized_pnl, 0);
@@ -259,15 +319,45 @@ export function syncStrategyBookWithMarket(book: StrategyPaperBook): StrategyPap
 
 const bracketHitSince = new Map<string, number>();
 const BRACKET_GRACE_MS = 5_000;
+const bracketKey = (book: StrategyPaperBook, pos: StrategyPaperBook['positions'][number]) =>
+  `${book.strategyId}|${pos.pair}|${pos.txid || pos.opened_at}`;
+
+/** True while stop or target was reached and the position is about to be closed. */
+export const isBracketHit = (book: StrategyPaperBook, pos: StrategyPaperBook['positions'][number]) =>
+  bracketHitSince.has(bracketKey(book, pos));
+
+const candlePrices = new Map<string, { price: number; askedAt: number }>();
+
+/**
+ * Live price for stops and waiting orders. When no ticker covers the pair (no chart open), the close
+ * of the running 1m candle is asked for every 10 s. 0 without a current price.
+ */
+export function guardPrice(pair: string): number {
+  const live = getKrakenMarketPrice(pair);
+  if (live > 0) return live;
+  const known = candlePrices.get(pair);
+  const isOld = !known || Date.now() - known.askedAt > 10_000;
+  if (isOld) {
+    candlePrices.set(pair, { price: 0, askedAt: Date.now() });
+    void fetchPineCandles(pair, '1m', 40)
+      .then((data) => {
+        const last = data.candles[data.candles.length - 1];
+        if (data.isSynthetic || !last || Date.now() - last.time > 180_000) return;
+        candlePrices.set(pair, { price: last.close, askedAt: Date.now() });
+      })
+      .catch(() => {});
+  }
+  return isOld ? 0 : known.price;
+}
 
 export function guardPaperBrackets(): void {
   for (const book of listAllStrategyPaperBooks()) {
     if (getPineLiveSession(book.strategyId)?.running) continue;
     let changed = false;
     for (const pos of [...book.positions]) {
-      const key = `${book.strategyId}|${pos.pair}|${pos.txid || pos.opened_at}`;
+      const key = bracketKey(book, pos);
       const bracket = book.brackets?.[pos.pair];
-      const price = getKrakenMarketPrice(pos.pair);
+      const price = bracket ? guardPrice(pos.pair) : 0;
       if (!bracket || pos.txid?.startsWith('PINE-') || price <= 0) continue;
 
       const isLong = bracket.side !== 'SHORT';
@@ -286,7 +376,7 @@ export function guardPaperBrackets(): void {
 
       const reason = price >= pos.entry_price === isLong ? 'TP' : 'SL';
       const txid = `PAPER-${reason}-${Date.now()}-${pos.pair.replace(/[^A-Z0-9]/g, '')}`;
-      const fill = closePaperPosition(book, pos, pos.vol, price, txid);
+      const fill = closePaperPosition(book, pos, pos.vol, price, txid, reason);
       changed = true;
       paperExecutionBridge.totalOrdersBridged++;
       paperExecutionBridge.totalVolumeBridgedUsd += fill.cost;

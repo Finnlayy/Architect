@@ -198,7 +198,16 @@ export function mirrorBookToCliLedger(book: StrategyPaperBook): void {
     trades_count: book.trades_count,
     positions: book.positions as any[],
     history: book.history as any[],
-    openOrders: book.openOrders || [],
+    openOrders: (book.openOrders || []).map((o) => ({
+      order_id: o.id,
+      pair: o.pair,
+      type: (o.action === 'increase') === (o.side === 'LONG') ? 'buy' : 'sell',
+      price: o.price,
+      vol: o.vol,
+      cost: Number((o.vol * o.price).toFixed(2)),
+      created_at: o.createdAt,
+      status: 'open',
+    })),
   };
 }
 

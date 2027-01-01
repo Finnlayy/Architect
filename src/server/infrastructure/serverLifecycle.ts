@@ -47,6 +47,7 @@ import {
   fetchPineCandles,
   guardPaperBrackets,
 } from '../features/paper-trading/paperExecutionEngine.ts';
+import { runPaperScaleOrders } from '../features/paper-trading/paperScaleOrders.ts';
 import { startMemoryWatchdog } from '../features/system-health/systemHealthRoutes.ts';
 import { runLeadLagWatcherCycle } from '../features/dual-loop/dualLoopRoutes.ts';
 
@@ -207,7 +208,10 @@ export async function startServer(existingApp?: Express): Promise<Server> {
       startLiveQuotes();
       startPaperRedis();
       startPionexStream(PIONEX_STREAM_SYMBOLS);
-      setInterval(guardPaperBrackets, 2_000);
+      setInterval(() => {
+        guardPaperBrackets();
+        runPaperScaleOrders();
+      }, 2_000);
       runScheduledScreenerCycle(getKrakenMarketPrice);
       configureScreenerSchedule({ enabled: true, intervalSec: 15 }, getKrakenMarketPrice);
       runKrakenStartupOrchestration().catch((err) => {

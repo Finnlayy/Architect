@@ -545,6 +545,16 @@ export function applyLiveToBook(book: StrategyPaperBook): StrategyPaperBook {
       cost: cents(price * t.quantity),
       fee: cents(t.exitTime !== undefined ? t.fee / 2 : t.fee),
       status: 'filled',
+      closed: exit
+        ? {
+            side: t.side,
+            entry_price: t.entryPrice,
+            opened_at: t.entryTime,
+            realized_pnl: cents(t.netPnl || 0),
+            realized_pnl_pct: cents(((t.netPnl || 0) / (t.entryPrice * t.quantity)) * 100),
+            reason: 'PINE',
+          }
+        : undefined,
     };
   };
 
