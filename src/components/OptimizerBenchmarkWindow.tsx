@@ -296,6 +296,7 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
         max: b.locked ? b.fixedValue : b.max,
         step: b.step,
         locked: b.locked,
+        defaultValue: b.defaultValue,
         fixedValue: b.fixedValue,
       }));
       const config: OptimizerBenchmarkConfig = {
@@ -848,8 +849,6 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
       {/* Main Scrollable Hardened Optimizer Workspace */}
       <main className="flex-1 overflow-y-auto p-3 space-y-3 bg-[#07090E]">
         <OptimizerHardeningControls
-          symbol={activeStrategy.symbol}
-          timeframe={activeStrategy.timeframe}
           deepLimit={lab.deepLimit}
           onChangeDeepLimit={lab.setDeepLimit}
           instrumentType={lab.instrumentType}
@@ -867,15 +866,13 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
           onChangeWfMode={lab.setWfMode}
           minTotalTrades={lab.minTotalTrades}
           minOosTrades={lab.minOosTrades}
-          autoSuggestion={lab.autoMinTrades}
+          autoMinTrades={lab.autoMinTrades}
           onChangeMinTotalTrades={lab.setMinTotalTradesManual}
           onChangeMinOosTrades={lab.setMinOosTradesManual}
           onResetAutoMinTrades={lab.resetAutoMinTrades}
           bounds={lab.boundsV2}
           onChangeBound={lab.handleChangeBound}
           onApplyCompact3DPreset={lab.handleApplyCompact3DPreset}
-          onResetBoundsFull={lab.handleResetBoundsFull}
-          holdoutState={lab.holdoutState}
         />
 
         {lab.labViewMode === 'PARAMETER_GOLF' && (
@@ -884,16 +881,16 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
             onChangeTrack={lab.setGolfTrack}
             budget={lab.golfBudget}
             onChangeBudget={lab.setGolfBudget}
-            isRunning={lab.golfRunning}
+            running={lab.golfRunning}
             progressText={lab.golfProgressText}
             progressPct={lab.golfProgressPct}
-            liveEvals={lab.golfLiveEvals}
+            liveRealEvals={lab.golfLiveEvals}
             liveCacheHits={lab.golfLiveCacheHits}
             activeManifest={lab.activeManifest}
             importedManifests={lab.importedManifests}
             onStartGolf={lab.handleStartGolf}
             onStopGolf={lab.stopGolfWorker}
-            onFreezeAndValidate={lab.handleFreezeAndValidateEntry}
+            onFreezeAndValidateEntry={lab.handleFreezeAndValidateEntry}
             onImportManifest={lab.addImportedManifest}
           />
         )}
@@ -1530,13 +1527,15 @@ export const OptimizerBenchmarkWindow: React.FC<OptimizerBenchmarkWindowProps> =
         sourceLabel={lab.gateSourceLabel}
         candidate={lab.gateCandidate}
         evidence={lab.gateEvidence}
-        decision={lab.gateDecision}
+        gateDecision={lab.gateDecision}
+        datasetManifest={lab.datasetManifest}
+        splitId={lab.splitId}
         holdoutState={lab.holdoutState}
-        isOpeningHoldout={lab.openingHoldout}
+        openingHoldout={lab.openingHoldout}
         holdoutError={lab.holdoutError}
         onOpenHoldoutOnce={lab.handleOpenHoldoutOnce}
-        onApplyApproved={() => lab.executeApply('APPROVED')}
-        onApplyResearchOverride={(note) => lab.executeApply('RESEARCH_OVERRIDE', note)}
+        onConfirmNormalApply={() => lab.executeApply('APPROVED')}
+        onConfirmResearchOverride={(note) => lab.executeApply('RESEARCH_OVERRIDE', note)}
       />
     </div>
   );
